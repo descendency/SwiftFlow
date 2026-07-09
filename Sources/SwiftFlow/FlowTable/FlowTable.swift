@@ -59,6 +59,9 @@ public struct FlowTable {
     private let configuration: Configuration
     private var flows: [FlowKey: Entry] = [:]
     private var generator = SystemRandomNumberGenerator()
+    /// When the last periodic active snapshot was taken (anchored by the
+    /// first ``snapshotIfDue(at:every:)`` call).
+    private var lastSnapshotAt: Date?
 
     /// UIDs kept keyed by flow, retained past terminal close so a transaction
     /// completing on the closing packet can still be stamped. Cleared at
@@ -134,6 +137,52 @@ public struct FlowTable {
             emitted.append(record(for: entry))
         }
         return emitted
+    }
+
+    // MARK: - Active snapshots (periodic reporting)
+
+    /// Cumulative records for every currently active flow, **without**
+    /// closing anything: counters, state, history, and Community ID reflect
+    /// what has been seen so far, and the same flow keeps accumulating (and
+    /// keeps its UID) afterwards. This is the primitive behind periodic
+    /// "live flows" reporting; the flow's *final* record still arrives from
+    /// ``observe(_:)`` (termination/expiry) or ``flush()``.
+    ///
+    /// Records are sorted (first seen, then originator) so repeated
+    /// snapshots render stably.
+    public func snapshot() -> [Flow] {
+        flows.values
+            .map(record(for:))
+            .sorted {
+                ($0.start, $0.originator.description) < ($1.start, $1.originator.description)
+            }
+    }
+
+    /// Packet-driven periodic snapshots: returns ``snapshot()`` whenever
+    /// `interval` has elapsed since the last report, `nil` otherwise. The
+    /// first call anchors the cadence (and returns `nil`), so nothing is
+    /// reported until a full interval has passed — call it once per packet
+    /// alongside ``observe(_:)``:
+    ///
+    /// ```swift
+    /// closed += table.observe(sample)
+    /// if let actives = table.snapshotIfDue(at: sample.timestamp, every: .seconds(10)) {
+    ///     report(actives)
+    /// }
+    /// ```
+    ///
+    /// Time is the injected packet timestamp, so replaying a capture
+    /// reproduces the same snapshot cadence it had live. (Like expiry, this
+    /// is evaluated when packets arrive; a silent interface reports nothing
+    /// until the next packet.)
+    public mutating func snapshotIfDue(at now: Date, every interval: Duration) -> [Flow]? {
+        guard let last = lastSnapshotAt else {
+            lastSnapshotAt = now
+            return nil
+        }
+        guard now.timeIntervalSince(last) >= interval.secondsDouble else { return nil }
+        lastSnapshotAt = now
+        return snapshot()
     }
 
     /// Closes and returns every remaining flow (end of capture), oldest
