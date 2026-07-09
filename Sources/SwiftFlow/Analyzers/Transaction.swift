@@ -1,0 +1,210 @@
+import Foundation
+
+/// Named app-layer buffers an analyzer can expose for detection engines. A
+/// neutral core type (no dependency on any rule model); consumers map these
+/// to their own buffer identities.
+public enum TransactionField: String, Sendable, Hashable, Codable {
+    case httpUri, httpMethod, httpHost, httpUserAgent, httpHeader
+    case httpRequestBody, httpResponseBody, httpStatus, httpCookie
+    case dnsQuery
+    case tlsSni
+    /// JA3 (client) / JA3S (server) fingerprints, as lowercase hex text.
+    case tlsJa3, tlsJa3s
+    /// Handshake facts carried for logging and policy (not rule buffers):
+    /// negotiated version and cipher names, and the ALPN protocol the server
+    /// selected.
+    case tlsVersion, tlsCipher, tlsAlpn
+    /// Leaf-certificate facts (TLS ≤ 1.2). The fingerprint is the SHA-1,
+    /// colon-separated as Suricata renders it.
+    case tlsCertSubject, tlsCertIssuer, tlsCertSerial, tlsCertFingerprint
+    /// SSH banner versions and HASSH fingerprints.
+    case sshClientVersion, sshServerVersion, sshHassh, sshHasshServer
+}
+
+/// One structured DNS answer record, carried on a `dns` transaction.
+public struct DNSAnswer: Codable, Sendable, Equatable {
+    public let name: String
+    public let typeName: String
+    public let rdata: String
+    public let ttl: UInt32
+
+    public init(name: String, typeName: String, rdata: String, ttl: UInt32) {
+        self.name = name
+        self.typeName = typeName
+        self.rdata = rdata
+        self.ttl = ttl
+    }
+}
+
+/// The plain-value view of a parsed X.509 certificate — what a TLS
+/// transaction carries so consumers (x509 logs, policy) never touch the
+/// capture stack's certificate type.
+public struct CertificateInfo: Codable, Sendable, Equatable {
+    /// Distinguished names rendered Zeek-style ("CN=example.com, O=…").
+    public let subject: String
+    public let issuer: String
+    /// The serial number as lowercase hex.
+    public let serial: String
+    /// X.509 version (3 for v3).
+    public let version: Int
+    /// Validity window, as Unix timestamps.
+    public let notBeforeSeconds: Double
+    public let notAfterSeconds: Double
+    public let keyAlgorithm: String
+    public let signatureAlgorithm: String
+    public let keyBits: Int?
+    /// DNS entries from the subject-alternative-name extension.
+    public let sanDNS: [String]
+    /// SHA-1 / SHA-256 digests of the DER encoding, lowercase hex.
+    public let sha1: String
+    public let sha256: String
+    public let isCA: Bool?
+    /// Issuer == subject — self-signed or a root.
+    public let isSelfIssued: Bool
+
+    public init(
+        subject: String,
+        issuer: String,
+        serial: String,
+        version: Int,
+        notBeforeSeconds: Double,
+        notAfterSeconds: Double,
+        keyAlgorithm: String,
+        signatureAlgorithm: String,
+        keyBits: Int?,
+        sanDNS: [String],
+        sha1: String,
+        sha256: String,
+        isCA: Bool?,
+        isSelfIssued: Bool
+    ) {
+        self.subject = subject
+        self.issuer = issuer
+        self.serial = serial
+        self.version = version
+        self.notBeforeSeconds = notBeforeSeconds
+        self.notAfterSeconds = notAfterSeconds
+        self.keyAlgorithm = keyAlgorithm
+        self.signatureAlgorithm = signatureAlgorithm
+        self.keyBits = keyBits
+        self.sanDNS = sanDNS
+        self.sha1 = sha1
+        self.sha256 = sha256
+        self.isCA = isCA
+        self.isSelfIssued = isSelfIssued
+    }
+
+    /// The SHA-1 fingerprint colon-separated, as Suricata renders it.
+    public var colonSeparatedSHA1: String {
+        stride(from: 0, to: sha1.count, by: 2).map { offset in
+            let start = sha1.index(sha1.startIndex, offsetBy: offset)
+            let end = sha1.index(start, offsetBy: 2, limitedBy: sha1.endIndex) ?? sha1.endIndex
+            return String(sha1[start..<end])
+        }.joined(separator: ":")
+    }
+}
+
+/// One request/response transaction observed on the wire — the core output
+/// of SwiftFlow's app-layer analyzers, on the shared schema every protocol
+/// reuses with its own `type`, `query`, and `response` conventions.
+///
+/// Carries no capture-stack types, so a detection engine or log renderer
+/// consuming transactions never imports SwiftPacket (design principle:
+/// neutral value types at the boundary).
+public struct Transaction: Codable, Sendable {
+    public enum Status: String, Codable, Sendable {
+        /// Request and response were matched; the response was healthy.
+        case ok
+        /// Request and response were matched; the response indicates a
+        /// protocol-level error (e.g. DNS NXDOMAIN, HTTP 4xx/5xx).
+        case error
+        /// A request that never received a response within the timeout.
+        case unanswered
+        /// A response with no matching request (missed the start of the
+        /// conversation, or spoofed traffic).
+        case unmatched
+    }
+
+    /// The analyzer that produced the event ("http", "dns", "tls", "ssh").
+    public let type: String
+    public let transport: TransportProtocol
+    /// The requester.
+    public let client: FlowEndpoint
+    public let server: FlowEndpoint
+    /// Offset from the start of the capture when the transaction began
+    /// (request seen; for `.unmatched`, when the response was seen).
+    public let start: Duration
+    /// Request → response latency; nil when there was no pairing.
+    public let latency: Duration?
+    public let status: Status
+    /// Analyzer-specific request rendering ("GET /", "A example.com").
+    public let query: String?
+    /// Analyzer-specific response rendering ("200 OK", "NOERROR, 1 answer(s)").
+    public let response: String?
+    /// Bytes client → server (includes retransmitted requests).
+    public let bytesOut: Int
+    /// Bytes server → client.
+    public let bytesIn: Int
+
+    /// The flow UID this transaction belongs to, linking it to the flow
+    /// record. Nil until a consumer stamps it from a `FlowTable`.
+    public var uid: String?
+
+    /// App-layer buffers for detection (e.g. `.httpUri`). Excluded from
+    /// Codable, so it never appears in monitoring output; populated only by
+    /// analyzers that expose buffers, empty otherwise.
+    public var buffers: [TransactionField: [UInt8]] = [:]
+
+    /// The server's certificate chain, leaf first (TLS ≤ 1.2 only —
+    /// TLS 1.3 encrypts certificates). Excluded from Codable like `buffers`.
+    public var certificates: [CertificateInfo] = []
+
+    /// Structured DNS answers, for `dns` events with a response. Excluded
+    /// from Codable like the fields above.
+    public var dnsAnswers: [DNSAnswer] = []
+
+    /// Files carried by this transaction (HTTP request/response bodies),
+    /// hashed and type-sniffed by the file carver. Excluded from Codable.
+    public var files: [FileObject] = []
+
+    private enum CodingKeys: String, CodingKey {
+        case type, transport, client, server, start
+        case latency, status, query, response, bytesOut, bytesIn, uid
+    }
+
+    public init(
+        type: String,
+        transport: TransportProtocol,
+        client: FlowEndpoint,
+        server: FlowEndpoint,
+        start: Duration,
+        latency: Duration?,
+        status: Status,
+        query: String?,
+        response: String?,
+        bytesOut: Int,
+        bytesIn: Int,
+        uid: String? = nil,
+        buffers: [TransactionField: [UInt8]] = [:]
+    ) {
+        self.type = type
+        self.transport = transport
+        self.client = client
+        self.server = server
+        self.start = start
+        self.latency = latency
+        self.status = status
+        self.query = query
+        self.response = response
+        self.bytesOut = bytesOut
+        self.bytesIn = bytesIn
+        self.uid = uid
+        self.buffers = buffers
+    }
+
+    /// A buffer decoded as UTF-8 text (for logging), or nil if the analyzer
+    /// never populated it.
+    public func bufferText(_ field: TransactionField) -> String? {
+        buffers[field].map { String(decoding: $0, as: UTF8.self) }
+    }
+}
