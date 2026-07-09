@@ -1,0 +1,120 @@
+import Foundation
+
+/// Zeek's `conn_state` vocabulary — the one-token summary of how a
+/// connection's handshake and teardown went. Raw values are the exact
+/// `conn.log` spellings so renderers emit them verbatim.
+public enum ConnState: String, Sendable, Codable, Hashable, CaseIterable {
+    /// Connection attempt seen, no reply (or a UDP flow with no response).
+    case attempted = "S0"
+    /// Established, not cleanly closed (or close seen in one direction only).
+    case established = "S1"
+    /// Normal establishment and termination (or a UDP flow with a reply).
+    case finished = "SF"
+    /// Connection attempt rejected (SYN answered by RST).
+    case rejected = "REJ"
+    /// Connection reset by the originator.
+    case resetByOriginator = "RSTO"
+    /// Connection reset by the responder.
+    case resetByResponder = "RSTR"
+    /// Originator sent a SYN and later a FIN, but the responder never
+    /// answered with a SYN-ACK ("half-open" close).
+    case halfOpenClose = "SH"
+    /// No handshake seen — midstream traffic.
+    case other = "OTH"
+}
+
+/// One completed (closed, expired, or flushed) bidirectional connection —
+/// SwiftFlow's neutral counterpart of a Zeek `conn.log` record. Carries no
+/// SwiftPacket types, so consumers of flow events never import the capture
+/// stack.
+public struct Flow: Sendable, Equatable, Codable {
+    /// When the flow's first packet was seen.
+    public let start: Date
+    /// A stable Zeek-style identifier (`C` + 17 base62 characters) shared by
+    /// every record derived from this connection.
+    public let uid: String
+    /// The side that sent the first packet we saw (the SYN, typically).
+    public let originator: FlowEndpoint
+    public let responder: FlowEndpoint
+    public let transport: TransportProtocol
+    /// The application protocol (`http`, `ssl`, `dns`, …): analyzer-derived
+    /// when available, otherwise a port heuristic.
+    public let service: String?
+    /// Seconds between the first and last packet.
+    public let duration: TimeInterval
+
+    /// L4 payload bytes sent by the originator (accurate for TCP/ICMP).
+    public let originatorBytes: Int
+    public let responderBytes: Int
+    public let originatorPackets: Int
+    public let responderPackets: Int
+    /// On-wire frame bytes, per direction.
+    public let originatorIPBytes: Int
+    public let responderIPBytes: Int
+
+    public let state: ConnState
+    /// The Zeek history string (one letter per first-seen packet kind:
+    /// `S` SYN, `H` SYN-ACK, `A` ACK, `D` data, `F` FIN, `R` RST — uppercase
+    /// from the originator, lowercase from the responder).
+    public let history: String
+    /// The Community ID v1 flow hash, for cross-tool correlation.
+    public let communityID: String?
+
+    /// ICMP message type/code from the flow's first packet; nil for other
+    /// transports. Zeek convention reports these in the port columns — see
+    /// ``reportedOriginatorPort`` / ``reportedResponderPort``.
+    public let icmpType: UInt8?
+    public let icmpCode: UInt8?
+
+    /// The originator port as monitoring logs report it: the real port for
+    /// port-bearing transports, the ICMP message *type* for ICMP.
+    public var reportedOriginatorPort: UInt16 {
+        icmpType.map(UInt16.init) ?? originator.port
+    }
+
+    /// The responder port as monitoring logs report it: the real port for
+    /// port-bearing transports, the ICMP message *code* for ICMP.
+    public var reportedResponderPort: UInt16 {
+        icmpCode.map(UInt16.init) ?? responder.port
+    }
+
+    public init(
+        start: Date,
+        uid: String,
+        originator: FlowEndpoint,
+        responder: FlowEndpoint,
+        transport: TransportProtocol,
+        service: String?,
+        duration: TimeInterval,
+        originatorBytes: Int,
+        responderBytes: Int,
+        originatorPackets: Int,
+        responderPackets: Int,
+        originatorIPBytes: Int,
+        responderIPBytes: Int,
+        state: ConnState,
+        history: String,
+        communityID: String? = nil,
+        icmpType: UInt8? = nil,
+        icmpCode: UInt8? = nil
+    ) {
+        self.start = start
+        self.uid = uid
+        self.originator = originator
+        self.responder = responder
+        self.transport = transport
+        self.service = service
+        self.duration = duration
+        self.originatorBytes = originatorBytes
+        self.responderBytes = responderBytes
+        self.originatorPackets = originatorPackets
+        self.responderPackets = responderPackets
+        self.originatorIPBytes = originatorIPBytes
+        self.responderIPBytes = responderIPBytes
+        self.state = state
+        self.history = history
+        self.communityID = communityID
+        self.icmpType = icmpType
+        self.icmpCode = icmpCode
+    }
+}

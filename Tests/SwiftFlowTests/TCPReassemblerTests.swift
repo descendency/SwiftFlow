@@ -1,0 +1,248 @@
+import Foundation
+import Testing
+
+@testable import SwiftFlow
+
+/// F2: the stream layer's event model — ported from SwiftBeat's suite, plus
+/// a sequence-wraparound case.
+@Suite("TCP reassembler")
+struct TCPReassemblerTests {
+    private let client = FlowEndpoint(address: IPAddress("10.0.0.2")!, port: 49152)
+    private let server = FlowEndpoint(address: IPAddress("93.184.216.34")!, port: 80)
+
+    private var key: FlowKey {
+        FlowKey(transport: .tcp, between: client, and: server)
+    }
+
+    private func segment(
+        fromClient: Bool,
+        seq: UInt32,
+        syn: Bool = false,
+        ack: Bool = false,
+        fin: Bool = false,
+        rst: Bool = false,
+        payload: String = ""
+    ) -> TCPSegmentView {
+        TCPSegmentView(
+            key: key,
+            source: fromClient ? client : server,
+            destination: fromClient ? server : client,
+            sequence: seq,
+            syn: syn,
+            ack: ack,
+            fin: fin,
+            rst: rst,
+            payload: Data(payload.utf8)
+        )
+    }
+
+    private let t0 = Date(timeIntervalSince1970: 0)
+    private func t(_ seconds: Double) -> Date {
+        Date(timeIntervalSince1970: seconds)
+    }
+
+    /// Collects all `.data` payloads for a direction into a string.
+    private func text(
+        _ events: [TCPStreamEvent],
+        _ direction: StreamDirection
+    ) -> String {
+        let data = events.reduce(into: Data()) { acc, event in
+            if case let .data(_, eventDirection, bytes) = event, eventDirection == direction {
+                acc.append(bytes)
+            }
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    @Test("In-order segments deliver in order")
+    func inOrder() {
+        var reassembler = TCPReassembler()
+        var events = reassembler.observe(segment(fromClient: true, seq: 1000, syn: true), at: t0)
+        events += reassembler.observe(segment(fromClient: true, seq: 1001, payload: "GET "), at: t(1))
+        events += reassembler.observe(segment(fromClient: true, seq: 1005, payload: "/ HTTP"), at: t(2))
+        #expect(text(events, .clientToServer) == "GET / HTTP")
+    }
+
+    @Test("Out-of-order segments are buffered then delivered in order")
+    func outOfOrder() {
+        var reassembler = TCPReassembler()
+        var events = reassembler.observe(segment(fromClient: true, seq: 1000, syn: true), at: t0)
+        // Second half arrives first: "hello" occupies 1001..1005, so the
+        // contiguous continuation starts at 1006.
+        events += reassembler.observe(segment(fromClient: true, seq: 1006, payload: "world"), at: t(1))
+        #expect(text(events, .clientToServer) == "")  // gap: nothing yet
+        events += reassembler.observe(segment(fromClient: true, seq: 1001, payload: "hello"), at: t(2))
+        #expect(text(events, .clientToServer) == "helloworld")
+    }
+
+    @Test("Pure retransmissions are not delivered twice")
+    func retransmission() {
+        var reassembler = TCPReassembler()
+        var events = reassembler.observe(segment(fromClient: true, seq: 1000, syn: true), at: t0)
+        events += reassembler.observe(segment(fromClient: true, seq: 1001, payload: "data"), at: t(1))
+        events += reassembler.observe(segment(fromClient: true, seq: 1001, payload: "data"), at: t(2))
+        #expect(text(events, .clientToServer) == "data")
+    }
+
+    @Test("Overlapping segments deliver only the new bytes")
+    func overlap() {
+        var reassembler = TCPReassembler()
+        var events = reassembler.observe(segment(fromClient: true, seq: 1000, syn: true), at: t0)
+        events += reassembler.observe(segment(fromClient: true, seq: 1001, payload: "abcde"), at: t(1))
+        // Overlaps the last two bytes of the previous segment.
+        events += reassembler.observe(segment(fromClient: true, seq: 1004, payload: "defgh"), at: t(2))
+        #expect(text(events, .clientToServer) == "abcdefgh")
+    }
+
+    @Test("A stream crossing the 2³² sequence wrap reassembles seamlessly")
+    func sequenceWraparound() {
+        var reassembler = TCPReassembler()
+        let nearMax: UInt32 = 0xFFFF_FFFB  // 5 before the wrap
+        var events = reassembler.observe(
+            segment(fromClient: true, seq: nearMax, payload: "abcde"), at: t0)
+        // 0xFFFFFFFB + 5 wraps to 0x00000000.
+        events += reassembler.observe(
+            segment(fromClient: true, seq: 0, payload: "fghij"), at: t(1))
+        #expect(text(events, .clientToServer) == "abcdefghij")
+    }
+
+    @Test("Exceeding the buffer cap abandons the gap and reports it")
+    func gapFlush() {
+        var reassembler = TCPReassembler(configuration: .init(maxBufferedBytesPerStream: 4))
+        var events = reassembler.observe(segment(fromClient: true, seq: 1000, syn: true), at: t0)
+        // A segment past a gap, larger than the 4-byte cap: the gap
+        // (seq 1001..1010) is abandoned and this data delivered.
+        events += reassembler.observe(segment(fromClient: true, seq: 1010, payload: "abcde"), at: t(1))
+
+        let gap = events.contains {
+            if case let .gap(_, direction, length) = $0 {
+                return direction == .clientToServer && length == 9
+            }
+            return false
+        }
+        #expect(gap)
+        #expect(text(events, .clientToServer) == "abcde")
+    }
+
+    @Test("Clean FIN in both directions closes the connection")
+    func cleanClose() {
+        var reassembler = TCPReassembler()
+        _ = reassembler.observe(segment(fromClient: true, seq: 1000, syn: true), at: t0)
+        _ = reassembler.observe(segment(fromClient: false, seq: 5000, syn: true, ack: true), at: t(1))
+        _ = reassembler.observe(segment(fromClient: true, seq: 1001, payload: "hi"), at: t(2))
+        _ = reassembler.observe(segment(fromClient: true, seq: 1003, fin: true), at: t(3))
+        let events = reassembler.observe(segment(fromClient: false, seq: 5001, fin: true), at: t(4))
+
+        let closed = events.contains {
+            if case .closed(_, .finished) = $0 { return true }
+            return false
+        }
+        #expect(closed)
+        #expect(reassembler.activeConnectionCount == 0)
+    }
+
+    @Test("RST closes the connection immediately")
+    func resetClose() {
+        var reassembler = TCPReassembler()
+        _ = reassembler.observe(segment(fromClient: true, seq: 1000, syn: true), at: t0)
+        let events = reassembler.observe(segment(fromClient: false, seq: 5000, rst: true), at: t(1))
+        let reset = events.contains {
+            if case .closed(_, .reset) = $0 { return true }
+            return false
+        }
+        #expect(reset)
+        #expect(reassembler.activeConnectionCount == 0)
+    }
+
+    @Test("An idle connection times out when later traffic arrives")
+    func idleTimeout() {
+        var reassembler = TCPReassembler(configuration: .init(idleTimeout: .seconds(30)))
+        _ = reassembler.observe(segment(fromClient: true, seq: 1000, syn: true), at: t0)
+
+        // A different connection's SYN, 31 s later, sweeps the idle one.
+        let otherClient = FlowEndpoint(address: IPAddress("10.0.0.9")!, port: 51000)
+        let otherServer = FlowEndpoint(address: IPAddress("1.1.1.1")!, port: 443)
+        let other = TCPSegmentView(
+            key: FlowKey(transport: .tcp, between: otherClient, and: otherServer),
+            source: otherClient,
+            destination: otherServer,
+            sequence: 7000,
+            syn: true
+        )
+        let events = reassembler.observe(other, at: t(31))
+
+        let timedOut = events.contains {
+            if case .closed(_, .timedOut) = $0 { return true }
+            return false
+        }
+        #expect(timedOut)
+        #expect(reassembler.activeConnectionCount == 1)  // only the new one remains
+    }
+
+    @Test("Flush closes what remains as captureEnded")
+    func flush() {
+        var reassembler = TCPReassembler()
+        _ = reassembler.observe(segment(fromClient: true, seq: 1000, syn: true), at: t0)
+        let events = reassembler.flush(at: t(1))
+        let ended = events.contains {
+            if case .closed(_, .captureEnded) = $0 { return true }
+            return false
+        }
+        #expect(ended)
+        #expect(reassembler.activeConnectionCount == 0)
+    }
+
+    @Test("Client is the SYN sender, not the SYN-ACK sender")
+    func clientIdentification() {
+        var reassembler = TCPReassembler()
+        let events = reassembler.observe(segment(fromClient: true, seq: 1000, syn: true), at: t0)
+        guard case let .opened(id) = events.first else {
+            Issue.record("expected an opened event")
+            return
+        }
+        #expect(id.client == client)
+        #expect(id.server == server)
+    }
+
+    @Test("A SYN-ACK seen first still assigns the SYN sender as client")
+    func synAckFirst() {
+        var reassembler = TCPReassembler()
+        let events = reassembler.observe(
+            segment(fromClient: false, seq: 5000, syn: true, ack: true), at: t0)
+        guard case let .opened(id) = events.first else {
+            Issue.record("expected an opened event")
+            return
+        }
+        #expect(id.client == client)  // the SYN-ACK's *destination*
+        #expect(id.server == server)
+    }
+
+    @Test("Mid-stream capture (no SYN) still reassembles from a baseline")
+    func midStreamNoSYN() {
+        var reassembler = TCPReassembler()
+        var events = reassembler.observe(segment(fromClient: true, seq: 3000, payload: "mid"), at: t0)
+        events += reassembler.observe(segment(fromClient: true, seq: 3003, payload: "stream"), at: t(1))
+        #expect(text(events, .clientToServer) == "midstream")
+    }
+
+    @Test("Segments extracted by DecodedSession reassemble a full exchange")
+    func fromDecodedSession() {
+        // A handshake and one request, as wire frames.
+        let frames: [[UInt8]] = [
+            PcapFixture.tcpFrame(fromClient: true, seq: 1000, flags: .init(syn: true)),
+            PcapFixture.tcpFrame(fromClient: false, seq: 5000, ack: 1001, flags: .init(syn: true, ack: true)),
+            PcapFixture.tcpFrame(fromClient: true, seq: 1001, ack: 5001, flags: .init(ack: true, psh: true), payload: Array("GET / HTTP/1.1\r\n\r\n".utf8)),
+        ]
+        var session = DecodedSession()
+        var reassembler = TCPReassembler()
+        var events: [TCPStreamEvent] = []
+        for (index, frame) in frames.enumerated() {
+            session.decode(PcapFixture.captured(frame))
+            if let segment = session.tcpSegment {
+                events += reassembler.observe(segment, at: t(Double(index)))
+            }
+        }
+        #expect(text(events, .clientToServer) == "GET / HTTP/1.1\r\n\r\n")
+        #expect(reassembler.connectionsOpened == 1)
+    }
+}
