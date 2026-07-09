@@ -17,12 +17,10 @@ let package = Package(
         .executable(name: "swiftflow-bench", targets: ["swiftflow-bench"]),
     ],
     dependencies: [
-        // SwiftFlow builds against SwiftPacket 0.2.0-dev APIs (StackDecoder
-        // slots, checksum validation, the CapturedPacket defrag round-trip)
-        // that exist only in the local working copy so far. Once SwiftPacket
-        // tags 0.2.0, switch to the same policy SwiftBeat uses:
+        // SwiftPacket has no tagged release yet, so track main for now — the
+        // same policy SwiftBeat follows. Once a 0.2.0 tag exists, pin it:
         //   .package(url: "https://github.com/descendency/SwiftPacket.git", exact: "0.2.0")
-        .package(path: "../SwiftPacket"),
+        .package(url: "https://github.com/descendency/SwiftPacket.git", branch: "main"),
         // Community ID hashes with SHA-1. Apple platforms use the system
         // CryptoKit; Linux gets the same API from swift-crypto under
         // `import Crypto` — the split SwiftPacket and SwiftBeat already use.

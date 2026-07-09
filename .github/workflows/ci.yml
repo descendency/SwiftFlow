@@ -1,12 +1,5 @@
 name: CI
 
-# SwiftFlow depends on SwiftPacket as a *sibling path dependency*
-# (`../SwiftPacket`) while the 0.2.0-dev APIs it builds on are unreleased,
-# so both jobs check the two repos out side by side. Note: CI stays red
-# until SwiftPacket's 0.2.0-dev work (StackDecoder slots, checksum
-# validation, fingerprints, the CapturedPacket defrag round-trip) is
-# pushed to its main branch; the layout below is correct either way.
-
 on:
   push:
     branches: [main]
@@ -18,24 +11,15 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: SwiftFlow
-
-      - uses: actions/checkout@v4
-        with:
-          repository: descendency/SwiftPacket
-          path: SwiftPacket
 
       - name: Show toolchain
         run: swift --version
 
       - name: Build
         run: swift build -v
-        working-directory: SwiftFlow
 
       - name: Test
         run: swift test -v
-        working-directory: SwiftFlow
 
   linux:
     # Linux uses swift-crypto (via conditional import) and libpcap-dev;
@@ -44,13 +28,6 @@ jobs:
     container: swift:6.0
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: SwiftFlow
-
-      - uses: actions/checkout@v4
-        with:
-          repository: descendency/SwiftPacket
-          path: SwiftPacket
 
       - name: Install libpcap
         run: apt-get update && apt-get install -y libpcap-dev
@@ -60,8 +37,6 @@ jobs:
 
       - name: Build
         run: swift build -v
-        working-directory: SwiftFlow
 
       - name: Test
         run: swift test -v
-        working-directory: SwiftFlow

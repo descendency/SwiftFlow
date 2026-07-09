@@ -89,15 +89,8 @@ for flow in flows.flush() { log(flow) }
 
 ## Building
 
-Requires Swift 6 and a sibling checkout of SwiftPacket (SwiftFlow tracks
-unreleased 0.2.0-dev APIs via a path dependency until SwiftPacket tags
-0.2.0):
-
-```
-Downloads/
-├── SwiftPacket/   # sibling checkout
-└── SwiftFlow/
-```
+Requires Swift 6. SwiftPacket resolves from GitHub (tracking `main` until it
+tags 0.2.0):
 
 ```sh
 swift build
