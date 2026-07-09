@@ -10,8 +10,13 @@ let package = Package(
     ],
     products: [
         // The stateful monitoring layer: decode-once sessions, IP defrag,
-        // TCP stream reassembly, flow tracking, Community ID.
+        // TCP stream reassembly, flow tracking, analyzers, the event bus.
         .library(name: "SwiftFlow", targets: ["SwiftFlow"]),
+        // Optional renderer companions, so SwiftFlow is useful standalone
+        // without pulling schema knowledge into the core: Zeek-style TSV
+        // logs and Suricata EVE JSON.
+        .library(name: "SwiftFlowZeek", targets: ["SwiftFlowZeek"]),
+        .library(name: "SwiftFlowEVE", targets: ["SwiftFlowEVE"]),
         // Throughput evidence for the decode-once claim (F1): DecodedSession
         // vs. per-consumer Packet.decode on in-memory fixture frames.
         .executable(name: "swiftflow-bench", targets: ["swiftflow-bench"]),
@@ -36,6 +41,10 @@ let package = Package(
                     condition: .when(platforms: [.linux])),
             ]
         ),
+        // Renderers consume only SwiftFlow's neutral event types — they
+        // never import SwiftPacket, proving the boundary holds.
+        .target(name: "SwiftFlowZeek", dependencies: ["SwiftFlow"]),
+        .target(name: "SwiftFlowEVE", dependencies: ["SwiftFlow"]),
         .executableTarget(
             name: "swiftflow-bench",
             dependencies: [
@@ -50,6 +59,8 @@ let package = Package(
             name: "SwiftFlowTests",
             dependencies: [
                 "SwiftFlow",
+                "SwiftFlowZeek",
+                "SwiftFlowEVE",
                 .product(name: "SwiftPacket", package: "SwiftPacket"),
             ]
         ),

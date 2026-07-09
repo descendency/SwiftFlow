@@ -269,10 +269,28 @@ enum PcapFixture {
             linkType: .ethernet)
     }
 
+    // MARK: Linux SLL framing
+
+    /// Re-frames an Ethernet fixture frame as Linux cooked capture (SLL,
+    /// linktype 113): the 16-byte SLL header replaces the 14-byte Ethernet
+    /// one, keeping the EtherType and everything above it.
+    static func sllFramed(_ frame: [UInt8]) -> [UInt8] {
+        var sll: [UInt8] = []
+        sll.appendBE16(0)  // packet type: unicast to us
+        sll.appendBE16(1)  // ARPHRD_ETHER
+        sll.appendBE16(6)  // link address length
+        sll.append(contentsOf: frame[6..<12])  // source MAC
+        sll.append(contentsOf: [0, 0])  // address padding to 8 bytes
+        sll.append(frame[12])  // EtherType (from the Ethernet header)
+        sll.append(frame[13])
+        sll.append(contentsOf: frame[14...])
+        return sll
+    }
+
     // MARK: pcap container
 
     /// Wraps frames in a classic little-endian pcap file.
-    static func fileData(frames: [[UInt8]]) -> Data {
+    static func fileData(frames: [[UInt8]], linkType: UInt32 = 1) -> Data {
         var out: [UInt8] = []
         out.appendLE32(0xA1B2_C3D4)  // magic
         out.appendLE16(2)  // version major
@@ -280,7 +298,7 @@ enum PcapFixture {
         out.appendLE32(0)  // thiszone
         out.appendLE32(0)  // sigfigs
         out.appendLE32(65535)  // snaplen
-        out.appendLE32(1)  // linktype: Ethernet
+        out.appendLE32(linkType)  // linktype (1 = Ethernet, 113 = SLL)
 
         for (index, frame) in frames.enumerated() {
             out.appendLE32(1_700_000_000 + UInt32(index))  // ts seconds
@@ -293,11 +311,11 @@ enum PcapFixture {
     }
 
     /// Writes a pcap containing `frames` to a unique temporary file.
-    static func write(frames: [[UInt8]]) throws -> URL {
+    static func write(frames: [[UInt8]], linkType: UInt32 = 1) throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("swiftflow-fixture-\(UUID().uuidString)")
             .appendingPathExtension("pcap")
-        try fileData(frames: frames).write(to: url)
+        try fileData(frames: frames, linkType: linkType).write(to: url)
         return url
     }
 

@@ -104,3 +104,56 @@ extension CapturedPacket {
         data.count
     }
 }
+
+/// Opens a live capture on the named interface, optionally applying a
+/// kernel-side BPF filter.
+///
+/// Requires capture privileges (`/dev/bpf*` access on macOS — run under
+/// sudo or install a ChmodBPF-style rule; CAP_NET_RAW on Linux).
+public func openLiveSource(interface: String, filter: String? = nil) throws -> LiveCapture {
+    let capture = try LiveCapture(interface: interface)
+    if let filter {
+        try capture.setFilter(filter)
+    }
+    return capture
+}
+
+/// End-of-capture kernel counters for a live capture. `dropped` is the
+/// kernel buffer shortfall — packets the capture never saw; monitors report
+/// it so downstream gaps can be attributed to capture loss rather than the
+/// network.
+public struct CaptureLossReport: Sendable {
+    public let received: UInt64
+    public let dropped: UInt64
+    public let interfaceDropped: UInt64
+
+    public init(received: UInt64, dropped: UInt64, interfaceDropped: UInt64) {
+        self.received = received
+        self.dropped = dropped
+        self.interfaceDropped = interfaceDropped
+    }
+
+    /// Fraction of packets dropped, 0…1.
+    public var dropRate: Double {
+        let total = received + dropped
+        return total == 0 ? 0 : Double(dropped) / Double(total)
+    }
+
+    public var summaryText: String {
+        String(
+            format: "capture: %llu received, %llu dropped (%.2f%%), %llu interface-dropped",
+            received, dropped, dropRate * 100, interfaceDropped
+        )
+    }
+}
+
+/// Reads the kernel's capture counters from a live capture, or nil when the
+/// engine can't report them.
+public func captureLossReport(for capture: LiveCapture) -> CaptureLossReport? {
+    guard let stats = try? capture.statistics() else { return nil }
+    return CaptureLossReport(
+        received: stats.received,
+        dropped: stats.dropped,
+        interfaceDropped: stats.interfaceDropped
+    )
+}

@@ -1,0 +1,264 @@
+import Foundation
+import SwiftFlow
+
+/// One `http.log` line: a request/response paired by the HTTP analyzer,
+/// linked to its connection by `uid`.
+public struct HTTPLogRecord: Codable, Sendable, Equatable {
+    public var ts: Double
+    public var uid: String?
+    public var originatorAddress: String
+    public var originatorPort: UInt16
+    public var responderAddress: String
+    public var responderPort: UInt16
+    public var method: String?
+    public var host: String?
+    public var uri: String?
+    public var userAgent: String?
+    public var statusCode: Int?
+    public var duration: Double?
+
+    private enum CodingKeys: String, CodingKey {
+        case ts, uid
+        case originatorAddress = "id.orig_h"
+        case originatorPort = "id.orig_p"
+        case responderAddress = "id.resp_h"
+        case responderPort = "id.resp_p"
+        case method, host, uri
+        case userAgent = "user_agent"
+        case statusCode = "status_code"
+        case duration
+    }
+
+    public static let logHeader = [
+        "ts", "uid", "id.orig_h", "id.orig_p", "id.resp_h", "id.resp_p",
+        "method", "host", "uri", "user_agent", "status_code", "duration",
+    ].joined(separator: "\t")
+
+    public var logLine: String {
+        [
+            tsvTime(ts), tsv(uid),
+            originatorAddress, String(originatorPort),
+            responderAddress, String(responderPort),
+            tsv(method), tsv(host), tsv(uri), tsv(userAgent),
+            tsv(statusCode.map(String.init)),
+            tsv(duration.map { String(format: "%.6f", $0) }),
+        ].joined(separator: "\t")
+    }
+
+    public init?(transaction: Transaction, time: CaptureTime) {
+        guard transaction.type == "http" else { return nil }
+        ts = time.wallClock.timeIntervalSince1970
+        uid = transaction.uid
+        originatorAddress = transaction.client.address.description
+        originatorPort = transaction.client.port
+        responderAddress = transaction.server.address.description
+        responderPort = transaction.server.port
+        method = transaction.bufferText(.httpMethod)
+        host = transaction.bufferText(.httpHost)
+        uri = transaction.bufferText(.httpUri)
+        userAgent = transaction.bufferText(.httpUserAgent)
+        statusCode = transaction.bufferText(.httpStatus).flatMap(Int.init)
+        duration = transaction.latency.map(seconds)
+    }
+}
+
+/// One `dns.log` line. The bus carries paired DNS transactions with
+/// structured answers, so this includes the query name and type, the
+/// response code, and — Zeek-style — the answer rdata and TTL vectors.
+public struct DNSLogRecord: Codable, Sendable, Equatable {
+    public var ts: Double
+    public var uid: String?
+    public var originatorAddress: String
+    public var originatorPort: UInt16
+    public var responderAddress: String
+    public var responderPort: UInt16
+    public var proto: String
+    public var query: String?
+    public var queryType: String?
+    public var responseCode: String?
+    /// Answer rdata, in wire order, as Zeek's `answers` vector.
+    public var answers: [String]?
+    /// Answer TTLs, parallel to `answers` (Zeek's `TTLs`).
+    public var ttls: [Double]?
+
+    private enum CodingKeys: String, CodingKey {
+        case ts, uid
+        case originatorAddress = "id.orig_h"
+        case originatorPort = "id.orig_p"
+        case responderAddress = "id.resp_h"
+        case responderPort = "id.resp_p"
+        case proto, query
+        case queryType = "qtype"
+        case responseCode = "rcode"
+        case answers
+        case ttls = "TTLs"
+    }
+
+    public static let logHeader = [
+        "ts", "uid", "id.orig_h", "id.orig_p", "id.resp_h", "id.resp_p",
+        "proto", "query", "qtype", "rcode", "answers", "TTLs",
+    ].joined(separator: "\t")
+
+    public var logLine: String {
+        [
+            tsvTime(ts), tsv(uid),
+            originatorAddress, String(originatorPort),
+            responderAddress, String(responderPort),
+            proto, tsv(query), tsv(queryType), tsv(responseCode),
+            tsv(answers.flatMap { $0.isEmpty ? nil : $0.joined(separator: ",") }),
+            tsv(
+                ttls.flatMap { ttls in
+                    ttls.isEmpty
+                        ? nil
+                        : ttls.map { String(format: "%.0f", $0) }.joined(separator: ",")
+                }),
+        ].joined(separator: "\t")
+    }
+
+    public init?(transaction: Transaction, time: CaptureTime) {
+        guard transaction.type == "dns" else { return nil }
+        ts = time.wallClock.timeIntervalSince1970
+        uid = transaction.uid
+        originatorAddress = transaction.client.address.description
+        originatorPort = transaction.client.port
+        responderAddress = transaction.server.address.description
+        responderPort = transaction.server.port
+        proto = transaction.transport.name
+        query = transaction.bufferText(.dnsQuery) ?? transaction.query
+        queryType = DNSSummaryFields.queryType(fromQuerySummary: transaction.query)
+        responseCode = DNSSummaryFields.responseCode(fromResponseSummary: transaction.response)
+        if !transaction.dnsAnswers.isEmpty {
+            answers = transaction.dnsAnswers.map(\.rdata)
+            ttls = transaction.dnsAnswers.map { Double($0.ttl) }
+        }
+    }
+}
+
+/// One `ssl.log` line: the negotiated TLS handshake — version, cipher, SNI,
+/// the ALPN protocol the server selected (Zeek's `next_protocol`), and
+/// JA3/JA3S fingerprints. No decryption — handshake metadata only.
+public struct SSLLogRecord: Codable, Sendable, Equatable {
+    public var ts: Double
+    public var uid: String?
+    public var originatorAddress: String
+    public var originatorPort: UInt16
+    public var responderAddress: String
+    public var responderPort: UInt16
+    public var version: String?
+    public var cipher: String?
+    public var serverName: String?
+    public var nextProtocol: String?
+    public var ja3: String?
+    public var ja3s: String?
+    /// Leaf-certificate identity (TLS ≤ 1.2; nil when encrypted).
+    public var subject: String?
+    public var issuer: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case ts, uid
+        case originatorAddress = "id.orig_h"
+        case originatorPort = "id.orig_p"
+        case responderAddress = "id.resp_h"
+        case responderPort = "id.resp_p"
+        case version, cipher
+        case serverName = "server_name"
+        case nextProtocol = "next_protocol"
+        case ja3, ja3s
+        case subject, issuer
+    }
+
+    public static let logHeader = [
+        "ts", "uid", "id.orig_h", "id.orig_p", "id.resp_h", "id.resp_p",
+        "version", "cipher", "server_name", "next_protocol", "ja3", "ja3s",
+        "subject", "issuer",
+    ].joined(separator: "\t")
+
+    public var logLine: String {
+        [
+            tsvTime(ts), tsv(uid),
+            originatorAddress, String(originatorPort),
+            responderAddress, String(responderPort),
+            tsv(version), tsv(cipher), tsv(serverName),
+            tsv(nextProtocol), tsv(ja3), tsv(ja3s),
+            tsv(subject), tsv(issuer),
+        ].joined(separator: "\t")
+    }
+
+    public init?(transaction: Transaction, time: CaptureTime) {
+        guard transaction.type == "tls" else { return nil }
+        ts = time.wallClock.timeIntervalSince1970
+        uid = transaction.uid
+        originatorAddress = transaction.client.address.description
+        originatorPort = transaction.client.port
+        responderAddress = transaction.server.address.description
+        responderPort = transaction.server.port
+        serverName = transaction.bufferText(.tlsSni)
+        nextProtocol = transaction.bufferText(.tlsAlpn)
+        ja3 = transaction.bufferText(.tlsJa3)
+        ja3s = transaction.bufferText(.tlsJa3s)
+        subject = transaction.certificates.first?.subject
+        issuer = transaction.certificates.first?.issuer
+        // Prefer the analyzer's typed fields; fall back to parsing the
+        // rendered "version, cipher" response.
+        version = transaction.bufferText(.tlsVersion)
+        cipher = transaction.bufferText(.tlsCipher)
+        if version == nil || cipher == nil, let response = transaction.response {
+            let parts = response.components(separatedBy: ", ")
+            version = version ?? parts.first
+            cipher = cipher ?? (parts.count > 1 ? parts[1] : nil)
+        }
+    }
+}
+
+/// One `ssh.log` line: the cleartext SSH identification exchange and the
+/// HASSH/HASSHServer fingerprints derived from the KEXINIT algorithm lists.
+public struct SSHLogRecord: Codable, Sendable, Equatable {
+    public var ts: Double
+    public var uid: String?
+    public var originatorAddress: String
+    public var originatorPort: UInt16
+    public var responderAddress: String
+    public var responderPort: UInt16
+    public var client: String?
+    public var server: String?
+    public var hassh: String?
+    public var hasshServer: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case ts, uid
+        case originatorAddress = "id.orig_h"
+        case originatorPort = "id.orig_p"
+        case responderAddress = "id.resp_h"
+        case responderPort = "id.resp_p"
+        case client, server, hassh
+        case hasshServer = "hasshServer"
+    }
+
+    public static let logHeader = [
+        "ts", "uid", "id.orig_h", "id.orig_p", "id.resp_h", "id.resp_p",
+        "client", "server", "hassh", "hasshServer",
+    ].joined(separator: "\t")
+
+    public var logLine: String {
+        [
+            tsvTime(ts), tsv(uid),
+            originatorAddress, String(originatorPort),
+            responderAddress, String(responderPort),
+            tsv(client), tsv(server), tsv(hassh), tsv(hasshServer),
+        ].joined(separator: "\t")
+    }
+
+    public init?(transaction: Transaction, time: CaptureTime) {
+        guard transaction.type == "ssh" else { return nil }
+        ts = time.wallClock.timeIntervalSince1970
+        uid = transaction.uid
+        originatorAddress = transaction.client.address.description
+        originatorPort = transaction.client.port
+        responderAddress = transaction.server.address.description
+        responderPort = transaction.server.port
+        client = transaction.bufferText(.sshClientVersion)
+        server = transaction.bufferText(.sshServerVersion)
+        hassh = transaction.bufferText(.sshHassh)
+        hasshServer = transaction.bufferText(.sshHasshServer)
+    }
+}

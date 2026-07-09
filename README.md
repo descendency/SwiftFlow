@@ -26,7 +26,9 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
 | F4 | Analyzer framework: `ProtocolAnalyzer`, `AnalyzerRegistry`, content-based DPD | ✅ |
 | F5 | HTTP/1.x, DNS, TLS, and SSH analyzers on the shared `Transaction` schema | ✅ |
 | F6 | File carver: streaming hashes, MIME sniffing, uploads + downloads | ✅ |
-| F7+ | Event facade (`FlowEvent` bus), capture pipeline/clock, renderers | planned |
+| F7 | `FlowEvent` facade + one-pass `FlowEngine` publishing to a bus | ✅ |
+| F8 | `CaptureClock`, userspace-BPF stage, live capture + loss stats, pcapng/SLL input | ✅ |
+| F9 | `SwiftFlowZeek` (TSV) and `SwiftFlowEVE` (JSON) renderer companions | ✅ |
 
 ## What's here
 
@@ -73,9 +75,26 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
   with a bounded MIME-sniff prefix, so files are hashed in full past the
   4 KiB inspect cap without ever being buffered whole; carried as
   `FileObject`s (uploads and downloads) on the transaction.
+- **`FlowEngine` + `FlowEventBus`** — the one-pass loop: a single decode of
+  each packet drives flow tracking, packet summaries, anomaly detection, DNS
+  correlation, and stream analysis, publishing typed `FlowEvent`s
+  (`packet` / `flow` / `transaction` / `file` / `weird`) to a bus. Every
+  transaction is stamped with its flow UID and feeds its service back to the
+  flow table, so all logs share one connection identity.
+- **Capture pipeline** — `CaptureClock` makes the two clocks (wall time +
+  monotonic capture offset) one explicit value; `filtered(_:linkType:)` runs
+  tcpdump-syntax BPF in userspace as a composable stage; the bridge opens
+  pcap, pcapng (incl. Linux SLL), and live interfaces, with kernel
+  drop-count reporting.
+- **Renderer companions** — `SwiftFlowZeek` emits Zeek-style TSV
+  (`conn` / `http` / `dns` / `ssl` / `x509` / `ssh` / `files` / `weird`) and
+  `SwiftFlowEVE` emits Suricata EVE JSON (`flow` / `http` / `dns` / `tls` /
+  `ssh` / `fileinfo`), each as one bus subscription. They live outside the
+  core, which stays schema-agnostic — and they import only SwiftFlow's
+  neutral types, proving the boundary holds.
 - **Neutral value types** — `Flow`, `Transaction`, `FileObject`, `Weird`,
-  `FlowKey`, `FlowEndpoint`, `IPAddress` carry no SwiftPacket types, so
-  downstream consumers never inherit the capture stack.
+  `FlowEvent`, `FlowKey`, `FlowEndpoint`, `IPAddress` carry no SwiftPacket
+  types, so downstream consumers never inherit the capture stack.
 
 Everything stateful is a **value type driven by injected packet timestamps**
 (deterministic, replay-correct, no wall-clock flakiness), and every stateful
@@ -83,44 +102,36 @@ structure is **bounded** (idle timeouts, byte caps, datagram caps).
 
 ## Usage
 
+The engine runs the whole pipeline in one pass; renderers subscribe to the
+bus:
+
 ```swift
 import SwiftFlow
+import SwiftFlowZeek
 
-let source = try openFileSource(path: "capture.pcap", filter: "tcp or udp")
-
-var session = DecodedSession()
-var flows = FlowTable()
-var reassembler = TCPReassembler()
-var dns = DNSTransactionTracker()
 var analyzers = AnalyzerRegistry()
 analyzers.register(HTTPConnectionAnalyzer.self)   // 80, 8080, … + DPD
 analyzers.register(TLSConnectionAnalyzer.self)    // 443, 8443, … + DPD
 analyzers.register(SSHConnectionAnalyzer.self)    // 22 + banner DPD
 
-var origin: Date?
-for try await captured in source.packets().defragmented() {
-    session.decode(captured)                       // the ONE decode
-    guard let ts = session.timestamp else { continue }
-    origin = origin ?? ts
-    let offset = Duration.seconds(ts.timeIntervalSince(origin!))
-
-    for weird in session.weirds { log(weird) }     // anomalies, free
-    if let sample = session.flowPacket {
-        for flow in flows.observe(sample) { log(flow) }   // closed/expired
-    }
-    if let sample = session.dnsSample {
-        for txn in dns.observe(sample, at: offset) { log(txn) }
-    }
-    if let segment = session.tcpSegment {
-        for event in reassembler.observe(segment, at: ts) {
-            for txn in analyzers.observe(event, at: offset) {
-                log(txn)                           // http/tls/ssh + files
-            }
-        }
+let renderer = ZeekEventRenderer()
+var bus = FlowEventBus()
+bus.subscribe { event in
+    for line in renderer.lines(for: event) {
+        append(line.line, to: "\(line.log).log")   // conn/http/dns/ssl/…
     }
 }
-for flow in flows.flush() { log(flow) }
+
+let source = try openFileSource(path: "capture.pcap", filter: "tcp or udp")
+let engine = FlowEngine(analyzers: analyzers, configuration: .init(weirdDetection: true))
+let summary = try await engine.run(source.packets().defragmented(), bus: bus)
 ```
+
+Every stage the engine composes — `DecodedSession` (decode once, many
+views), `defragmented()`, `filtered(_:linkType:)`, `TCPReassembler`,
+`FlowTable`, `DNSTransactionTracker`, `AnalyzerRegistry` — is also public,
+so a consumer that wants a custom loop can chain them directly; the F0–F6
+test suites show that shape.
 
 ## Building
 

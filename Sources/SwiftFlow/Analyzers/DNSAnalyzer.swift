@@ -104,6 +104,26 @@ extension DecodedSession {
     }
 }
 
+/// Extracts structured fields from the DNS analyzer's summary strings. The
+/// producer (``DecodedSession/dnsSample``) formats them as
+/// `"<QTYPE> <name>"` and `"<RCODE>, <n> answer(s)"`, so parsing here is
+/// reliable — both ends are this library's. Renderers (Zeek `dns.log`, EVE)
+/// use these instead of re-deriving them.
+public enum DNSSummaryFields {
+    /// "A example.com" → "A".
+    public static func queryType(fromQuerySummary summary: String?) -> String? {
+        guard let summary, let space = summary.firstIndex(of: " ") else { return nil }
+        return String(summary[..<space])
+    }
+
+    /// "NOERROR, 1 answer(s)" → "NOERROR".
+    public static func responseCode(fromResponseSummary summary: String?) -> String? {
+        guard let summary else { return nil }
+        guard let comma = summary.firstIndex(of: ",") else { return summary }
+        return String(summary[..<comma])
+    }
+}
+
 /// Correlates DNS queries with responses by (bidirectional 5-tuple,
 /// transaction ID) and emits ``Transaction``s.
 ///

@@ -261,6 +261,26 @@ public struct DecodedSession {
             icmpCode: icmp?.code)
     }
 
+    /// The per-packet header summary published on the event bus, or `nil`
+    /// for non-IP traffic — one more view served by the single decode.
+    public func packetSummary(at time: CaptureTime) -> PacketSummary? {
+        guard let ipProtocol, let source = sourceEndpoint, let destination = destinationEndpoint
+        else { return nil }
+        let icmp = stack.icmpv4.map { (type: $0.type, code: $0.code) }
+            ?? stack.icmpv6.map { (type: $0.type, code: $0.code) }
+        return PacketSummary(
+            time: time,
+            source: source,
+            destination: destination,
+            transport: TransportProtocol(rawValue: ipProtocol.rawValue),
+            ttl: ttl,
+            tcpFlags: tcpFlags,
+            icmpType: icmp?.type,
+            icmpCode: icmp?.code,
+            byteCount: byteCount,
+            payload: transportPayload ?? Data())
+    }
+
     /// The reassembly-relevant facts of a TCP packet, or `nil` when there is
     /// no TCP layer (or no IP layer to key it by).
     public var tcpSegment: TCPSegmentView? {
