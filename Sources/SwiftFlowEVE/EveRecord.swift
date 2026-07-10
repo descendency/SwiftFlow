@@ -299,7 +299,9 @@ public struct EveEventRenderer: Sendable {
     /// no EVE mapping.
     public func records(for event: FlowEvent) -> [EveRecord] {
         switch event {
-        case .packet, .weird:
+        case .packet, .weird, .activeFlows, .stream:
+            // Suricata emits `flow` records at flow end; packets, live-flow
+            // snapshots, raw stream deliveries, and weirds have no EVE type.
             return []
         case .flow(let flow):
             return [EveRecord(flow: flow)]

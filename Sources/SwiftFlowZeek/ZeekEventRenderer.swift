@@ -48,7 +48,9 @@ public struct ZeekEventRenderer: Sendable {
     /// produce nothing — Zeek has no per-packet log.
     public func lines(for event: FlowEvent) -> [ZeekLine] {
         switch event {
-        case .packet:
+        case .packet, .activeFlows, .stream:
+            // Zeek logs a flow once, at completion; per-packet, live-flow
+            // snapshot, and raw stream events have no log of their own.
             return []
 
         case .flow(let flow):

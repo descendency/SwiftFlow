@@ -32,7 +32,11 @@ struct CompletedHTTPMessage {
 /// caller can update correlation state (e.g. pop the request queue) before
 /// the next message's body framing is decided — which is what makes
 /// HEAD-response framing correct under pipelining.
-struct HTTPDirectionParser {
+///
+/// Explicitly `Sendable` (rather than relying on inference) so a future
+/// non-Sendable member fails here, at the declaration, on every platform —
+/// not at `HTTPConnectionAnalyzer`'s use site on one of them.
+struct HTTPDirectionParser: Sendable {
     enum Role { case request, response }
 
     private enum State {

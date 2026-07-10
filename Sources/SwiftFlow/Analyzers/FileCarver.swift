@@ -44,7 +44,12 @@ public struct FileObject: Codable, Sendable, Equatable {
 /// without ever buffering the whole thing**. This
 /// hash-past-the-inspect-cap property is the carver's key correctness
 /// point: detection buffers stay bounded while hashes stay exact.
-struct FileHasher {
+///
+/// `@unchecked` because swift-crypto's Linux hash contexts (`SHA256`,
+/// `Insecure.MD5`) lack the `Sendable` annotation CryptoKit's carry on
+/// Apple platforms; they are value-semantic structs with no shared state,
+/// and every `FileHasher` copy owns its own.
+struct FileHasher: @unchecked Sendable {
     private var sha256 = SHA256()
     private var md5 = Insecure.MD5()
     private(set) var totalBytes = 0

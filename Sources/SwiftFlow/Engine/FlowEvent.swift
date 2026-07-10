@@ -89,6 +89,17 @@ public enum FlowEvent: Sendable {
     /// A completed or expired flow (with `conn_state`, history, accounting,
     /// Community ID).
     case flow(Flow)
+    /// A periodic report of every flow still active — cumulative records
+    /// (same shape as `.flow`, same UIDs) taken on the engine's
+    /// `activeFlowInterval` cadence. The final `.flow` event still follows
+    /// when each flow closes. Never published unless the interval is set.
+    case activeFlows([Flow], CaptureTime)
+    /// One raw reassembled-stream delivery (`opened` / ordered `data` /
+    /// `gap` / `closed`) — the byte-level feed for sinks that want stream
+    /// contents rather than parsed transactions (previews, stream dumps;
+    /// pipe these into a `TCPStreamTap`). Published only when the engine's
+    /// `streamEvents` flag is on.
+    case stream(TCPStreamEvent, CaptureTime)
     /// A completed app-layer transaction, stamped with its flow UID, plus
     /// the capture time it completed.
     case transaction(Transaction, CaptureTime)
