@@ -23,9 +23,11 @@ jobs:
 
   linux:
     # Linux uses swift-crypto (via conditional import) and libpcap-dev;
-    # exercises the same suite on the Swift 6 container.
+    # exercises the same suite on the Swift 6 container. 6.1, not 6.0:
+    # the pinned swift-asn1 (transitive, via swift-crypto) ships a
+    # tools-version-6.1 manifest that the 6.0.3 toolchain cannot load.
     runs-on: ubuntu-latest
-    container: swift:6.0
+    container: swift:6.1
     steps:
       - uses: actions/checkout@v4
 
