@@ -56,11 +56,17 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
   type/code reported in the port slots. `snapshot()` /
   `snapshotIfDue(at:every:)` report cumulative records for *live* flows on a
   packet-driven cadence — the primitive behind periodic "active flows"
-  output — without disturbing the flows' identity or final records.
+  output — without disturbing the flows' identity or final records. The
+  engine exposes the same thing on the bus: set
+  `Configuration.activeFlowInterval` and it publishes `.activeFlows` events
+  every N seconds of capture time.
 - **`TCPStreamTap`** — the raw-bytes counterpart of the analyzer registry:
   consumes the reassembler's events into per-connection digests (a bounded
   ordered-byte preview per direction, full byte/gap accounting, close
-  reason), for stream previews and dumps.
+  reason), for stream previews and dumps. With `Configuration.streamEvents`
+  on, the engine republishes every reassembler delivery as a `.stream` bus
+  event, so any subscriber can consume raw stream bytes — pipe them into a
+  tap — without running its own reassembler loop.
 - **`CommunityID`** — Community ID v1 with the spec's ICMP/ICMPv6 type/code
   folding and the portless form, verified against the canonical vector and an
   independent reference implementation.

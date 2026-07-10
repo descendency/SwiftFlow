@@ -27,6 +27,18 @@ public struct FlowEngine: Sendable {
         /// gaps. Off by default so pipelines that don't consume them pay
         /// nothing (checksum validation costs per packet).
         public var weirdDetection: Bool
+        /// When set, re-report every active flow (cumulative records) as an
+        /// `.activeFlows` event each time this interval elapses — "emit
+        /// active flows every N seconds". Packet-driven like expiry, so
+        /// replaying a capture reproduces the live cadence; nil (the
+        /// default) publishes none.
+        public var activeFlowInterval: Duration?
+        /// When true, republish every reassembler delivery
+        /// (`opened`/`data`/`gap`/`closed`) as a `.stream` event, so sinks
+        /// can consume raw reassembled bytes (feed them to a
+        /// `TCPStreamTap` for previews). Off by default — stream data can
+        /// dwarf every other event type.
+        public var streamEvents: Bool
 
         public init(
             reassembler: TCPReassembler.Configuration = .init(),
@@ -34,7 +46,9 @@ public struct FlowEngine: Sendable {
             dns: DNSTransactionTracker.Configuration = .init(),
             decoders: DecoderRegistry = .standard,
             packetEvents: Bool = true,
-            weirdDetection: Bool = false
+            weirdDetection: Bool = false,
+            activeFlowInterval: Duration? = nil,
+            streamEvents: Bool = false
         ) {
             self.reassembler = reassembler
             self.flowTable = flowTable
@@ -42,6 +56,8 @@ public struct FlowEngine: Sendable {
             self.decoders = decoders
             self.packetEvents = packetEvents
             self.weirdDetection = weirdDetection
+            self.activeFlowInterval = activeFlowInterval
+            self.streamEvents = streamEvents
         }
     }
 
@@ -110,6 +126,11 @@ public struct FlowEngine: Sendable {
                         bus.publish(.flow(flow))
                     }
                 }
+                if let interval = configuration.activeFlowInterval,
+                    let actives = flows.snapshotIfDue(at: time.wallClock, every: interval)
+                {
+                    bus.publish(.activeFlows(actives, time))
+                }
 
                 if configuration.packetEvents,
                     let packetSummary = session.packetSummary(at: time)
@@ -134,6 +155,9 @@ public struct FlowEngine: Sendable {
 
                 if let segment = session.tcpSegment {
                     for streamEvent in reassembler.observe(segment, at: time.wallClock) {
+                        if configuration.streamEvents {
+                            bus.publish(.stream(streamEvent, time))
+                        }
                         if configuration.weirdDetection,
                             case let .gap(id, _, length) = streamEvent
                         {
@@ -155,6 +179,9 @@ public struct FlowEngine: Sendable {
         // End of capture: close out everything still in flight.
         let end = clock.end
         for streamEvent in reassembler.flush(at: end.wallClock) {
+            if configuration.streamEvents {
+                bus.publish(.stream(streamEvent, end))
+            }
             for transaction in analyzers.observe(streamEvent, at: end.offset) {
                 publishTransaction(transaction, at: end)
             }
