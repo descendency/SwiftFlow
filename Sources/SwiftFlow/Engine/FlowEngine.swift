@@ -198,15 +198,22 @@ public struct FlowEngine: Sendable {
         return summary
     }
 
-    /// Stamps a transaction with its flow UID and reports its service back
-    /// to the flow table, so the flow record reflects the real protocol
-    /// rather than the port heuristic.
+    /// Stamps a transaction with its flow UID and Community ID (the same
+    /// seed as the flow table's, so transaction and flow records always
+    /// correlate) and reports its service back to the flow table, so the
+    /// flow record reflects the real protocol rather than the port
+    /// heuristic.
     private func stampAndNote(_ transaction: Transaction, in flows: inout FlowTable) -> Transaction {
         let key = FlowKey(
             transport: transaction.transport,
             between: transaction.client, and: transaction.server)
         var stamped = transaction
         stamped.uid = flows.uid(for: key)
+        stamped.communityID = CommunityID.compute(
+            transport: transaction.transport,
+            source: transaction.client,
+            destination: transaction.server,
+            seed: configuration.flowTable.communityIDSeed)
         flows.noteService(Self.serviceName(for: transaction.type), for: key)
         return stamped
     }

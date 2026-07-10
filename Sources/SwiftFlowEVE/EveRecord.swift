@@ -1,16 +1,66 @@
 import Foundation
 import SwiftFlow
 
-/// A Suricata EVE JSON record — `event_type` of `http`, `dns`, `tls`,
-/// `ssh`, `flow`, or `fileinfo`, built from SwiftFlow's neutral events. All
-/// records share the flat 5-tuple envelope Suricata uses, with a nested
-/// object named after the event type.
+/// One detection alert in Suricata's nested `alert` object shape — the
+/// fields a rule engine supplies. SwiftFlow itself never produces alerts
+/// (detection is the application's job); this type exists so a detection
+/// layer can render its alerts through the same EVE renderer as every
+/// other record, instead of hand-rolling the envelope.
+public struct EveAlert: Sendable, Equatable, Codable {
+    /// Suricata's verdict label: `"allowed"` (alert-only) or `"blocked"`.
+    public var action: String
+    /// Generator id (1 for ordinary rules, Suricata convention).
+    public var gid: Int
+    /// The rule's signature id (`sid`).
+    public var signatureID: Int
+    /// The rule's revision.
+    public var rev: Int
+    /// The rule's message text.
+    public var signature: String?
+    /// The classification's description ("A Network Trojan was detected").
+    public var category: String?
+    /// 1 (highest) … 4; Suricata defaults to 3 when nothing sets it.
+    public var severity: Int
+
+    public init(
+        action: String = "allowed",
+        gid: Int = 1,
+        signatureID: Int,
+        rev: Int = 1,
+        signature: String? = nil,
+        category: String? = nil,
+        severity: Int = 3
+    ) {
+        self.action = action
+        self.gid = gid
+        self.signatureID = signatureID
+        self.rev = rev
+        self.signature = signature
+        self.category = category
+        self.severity = severity
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case action, gid
+        case signatureID = "signature_id"
+        case rev, signature, category, severity
+    }
+}
+
+/// A Suricata EVE JSON record — `event_type` of `alert`, `http`, `dns`,
+/// `tls`, `ssh`, `flow`, or `fileinfo`, built from SwiftFlow's neutral
+/// events (alerts are supplied by a detection layer). All records share the
+/// flat 5-tuple envelope Suricata uses, with a nested object named after
+/// the event type.
 ///
 /// Encoded by hand (rather than one Codable per type) so the records share
 /// the envelope and each contributes only its own object. This module never
 /// imports SwiftPacket.
 public struct EveRecord: Encodable, Sendable {
     public enum Payload: Sendable {
+        /// An externally-supplied detection alert; `appProto` names the
+        /// protocol of the triggering traffic (`"http"`, …), when known.
+        case alert(EveAlert, appProto: String?)
         case http(method: String?, host: String?, url: String?, userAgent: String?, status: Int?)
         case dns(query: String?, qtype: String?, rcode: String?, answers: [String])
         case tls(
@@ -35,6 +85,7 @@ public struct EveRecord: Encodable, Sendable {
 
     public var eventType: String {
         switch payload {
+        case .alert: "alert"
         case .http: "http"
         case .dns: "dns"
         case .tls: "tls"
@@ -47,6 +98,7 @@ public struct EveRecord: Encodable, Sendable {
     /// The application protocol, for the records that have one.
     private var appProto: String? {
         switch payload {
+        case .alert(_, let appProto): appProto
         case .http: "http"
         case .dns: "dns"
         case .tls: "tls"
@@ -65,7 +117,7 @@ public struct EveRecord: Encodable, Sendable {
         case destinationPort = "dest_port"
         case proto
         case appProto = "app_proto"
-        case http, dns, tls, ssh, flow, fileinfo
+        case alert, http, dns, tls, ssh, flow, fileinfo
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -81,6 +133,8 @@ public struct EveRecord: Encodable, Sendable {
         try container.encodeIfPresent(appProto, forKey: .appProto)
 
         switch payload {
+        case let .alert(alert, _):
+            try container.encode(alert, forKey: .alert)
         case let .http(method, host, url, userAgent, status):
             var http = container.nestedContainer(keyedBy: HTTPKeys.self, forKey: .http)
             try http.encodeIfPresent(host, forKey: .hostname)
@@ -253,6 +307,48 @@ extension EveRecord {
         )
     }
 
+    /// Builds an EVE `alert` record for a detection hit on a transaction:
+    /// the envelope (5-tuple, timestamp, Community ID, `app_proto`) comes
+    /// from the transaction, the nested `alert` object from the detection
+    /// layer.
+    public init(alert: EveAlert, transaction: Transaction, time: CaptureTime) {
+        self.init(
+            timestamp: EveRecord.timestamp(time.wallClock),
+            communityID: EveRecord.communityID(for: transaction),
+            sourceIP: transaction.client.address.description,
+            sourcePort: transaction.client.port == 0 ? nil : transaction.client.port,
+            destinationIP: transaction.server.address.description,
+            destinationPort: transaction.server.port == 0 ? nil : transaction.server.port,
+            proto: transaction.transport.name.uppercased(),
+            payload: .alert(alert, appProto: transaction.type)
+        )
+    }
+
+    /// Builds an EVE `alert` record from an explicit envelope, for per-packet
+    /// (non-transaction) detection hits.
+    public init(
+        alert: EveAlert,
+        source: FlowEndpoint,
+        destination: FlowEndpoint,
+        transport: TransportProtocol,
+        appProto: String? = nil,
+        at date: Date,
+        communityID: String? = nil
+    ) {
+        self.init(
+            timestamp: EveRecord.timestamp(date),
+            communityID: communityID
+                ?? CommunityID.compute(
+                    transport: transport, source: source, destination: destination),
+            sourceIP: source.address.description,
+            sourcePort: source.port == 0 ? nil : source.port,
+            destinationIP: destination.address.description,
+            destinationPort: destination.port == 0 ? nil : destination.port,
+            proto: transport.name.uppercased(),
+            payload: .alert(alert, appProto: appProto)
+        )
+    }
+
     /// Builds an EVE `flow` record from a completed flow.
     public init(flow: Flow) {
         self.init(
@@ -274,12 +370,15 @@ extension EveRecord {
         )
     }
 
-    /// The Community ID for a transaction's 5-tuple.
+    /// The Community ID for a transaction: the engine-stamped value when
+    /// present (the normal case — same seed as the flow records), computed
+    /// from the 5-tuple only for transactions built outside an engine.
     static func communityID(for transaction: Transaction) -> String? {
-        CommunityID.compute(
-            transport: transaction.transport,
-            source: transaction.client,
-            destination: transaction.server)
+        transaction.communityID
+            ?? CommunityID.compute(
+                transport: transaction.transport,
+                source: transaction.client,
+                destination: transaction.server)
     }
 }
 
@@ -314,10 +413,16 @@ public struct EveEventRenderer: Sendable {
 
     /// One compact JSON line per record.
     public func jsonLines(for event: FlowEvent) throws -> [String] {
+        try records(for: event).map(jsonLine(for:))
+    }
+
+    /// One compact JSON line for a single record — the entry point for
+    /// records the bus doesn't carry, like a detection layer's
+    /// ``EveRecord/init(alert:transaction:time:)`` alerts, so every EVE
+    /// event type flows through one renderer.
+    public func jsonLine(for record: EveRecord) throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return try records(for: event).map { record in
-            String(decoding: try encoder.encode(record), as: UTF8.self)
-        }
+        return String(decoding: try encoder.encode(record), as: UTF8.self)
     }
 }
