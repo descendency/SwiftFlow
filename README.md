@@ -102,7 +102,10 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
 - **Renderer companions** — `SwiftFlowZeek` emits Zeek-style TSV
   (`conn` / `http` / `dns` / `ssl` / `x509` / `ssh` / `files` / `weird`) and
   `SwiftFlowEVE` emits Suricata EVE JSON (`flow` / `http` / `dns` / `tls` /
-  `ssh` / `fileinfo`), each as one bus subscription. They live outside the
+  `ssh` / `fileinfo`), each as one bus subscription. `SwiftFlowEVE` also
+  renders externally-supplied detection `alert` records (`EveAlert` +
+  a transaction or explicit 5-tuple envelope), so a rule engine's alerts
+  share the same renderer — and the same `eve.json` — as everything else. They live outside the
   core, which stays schema-agnostic — and they import only SwiftFlow's
   neutral types, proving the boundary holds.
 - **Neutral value types** — `Flow`, `Transaction`, `FileObject`, `Weird`,

@@ -150,6 +150,12 @@ public struct Transaction: Codable, Sendable {
     /// record. Nil until a consumer stamps it from a `FlowTable`.
     public var uid: String?
 
+    /// The Community ID v1 hash of this transaction's 5-tuple, matching the
+    /// owning flow's — stamped by `FlowEngine` alongside ``uid`` so
+    /// renderers and detection layers never recompute it. Nil until
+    /// stamped.
+    public var communityID: String?
+
     /// App-layer buffers for detection (e.g. `.httpUri`). Excluded from
     /// Codable, so it never appears in monitoring output; populated only by
     /// analyzers that expose buffers, empty otherwise.
@@ -170,6 +176,7 @@ public struct Transaction: Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case type, transport, client, server, start
         case latency, status, query, response, bytesOut, bytesIn, uid
+        case communityID = "community_id"
     }
 
     public init(
@@ -206,5 +213,17 @@ public struct Transaction: Codable, Sendable {
     /// never populated it.
     public func bufferText(_ field: TransactionField) -> String? {
         buffers[field].map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// The file the client sent (an upload / request body), if one was
+    /// carved.
+    public var requestFile: FileObject? {
+        files.first { $0.fromClient }
+    }
+
+    /// The file the server sent (a download / response body), if one was
+    /// carved.
+    public var responseFile: FileObject? {
+        files.first { !$0.fromClient }
     }
 }
