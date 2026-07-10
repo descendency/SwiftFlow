@@ -22,13 +22,9 @@ let package = Package(
         .executable(name: "swiftflow-bench", targets: ["swiftflow-bench"]),
     ],
     dependencies: [
-        // SwiftPacket's 0.2.0-dev work (StackDecoder slots, checksum
-        // validation, fingerprints, the CapturedPacket defrag round-trip)
-        // lives on its gopacket-parity branch; upstream main was reset to
-        // the pre-0.2.0 initial build. Track the branch until a 0.2.0 tag
-        // exists, then pin it:
-        //   .package(url: "https://github.com/descendency/SwiftPacket.git", exact: "0.2.0")
-        .package(url: "https://github.com/descendency/SwiftPacket.git", branch: "gopacket-parity"),
+        // SwiftPacket 0.2.0: StackDecoder slots, checksum validation,
+        // fingerprints, the CapturedPacket defrag round-trip.
+        .package(url: "https://github.com/descendency/SwiftPacket.git", from: "0.2.0"),
         // Community ID hashes with SHA-1. Apple platforms use the system
         // CryptoKit; Linux gets the same API from swift-crypto under
         // `import Crypto` — the split SwiftPacket and SwiftBeat already use.
