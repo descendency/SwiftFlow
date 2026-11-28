@@ -23,15 +23,27 @@ public struct FileSource: Sendable {
     private let source: any PacketSource
     /// Set only on the pcapng path; the pcap path filters via libpcap.
     private let userspaceFilter: BPFProgram?
+    /// Retained so multi-interface pcapng files whose packets switch link
+    /// types compile a matching BPF program per link type (SwiftPacket 0.3
+    /// enforces link-type matching in `BPFProgram.matches(_:)`).
+    private let filterExpression: String?
 
-    fileprivate init(source: any PacketSource, userspaceFilter: BPFProgram?) {
+    fileprivate init(
+        source: any PacketSource,
+        userspaceFilter: BPFProgram?,
+        filterExpression: String? = nil
+    ) {
         self.source = source
         self.userspaceFilter = userspaceFilter
+        self.filterExpression = filterExpression
     }
 
     /// A single-pass async sequence of the file's (filtered) packets.
     public func packets() -> FilteredPackets {
-        FilteredPackets(base: source.packets(), filter: userspaceFilter)
+        FilteredPackets(
+            base: source.packets(),
+            filter: userspaceFilter,
+            filterExpression: filterExpression)
     }
 
     /// `PacketSequence` with an optional userspace BPF filter applied.
@@ -39,18 +51,34 @@ public struct FileSource: Sendable {
         public typealias Element = CapturedPacket
         let base: PacketSequence
         let filter: BPFProgram?
+        let filterExpression: String?
 
         public func makeAsyncIterator() -> AsyncIterator {
-            AsyncIterator(base: base.makeAsyncIterator(), filter: filter)
+            var cache: [LinkType: BPFProgram] = [:]
+            if let filter { cache[filter.linkType] = filter }
+            return AsyncIterator(
+                base: base.makeAsyncIterator(),
+                filterExpression: filterExpression,
+                programsByLinkType: cache)
         }
 
         public struct AsyncIterator: AsyncIteratorProtocol {
             var base: PacketSequence.AsyncIterator
-            let filter: BPFProgram?
+            let filterExpression: String?
+            var programsByLinkType: [LinkType: BPFProgram]
 
             public mutating func next() async throws -> CapturedPacket? {
                 while let packet = try await base.next() {
-                    if let filter, !filter.matches(packet) { continue }
+                    guard let filterExpression else { return packet }
+                    let program: BPFProgram
+                    if let cached = programsByLinkType[packet.linkType] {
+                        program = cached
+                    } else {
+                        let compiled = try BPFProgram(filterExpression, linkType: packet.linkType)
+                        programsByLinkType[packet.linkType] = compiled
+                        program = compiled
+                    }
+                    if !program.matches(packet) { continue }
                     return packet
                 }
                 return nil
@@ -72,8 +100,8 @@ public func openFileSource(path: String, filter: String? = nil) throws -> FileSo
     // streaming libpcap path; anything else is handed to the pure-Swift
     // reader, which knows pcapng.
     let handle = try FileHandle(forReadingFrom: url)
+    defer { try? handle.close() }
     let magicBytes = try handle.read(upToCount: 4) ?? Data()
-    try handle.close()
     let magic =
         magicBytes.count == 4
         ? magicBytes.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
@@ -95,7 +123,7 @@ public func openFileSource(path: String, filter: String? = nil) throws -> FileSo
     let program = try filter.map {
         try BPFProgram($0, linkType: reader.linkType)
     }
-    return FileSource(source: reader, userspaceFilter: program)
+    return FileSource(source: reader, userspaceFilter: program, filterExpression: filter)
 }
 
 extension CapturedPacket {

@@ -218,6 +218,53 @@ struct HTTPConnectionAnalyzerTests {
         ])
         #expect(events.isEmpty)
     }
+
+    @Test("100 Continue does not pop the pending request before the final 200 OK")
+    func interim100Continue() {
+        let post = "POST /upload HTTP/1.1\r\nHost: example.com\r\nExpect: 100-continue\r\nContent-Length: 4\r\n\r\ndata"
+        let interim = "HTTP/1.1 100 Continue\r\n\r\n"
+        let final = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+        let events = run([
+            (.data(.clientToServer, data(post)), 0),
+            (.data(.serverToClient, data(interim)), 0.01),
+            (.data(.serverToClient, data(final)), 0.05),
+        ])
+        #expect(events.count == 1)
+        #expect(events[0].status == .ok)
+        #expect(events[0].query == "POST /upload")
+        #expect(events[0].response == "200 OK")
+        #expect(events[0].bufferText(.httpResponseBody) == "ok")
+    }
+
+    @Test("Unmatched HTTP responses still populate status and response body buffers")
+    func unmatchedResponseCarriesBuffers() {
+        let response = "HTTP/1.1 403 Forbidden\r\nContent-Length: 6\r\n\r\ndenied"
+        let events = run([
+            (.data(.serverToClient, data(response)), 0.01)
+        ])
+        #expect(events.count == 1)
+        #expect(events[0].status == .unmatched)
+        #expect(events[0].bufferText(.httpStatus) == "403")
+        #expect(events[0].bufferText(.httpResponseBody) == "denied")
+    }
+
+    @Test("Malformed or negative chunk sizes reset cleanly instead of completing prematurely")
+    func malformedChunkSizesReset() {
+        let negativeChunk =
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n-5\r\nhello\r\n0\r\n\r\n"
+        let invalidHex =
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nZZZZ\r\nhello\r\n0\r\n\r\n"
+        let events1 = run([
+            (.data(.clientToServer, data(request("/a"))), 0),
+            (.data(.serverToClient, data(negativeChunk)), 0.01),
+        ])
+        #expect(events1.isEmpty)
+        let events2 = run([
+            (.data(.clientToServer, data(request("/b"))), 0),
+            (.data(.serverToClient, data(invalidHex)), 0.01),
+        ])
+        #expect(events2.isEmpty)
+    }
 }
 
 /// End-to-end: pcap frames → defrag → DecodedSession → reassembler →

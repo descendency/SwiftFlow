@@ -83,8 +83,12 @@ extension IPAddress: CustomStringConvertible, LosslessStringConvertible {
         let parts = text.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 4 else { return nil }
         var bytes: [UInt8] = []
+        bytes.reserveCapacity(4)
         for part in parts {
-            guard !part.isEmpty, part.count <= 3, let value = UInt8(part) else { return nil }
+            guard !part.isEmpty, part.count <= 3,
+                part.utf8.allSatisfy({ (0x30...0x39).contains($0) }),
+                let value = UInt8(part)
+            else { return nil }
             bytes.append(value)
         }
         return bytes
@@ -112,8 +116,15 @@ extension IPAddress: CustomStringConvertible, LosslessStringConvertible {
 
         func parseGroups(_ parts: [String]) -> [UInt16]? {
             var out: [UInt16] = []
+            out.reserveCapacity(parts.count)
             for part in parts {
-                guard (1...4).contains(part.count), let value = UInt16(part, radix: 16)
+                guard (1...4).contains(part.count),
+                    part.utf8.allSatisfy({
+                        (0x30...0x39).contains($0)
+                            || (0x41...0x46).contains($0)
+                            || (0x61...0x66).contains($0)
+                    }),
+                    let value = UInt16(part, radix: 16)
                 else { return nil }
                 out.append(value)
             }

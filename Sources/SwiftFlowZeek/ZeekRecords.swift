@@ -6,8 +6,31 @@ import SwiftFlow
 // and the core stays schema-agnostic (SwiftFlow doesn't know what conn.log
 // looks like; this companion does).
 
-/// A TSV cell: `nil` renders as Zeek's unset marker `-`.
-func tsv(_ value: String?) -> String { value ?? "-" }
+/// A TSV cell: `nil` renders as Zeek's unset marker `-`, an empty string as
+/// `(empty)`, and tabs/newlines/backslashes are hex-escaped so untrusted wire
+/// values cannot corrupt column counts or inject forged log lines.
+func tsv(_ value: String?) -> String {
+    guard let value else { return "-" }
+    if value.isEmpty { return "(empty)" }
+    return tsvEscape(value)
+}
+
+func tsvEscape(_ value: String) -> String {
+    guard value.utf8.contains(where: { $0 == 0x09 || $0 == 0x0A || $0 == 0x0D || $0 == 0x5C })
+    else { return value }
+    var out = ""
+    out.reserveCapacity(value.count + 4)
+    for scalar in value.unicodeScalars {
+        switch scalar.value {
+        case 0x09: out.append("\\x09")
+        case 0x0A: out.append("\\x0a")
+        case 0x0D: out.append("\\x0d")
+        case 0x5C: out.append("\\\\")
+        default: out.unicodeScalars.append(scalar)
+        }
+    }
+    return out
+}
 
 /// Formats a Unix timestamp the way Zeek log lines do.
 func tsvTime(_ seconds: Double) -> String { String(format: "%.6f", seconds) }
@@ -134,7 +157,7 @@ public struct WeirdLogRecord: Codable, Sendable, Equatable {
             tsvTime(ts), tsv(uid),
             tsv(originatorAddress), tsv(originatorPort.map(String.init)),
             tsv(responderAddress), tsv(responderPort.map(String.init)),
-            name, tsv(addl),
+            tsvEscape(name), tsv(addl),
         ].joined(separator: "\t")
     }
 
@@ -243,12 +266,12 @@ public struct X509LogRecord: Codable, Sendable, Equatable {
     public var logLine: String {
         [
             tsvTime(ts), tsv(uid), fingerprint,
-            String(version), serial, subject, issuer,
+            String(version), tsvEscape(serial), tsvEscape(subject), tsvEscape(issuer),
             String(format: "%.6f", notValidBefore),
             String(format: "%.6f", notValidAfter),
-            keyAlgorithm, signatureAlgorithm,
+            tsvEscape(keyAlgorithm), tsvEscape(signatureAlgorithm),
             tsv(keyLength.map(String.init)),
-            sanDNS.isEmpty ? "-" : sanDNS.joined(separator: ","),
+            sanDNS.isEmpty ? "-" : tsvEscape(sanDNS.joined(separator: ",")),
         ].joined(separator: "\t")
     }
 

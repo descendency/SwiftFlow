@@ -54,6 +54,9 @@ public struct FileEvent: Sendable, Equatable, Codable {
     public let file: FileObject
     /// The owning flow's UID.
     public let uid: String?
+    /// The owning flow's Community ID v1 hash (matching the flow table's
+    /// seed), when stamped by `FlowEngine`.
+    public let communityID: String?
     /// When the carrying transaction completed.
     public let time: CaptureTime
     /// The transaction's 5-tuple, for sinks that render endpoints.
@@ -64,6 +67,7 @@ public struct FileEvent: Sendable, Equatable, Codable {
     public init(
         file: FileObject,
         uid: String?,
+        communityID: String? = nil,
         time: CaptureTime,
         client: FlowEndpoint,
         server: FlowEndpoint,
@@ -71,6 +75,7 @@ public struct FileEvent: Sendable, Equatable, Codable {
     ) {
         self.file = file
         self.uid = uid
+        self.communityID = communityID
         self.time = time
         self.client = client
         self.server = server

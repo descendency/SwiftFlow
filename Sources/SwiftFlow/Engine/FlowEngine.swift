@@ -18,6 +18,7 @@ public struct FlowEngine: Sendable {
         public var reassembler: TCPReassembler.Configuration
         public var flowTable: FlowTable.Configuration
         public var dns: DNSTransactionTracker.Configuration
+        public var quic: QUICConnectionTracker.Configuration
         /// The decoder registry backing the shared session.
         public var decoders: DecoderRegistry
         /// Publish a `.packet` event for every decoded IP packet. On by
@@ -44,6 +45,7 @@ public struct FlowEngine: Sendable {
             reassembler: TCPReassembler.Configuration = .init(),
             flowTable: FlowTable.Configuration = .init(),
             dns: DNSTransactionTracker.Configuration = .init(),
+            quic: QUICConnectionTracker.Configuration = .init(),
             decoders: DecoderRegistry = .standard,
             packetEvents: Bool = true,
             weirdDetection: Bool = false,
@@ -53,6 +55,7 @@ public struct FlowEngine: Sendable {
             self.reassembler = reassembler
             self.flowTable = flowTable
             self.dns = dns
+            self.quic = quic
             self.decoders = decoders
             self.packetEvents = packetEvents
             self.weirdDetection = weirdDetection
@@ -91,11 +94,17 @@ public struct FlowEngine: Sendable {
         var flows = FlowTable(configuration: configuration.flowTable)
         var reassembler = TCPReassembler(configuration: configuration.reassembler)
         var dnsTracker = DNSTransactionTracker(configuration: configuration.dns)
+        var quicTracker = QUICConnectionTracker(configuration: configuration.quic)
         var analyzers = self.analyzers
         var summary = Summary()
 
-        func publishTransaction(_ transaction: Transaction, at time: CaptureTime) {
-            let stamped = stampAndNote(transaction, in: &flows)
+        func publishTransaction(
+            _ transaction: Transaction,
+            at time: CaptureTime,
+            pendingClosedFlows: inout [Flow]
+        ) {
+            let stamped = stampAndNote(
+                transaction, in: &flows, pendingClosedFlows: &pendingClosedFlows)
             summary.transactions += 1
             bus.publish(.transaction(stamped, time))
             for file in stamped.files {
@@ -105,6 +114,7 @@ public struct FlowEngine: Sendable {
                         FileEvent(
                             file: file,
                             uid: stamped.uid,
+                            communityID: stamped.communityID,
                             time: time,
                             client: stamped.client,
                             server: stamped.server,
@@ -119,17 +129,17 @@ public struct FlowEngine: Sendable {
                 session.decode(captured)  // the ONE decode per packet
 
                 // Flow accounting first, so the UID exists before any
-                // transaction on this packet is stamped (including a DNS
-                // exchange whose response also creates the flow record).
+                // transaction or weird on this packet is stamped. Closed flows
+                // are held until after this packet's analyzers run so any
+                // transaction completing on the closing packet can still note
+                // its service back onto the flow record.
+                var closedFlows: [Flow] = []
+                let packetFlowKey: FlowKey?
                 if let sample = session.flowPacket {
-                    for flow in flows.observe(sample) {
-                        bus.publish(.flow(flow))
-                    }
-                }
-                if let interval = configuration.activeFlowInterval,
-                    let actives = flows.snapshotIfDue(at: time.wallClock, every: interval)
-                {
-                    bus.publish(.activeFlows(actives, time))
+                    packetFlowKey = sample.key
+                    closedFlows = flows.observe(sample)
+                } else {
+                    packetFlowKey = nil
                 }
 
                 if configuration.packetEvents,
@@ -139,7 +149,9 @@ public struct FlowEngine: Sendable {
                 }
 
                 if configuration.weirdDetection {
-                    for weird in session.weirds {
+                    let packetUID = packetFlowKey.flatMap { flows.uid(for: $0) }
+                    for var weird in session.weirds {
+                        if weird.uid == nil { weird.uid = packetUID }
                         summary.weirds += 1
                         bus.publish(.weird(weird))
                     }
@@ -149,7 +161,17 @@ public struct FlowEngine: Sendable {
                 // events carry rcode/answers, not just the query name.
                 if let sample = session.dnsSample {
                     for transaction in dnsTracker.observe(sample, at: time.offset) {
-                        publishTransaction(transaction, at: time)
+                        publishTransaction(
+                            transaction, at: time, pendingClosedFlows: &closedFlows)
+                    }
+                }
+
+                // QUIC v1/v2 Initial handshakes (decrypted by SwiftPacket):
+                // deduplicated per UDP 5-tuple, emitting SNI/ALPN/q13d JA4.
+                if let sample = session.quicSample {
+                    for transaction in quicTracker.observe(sample, at: time.offset) {
+                        publishTransaction(
+                            transaction, at: time, pendingClosedFlows: &closedFlows)
                     }
                 }
 
@@ -161,13 +183,26 @@ public struct FlowEngine: Sendable {
                         if configuration.weirdDetection,
                             case let .gap(id, _, length) = streamEvent
                         {
+                            let gapKey = FlowKey(
+                                transport: .tcp, between: id.client, and: id.server)
                             summary.weirds += 1
-                            bus.publish(.weird(gapWeird(id, length, at: time)))
+                            bus.publish(
+                                .weird(gapWeird(id, length, uid: flows.uid(for: gapKey), at: time)))
                         }
                         for transaction in analyzers.observe(streamEvent, at: time.offset) {
-                            publishTransaction(transaction, at: time)
+                            publishTransaction(
+                                transaction, at: time, pendingClosedFlows: &closedFlows)
                         }
                     }
+                }
+
+                for flow in closedFlows {
+                    bus.publish(.flow(flow))
+                }
+                if let interval = configuration.activeFlowInterval,
+                    let actives = flows.snapshotIfDue(at: time.wallClock, every: interval)
+                {
+                    bus.publish(.activeFlows(actives, time))
                 }
 
                 if Task.isCancelled { break }
@@ -178,17 +213,20 @@ public struct FlowEngine: Sendable {
 
         // End of capture: close out everything still in flight.
         let end = clock.end
+        var noPendingClosed: [Flow] = []
         for streamEvent in reassembler.flush(at: end.wallClock) {
             if configuration.streamEvents {
                 bus.publish(.stream(streamEvent, end))
             }
             for transaction in analyzers.observe(streamEvent, at: end.offset) {
-                publishTransaction(transaction, at: end)
+                publishTransaction(
+                    transaction, at: end, pendingClosedFlows: &noPendingClosed)
             }
         }
         for transaction in dnsTracker.flush(at: end.offset) {
-            publishTransaction(transaction, at: end)
+            publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
         }
+        quicTracker.flush()
         for flow in flows.flush() {
             bus.publish(.flow(flow))
         }
@@ -203,7 +241,11 @@ public struct FlowEngine: Sendable {
     /// correlate) and reports its service back to the flow table, so the
     /// flow record reflects the real protocol rather than the port
     /// heuristic.
-    private func stampAndNote(_ transaction: Transaction, in flows: inout FlowTable) -> Transaction {
+    private func stampAndNote(
+        _ transaction: Transaction,
+        in flows: inout FlowTable,
+        pendingClosedFlows: inout [Flow]
+    ) -> Transaction {
         let key = FlowKey(
             transport: transaction.transport,
             between: transaction.client, and: transaction.server)
@@ -214,7 +256,13 @@ public struct FlowEngine: Sendable {
             source: transaction.client,
             destination: transaction.server,
             seed: configuration.flowTable.communityIDSeed)
-        flows.noteService(Self.serviceName(for: transaction.type), for: key)
+        let service = Self.serviceName(for: transaction.type)
+        flows.noteService(service, for: key)
+        if let uid = stamped.uid,
+            let index = pendingClosedFlows.firstIndex(where: { $0.uid == uid })
+        {
+            pendingClosedFlows[index] = pendingClosedFlows[index].withService(service)
+        }
         return stamped
     }
 
@@ -225,12 +273,15 @@ public struct FlowEngine: Sendable {
 
     /// A `content_gap` weird for a reassembly gap the reassembler gave up
     /// on (capture loss), attributed to the connection's endpoints.
-    private func gapWeird(_ id: TCPConnectionID, _ length: Int, at time: CaptureTime) -> Weird {
+    private func gapWeird(
+        _ id: TCPConnectionID, _ length: Int, uid: String?, at time: CaptureTime
+    ) -> Weird {
         Weird(
             timestamp: time.wallClock,
             name: Weird.Name.contentGap,
             detail: "\(length) bytes missing",
             source: id.client,
-            destination: id.server)
+            destination: id.server,
+            uid: uid)
     }
 }

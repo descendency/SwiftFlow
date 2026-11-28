@@ -38,7 +38,9 @@ struct IPAddressTests {
         "Malformed addresses are rejected",
         arguments: [
             "", "10.0.0", "10.0.0.256", "1.2.3.4.5", "not-an-ip",
+            "+10.0.0.1", "10.+0.0.1", "-0.0.0.1",
             "1:::2", "1::2::3", "2001:db8:0:1:1:1:1:1:1", "12345::",
+            "+1::2", "1::+2", "-0::1",
             ":", "1:2:3:4:5:6:7",  // seven groups without "::"
         ])
     func malformed(text: String) {

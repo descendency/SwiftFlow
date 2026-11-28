@@ -228,4 +228,36 @@ struct ZeekRendererTests {
         let httpUID = httpLine.split(separator: "\t")[1]
         #expect(connLines.contains { $0.line.contains(httpUID) })
     }
+
+    @Test("TSV rendering escapes tabs, newlines, and empty strings without corrupting columns")
+    func tsvEscapingPreventsInjection() throws {
+        var transaction = httpTransaction()
+        transaction.buffers[.httpUri] = Array("/evil\tcol\nFORGED".utf8)
+        transaction.buffers[.httpUserAgent] = Array("".utf8)
+        let record = try #require(HTTPLogRecord(transaction: transaction, time: time))
+        let line = record.logLine
+        #expect(!line.contains("\n"))
+        #expect(line.contains("\\x09"))
+        #expect(line.contains("\\x0a"))
+        #expect(line.contains("(empty)"))
+        let columns = line.split(separator: "\t", omittingEmptySubsequences: false)
+        let headers = HTTPLogRecord.logHeader.split(separator: "\t", omittingEmptySubsequences: false)
+        #expect(columns.count == headers.count)
+    }
+
+    @Test("TLS alert handshake_failure is not placed into ssl.log version column")
+    func tlsAlertDoesNotPolluteVersion() throws {
+        let transaction = Transaction(
+            type: "tls", transport: .tcp,
+            client: endpoint("10.0.0.2", 51000),
+            server: endpoint("93.184.216.34", 443),
+            start: .zero, latency: nil, status: .error,
+            query: "example.com", response: "handshake_failure",
+            bytesOut: 100, bytesIn: 7, uid: "CtlsErr",
+            buffers: [.tlsSni: Array("example.com".utf8)])
+        let ssl = try #require(SSLLogRecord(transaction: transaction, time: time))
+        #expect(ssl.version == nil)
+        #expect(ssl.cipher == nil)
+        #expect(ssl.serverName == "example.com")
+    }
 }

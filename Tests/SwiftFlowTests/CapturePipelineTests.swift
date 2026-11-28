@@ -72,7 +72,7 @@ struct CapturePipelineTests {
 
         let writer = try CaptureFileWriter(url: url, linkType: .ethernet, format: .pcapng)
         for frame in [PcapFixture.icmpFrame(type: 8, code: 0), PcapFixture.dnsQueryFrame()] {
-            writer.write(PcapFixture.captured(frame))
+            try writer.write(PcapFixture.captured(frame))
         }
         writer.close()
 

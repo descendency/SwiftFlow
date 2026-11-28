@@ -76,8 +76,12 @@ public enum CommunityID {
             isICMPv6
             ? [
                 128: 129, 129: 128,  // echo request / reply
+                130: 131, 131: 130,  // MLD listener query / report
                 133: 134, 134: 133,  // router solicitation / advertisement
                 135: 136, 136: 135,  // neighbor solicitation / advertisement
+                139: 140, 140: 139,  // node information query / response
+                144: 145, 145: 144,  // home agent address discovery request / reply
+                146: 147, 147: 146,  // mobile prefix solicitation / advertisement
             ]
             : [
                 8: 0, 0: 8,  // echo request / reply

@@ -33,19 +33,48 @@ struct TLSDirectionParser {
         guard !rejected else { return .notTLS }
         buffer.append(data)
         if buffer.count > maxBuffer {
-            rejected = true
+            release()
             return .notTLS
         }
         guard buffer.count >= 5 else { return .needMore }
         guard TLSDecoder.looksLikeTLSRecord(buffer) else {
-            rejected = true
+            release()
             return .notTLS
         }
         guard let tls = try? TLSDecoder.parse(buffer) else {
-            rejected = true
+            release()
             return .notTLS
         }
+        // If the server sent a TLS 1.3 HelloRetryRequest (RFC 8446 §4.1.3),
+        // drop its completed record(s) from the buffer so the subsequent real
+        // ServerHello isn't shadowed by `TLSDecoder`'s first-ServerHello rule.
+        if tls.serverHello?.isHelloRetryRequest == true {
+            var consumed = 0
+            for record in tls.records {
+                guard record.fragment.count == record.declaredLength else { break }
+                consumed += 5 + record.declaredLength
+                // Stop once we've stepped past the handshake record(s) holding the HRR.
+                if record.isHandshake { break }
+            }
+            if consumed > 0 && consumed <= buffer.count {
+                buffer = Data(buffer.dropFirst(consumed))
+                if buffer.count >= 5,
+                    TLSDecoder.looksLikeTLSRecord(buffer),
+                    let next = try? TLSDecoder.parse(buffer)
+                {
+                    return .parsed(next)
+                }
+                return .needMore
+            }
+        }
         return .parsed(tls)
+    }
+
+    /// Releases buffered handshake bytes once parsing is finished or abandoned,
+    /// so long-lived TLS connections don't retain up to `maxBuffer` bytes.
+    mutating func release() {
+        buffer = Data()
+        rejected = true
     }
 }
 
@@ -76,7 +105,10 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer {
     /// negotiated version is 1.3 (whose certificates are encrypted).
     private var serverSettled = false
     private var alerted = false
+    private var alertDescription: String?
     private var emitted = false
+    private var clientBytes = 0
+    private var serverBytes = 0
 
     public init(connection: TCPConnectionID) {
         self.id = connection
@@ -88,31 +120,42 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer {
     ) -> [Transaction] {
         switch event {
         case .data(.clientToServer, let data):
-            if clientHello == nil, !emitted,
-                case let .parsed(tls) = clientParser.consume(data)
-            {
-                if let hello = tls.clientHello {
+            if clientHello == nil, !emitted {
+                clientBytes += data.count
+                if case let .parsed(tls) = clientParser.consume(data), let hello = tls.clientHello {
                     clientHello = hello
                     clientHelloTime = now
+                    clientParser.release()
                 }
             }
             return complete(at: now)
 
         case .data(.serverToClient, let data):
             if !serverSettled, !emitted {
+                serverBytes += data.count
                 switch serverParser.consume(data) {
                 case .parsed(let tls):
                     absorbServerParse(tls)
+                    if serverSettled || alerted {
+                        serverParser.release()
+                    }
                 case .needMore, .notTLS:
                     break
                 }
             }
             return complete(at: now)
 
-        case .gap:
+        case .gap(.clientToServer, _):
+            if clientHello == nil { clientParser.release() }
+            return []
+
+        case .gap(.serverToClient, _):
+            if !serverSettled { serverParser.release() }
             return []
 
         case .closed:
+            clientParser.release()
+            serverParser.release()
             // Whatever the server flight still owed us isn't coming.
             if !emitted, clientHello != nil, serverHello != nil {
                 serverSettled = true
@@ -130,13 +173,22 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer {
     /// Updates handshake state from the latest parse of the server
     /// direction.
     private mutating func absorbServerParse(_ tls: TLS) {
-        if serverHello == nil, let hello = tls.serverHello {
+        // Ignore TLS 1.3 HelloRetryRequest (RFC 8446 §4.1.3) so the analyzer
+        // waits for the real ServerHello that follows.
+        if serverHello == nil, let hello = tls.serverHello, !hello.isHelloRetryRequest {
             serverHello = hello
         }
         if !tls.certificates.isEmpty {
             certificates = tls.certificates
         }
-        if tls.records.contains(where: { $0.isAlert }) {
+        if let fatal = tls.alerts.first(where: { $0.isFatal }) {
+            alerted = true
+            alertDescription = fatal.descriptionName
+        } else if let nonCloseNotify = tls.alerts.first(where: { $0.descriptionCode != 0 }) {
+            alerted = true
+            alertDescription = nonCloseNotify.descriptionName
+        } else if tls.alerts.isEmpty && tls.records.contains(where: { $0.isAlert }) {
+            // Encrypted or non-2-byte alert record during handshake.
             alerted = true
         }
         if let hello = serverHello {
@@ -155,10 +207,14 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer {
 
         if alerted, let client = clientHello {
             emitted = true
-            return [handshakeEvent(client: client, server: nil, status: .error, at: now)]
+            clientParser.release()
+            serverParser.release()
+            return [handshakeEvent(client: client, server: serverHello, status: .error, at: now)]
         }
         if let client = clientHello, let server = serverHello, serverSettled {
             emitted = true
+            clientParser.release()
+            serverParser.release()
             return [handshakeEvent(client: client, server: server, status: .ok, at: now)]
         }
         return []
@@ -174,7 +230,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer {
         let response =
             server.map {
                 "\(tlsVersionName($0.negotiatedVersion)), \(tlsCipherName($0.cipherSuite))"
-            } ?? "handshake_failure"
+            } ?? alertDescription ?? "handshake_failure"
         let start = clientHelloTime ?? now
 
         var buffers: [TransactionField: [UInt8]] = [:]
@@ -182,8 +238,10 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer {
             buffers[.tlsSni] = Array(sni.utf8)
         }
         buffers[.tlsJa3] = Array(client.ja3.utf8)
+        buffers[.tlsJa4] = Array(client.ja4.utf8)
         if let server {
             buffers[.tlsJa3s] = Array(server.ja3s.utf8)
+            buffers[.tlsJa4s] = Array(server.ja4s.utf8)
             buffers[.tlsVersion] = Array(tlsVersionName(server.negotiatedVersion).utf8)
             buffers[.tlsCipher] = Array(tlsCipherName(server.cipherSuite).utf8)
             if let alpn = server.alpnProtocol {
@@ -209,8 +267,8 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer {
             status: status,
             query: query,
             response: response,
-            bytesOut: 0,
-            bytesIn: 0,
+            bytesOut: clientBytes,
+            bytesIn: serverBytes,
             buffers: buffers
         )
         event.certificates = chain
@@ -222,8 +280,14 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer {
             clientHello?.serverName
             ?? clientHello.map { tlsVersionName($0.legacyVersion) }
         var buffers: [TransactionField: [UInt8]] = [:]
+        if let sni = clientHello?.serverName {
+            buffers[.tlsSni] = Array(sni.utf8)
+        }
         if let ja3 = clientHello?.ja3 {
             buffers[.tlsJa3] = Array(ja3.utf8)
+        }
+        if let ja4 = clientHello?.ja4 {
+            buffers[.tlsJa4] = Array(ja4.utf8)
         }
         return Transaction(
             type: "tls",
@@ -235,8 +299,8 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer {
             status: .unanswered,
             query: query,
             response: nil,
-            bytesOut: 0,
-            bytesIn: 0,
+            bytesOut: clientBytes,
+            bytesIn: serverBytes,
             buffers: buffers
         )
     }
@@ -284,10 +348,31 @@ func tlsCipherName(_ suite: UInt16) -> String {
     case 0x1301: "TLS_AES_128_GCM_SHA256"
     case 0x1302: "TLS_AES_256_GCM_SHA384"
     case 0x1303: "TLS_CHACHA20_POLY1305_SHA256"
+    case 0x1304: "TLS_AES_128_CCM_SHA256"
+    case 0x1305: "TLS_AES_128_CCM_8_SHA256"
+    case 0x002F: "RSA_AES_128_CBC_SHA"
+    case 0x0035: "RSA_AES_256_CBC_SHA"
+    case 0x003C: "RSA_AES_128_CBC_SHA256"
+    case 0x003D: "RSA_AES_256_CBC_SHA256"
+    case 0x009C: "RSA_AES_128_GCM_SHA256"
+    case 0x009D: "RSA_AES_256_GCM_SHA384"
+    case 0x009E: "DHE_RSA_AES_128_GCM_SHA256"
+    case 0x009F: "DHE_RSA_AES_256_GCM_SHA384"
+    case 0xC009: "ECDHE_ECDSA_AES_128_CBC_SHA"
+    case 0xC00A: "ECDHE_ECDSA_AES_256_CBC_SHA"
+    case 0xC013: "ECDHE_RSA_AES_128_CBC_SHA"
+    case 0xC014: "ECDHE_RSA_AES_256_CBC_SHA"
+    case 0xC023: "ECDHE_ECDSA_AES_128_CBC_SHA256"
+    case 0xC024: "ECDHE_ECDSA_AES_256_CBC_SHA384"
+    case 0xC027: "ECDHE_RSA_AES_128_CBC_SHA256"
+    case 0xC028: "ECDHE_RSA_AES_256_CBC_SHA384"
     case 0xC02B: "ECDHE_ECDSA_AES128_GCM_SHA256"
     case 0xC02C: "ECDHE_ECDSA_AES256_GCM_SHA384"
     case 0xC02F: "ECDHE_RSA_AES128_GCM_SHA256"
     case 0xC030: "ECDHE_RSA_AES256_GCM_SHA384"
+    case 0xCCA8: "ECDHE_RSA_CHACHA20_POLY1305"
+    case 0xCCA9: "ECDHE_ECDSA_CHACHA20_POLY1305"
+    case 0xCCAA: "DHE_RSA_CHACHA20_POLY1305"
     default: String(format: "0x%04X", suite)
     }
 }

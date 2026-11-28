@@ -86,4 +86,13 @@ struct DefragTests {
         }
         #expect(count == 2)
     }
+
+    @Test("QinQ (0x88A8) frames are not skipped by the non-fragment fast path")
+    func qinqNotSkippedByFastPath() {
+        var frame = Array(repeating: UInt8(0), count: 40)
+        frame[12] = 0x88
+        frame[13] = 0xA8
+        let packet = PcapFixture.captured(frame)
+        #expect(DefragmentedPackets<AsyncStream<CapturedPacket>>.AsyncIterator.definitelyNotFragment(packet) == false)
+    }
 }

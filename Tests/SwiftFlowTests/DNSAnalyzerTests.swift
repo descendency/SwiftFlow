@@ -151,6 +151,23 @@ struct DNSTransactionTrackerTests {
         #expect(decoded.buffers.isEmpty)
         #expect(decoded.dnsAnswers.isEmpty)
     }
+
+    @Test("Capacity bound evicts oldest pending query as unanswered and expireIdle sweeps explicitly")
+    func capacityBoundAndExplicitExpire() {
+        var tracker = DNSTransactionTracker(
+            configuration: .init(timeout: .seconds(10), maxPendingQueries: 2))
+        #expect(tracker.observe(query(id: 1), at: .seconds(0)).isEmpty)
+        #expect(tracker.observe(query(id: 2), at: .seconds(1)).isEmpty)
+        let evicted = tracker.observe(query(id: 3), at: .seconds(2))
+        #expect(evicted.count == 1)
+        #expect(evicted[0].status == .unanswered)
+        #expect(evicted[0].start == .seconds(0))
+        #expect(tracker.pendingCount == 2)
+
+        let expired = tracker.expireIdle(at: .seconds(20))
+        #expect(expired.count == 2)
+        #expect(tracker.pendingCount == 0)
+    }
 }
 
 /// The wire path: DNS samples extracted by `DecodedSession` from fixture

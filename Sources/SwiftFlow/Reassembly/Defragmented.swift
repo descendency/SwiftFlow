@@ -25,7 +25,7 @@ extension AsyncSequence where Element == CapturedPacket, Self: Sendable {
         DefragmentedPackets(
             base: self,
             registry: registry,
-            defragmenter: IPDefragmenter(configuration: configuration))
+            configuration: configuration)
     }
 }
 
@@ -36,13 +36,13 @@ where Base.Element == CapturedPacket {
 
     let base: Base
     let registry: DecoderRegistry
-    let defragmenter: IPDefragmenter
+    let configuration: IPDefragmenter.Configuration
 
     public func makeAsyncIterator() -> AsyncIterator {
         AsyncIterator(
             base: base.makeAsyncIterator(),
             registry: registry,
-            defragmenter: defragmenter
+            defragmenter: IPDefragmenter(configuration: configuration)
         )
     }
 
@@ -94,7 +94,8 @@ where Base.Element == CapturedPacket {
             case 0x86DD:  // IPv6: a plain transport next-header means no fragment ext
                 let nextHeader = data[offset + 6]
                 return nextHeader == 6 || nextHeader == 17 || nextHeader == 58
-            case 0x8100:  // nested VLAN tag — let the full decode decide
+            case 0x8100, 0x88A8, 0x8847, 0x8848, 0x8864:
+                // Nested VLAN, 802.1ad QinQ, MPLS, or PPPoE — let the full decode decide.
                 return false
             default:
                 return true  // not IP at all

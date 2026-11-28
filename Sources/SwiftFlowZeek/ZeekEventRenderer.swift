@@ -36,6 +36,7 @@ public struct ZeekEventRenderer: Sendable {
         case "ssl": SSLLogRecord.logHeader
         case "x509": X509LogRecord.logHeader
         case "ssh": SSHLogRecord.logHeader
+        case "quic": QUICLogRecord.logHeader
         case "files": FilesLogRecord.logHeader
         case "weird": WeirdLogRecord.logHeader
         default: nil
@@ -69,6 +70,9 @@ public struct ZeekEventRenderer: Sendable {
             }
             if let record = SSHLogRecord(transaction: transaction, time: time) {
                 lines.append(ZeekLine(log: "ssh", line: record.logLine))
+            }
+            if let record = QUICLogRecord(transaction: transaction, time: time) {
+                lines.append(ZeekLine(log: "quic", line: record.logLine))
             }
             for record in X509LogRecord.records(transaction: transaction, time: time) {
                 lines.append(ZeekLine(log: "x509", line: record.logLine))

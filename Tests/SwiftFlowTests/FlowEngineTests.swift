@@ -115,8 +115,10 @@ struct FlowEngineTests {
         #expect(file.uid == tcpFlow.uid)
         #expect(file.time.wallClock == http.1.wallClock)
 
-        // Weirds: the corrupted IPv4 checksum.
-        #expect(sink.weirds.contains { $0.name == Weird.Name.badIPChecksum })
+        // Weirds: the corrupted IPv4 checksum, stamped with its flow UID.
+        let badChecksum = try #require(
+            sink.weirds.first { $0.name == Weird.Name.badIPChecksum })
+        #expect(badChecksum.uid == udpFlow.uid)
 
         // The engine consumed the post-defrag stream: 7 TCP + 1 reassembled
         // query + 1 retransmission + 1 response.
@@ -160,6 +162,8 @@ struct FlowEngineTests {
         let gap = try #require(sink.weirds.first { $0.name == Weird.Name.contentGap })
         #expect(gap.detail?.contains("bytes missing") == true)
         #expect(gap.source?.port == 49152)
+        #expect(gap.uid != nil)
+        #expect(gap.uid == sink.flows.first?.uid)
     }
 
     @Test("An unanswered request flushes as a transaction at capture end")
@@ -178,6 +182,38 @@ struct FlowEngineTests {
         // The flushed flow still exists and shares the UID.
         #expect(sink.flows.count == 1)
         #expect(http.0.uid == sink.flows[0].uid)
+    }
+
+    @Test("A transaction completing on the closing FIN packet still notes service onto the flow")
+    func terminalPacketTransactionNotesService() async throws {
+        // An until-close HTTP response on port 80 (or any port) only finishes
+        // when the second FIN closes the TCP stream.
+        let request = Array("GET /stream HTTP/1.1\r\nHost: h\r\n\r\n".utf8)
+        let response = Array("HTTP/1.1 200 OK\r\n\r\nuntil-close body".utf8)
+        let frames: [[UInt8]] = [
+            PcapFixture.tcpFrame(fromClient: true, seq: 1000, flags: .init(syn: true)),
+            PcapFixture.tcpFrame(
+                fromClient: false, seq: 5000, ack: 1001, flags: .init(syn: true, ack: true)),
+            PcapFixture.tcpFrame(
+                fromClient: true, seq: 1001, flags: .init(ack: true, psh: true), payload: request),
+            PcapFixture.tcpFrame(
+                fromClient: false, seq: 5001, flags: .init(ack: true, psh: true), payload: response),
+            PcapFixture.tcpFrame(
+                fromClient: true, seq: UInt32(1001 + request.count),
+                flags: .init(ack: true, fin: true)),
+            PcapFixture.tcpFrame(
+                fromClient: false, seq: UInt32(5001 + response.count),
+                flags: .init(ack: true, fin: true)),
+        ]
+        let (sink, _) = try await run(frames)
+        let txIndex = try #require(sink.events.firstIndex {
+            if case .transaction = $0 { return true }; return false
+        })
+        let flowIndex = try #require(sink.events.firstIndex {
+            if case .flow = $0 { return true }; return false
+        })
+        #expect(txIndex < flowIndex)
+        #expect(sink.flows.first?.service == "http")
     }
 }
 

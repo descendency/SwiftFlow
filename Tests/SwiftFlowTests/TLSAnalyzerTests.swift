@@ -119,6 +119,10 @@ struct TLSAnalyzerTests {
         #expect(ja3 != ja3s)
         #expect(event.bufferText(.tlsVersion) == "TLS 1.3")
         #expect(event.bufferText(.tlsCipher) == "TLS_AES_128_GCM_SHA256")
+        #expect(event.bufferText(.tlsJa4)?.hasPrefix("t") == true)
+        #expect(event.bufferText(.tlsJa4s)?.hasPrefix("t") == true)
+        #expect(event.bytesOut > 0)
+        #expect(event.bytesIn > 0)
     }
 
     @Test("A fatal alert is reported as an error")
@@ -141,6 +145,8 @@ struct TLSAnalyzerTests {
         #expect(events.count == 1)
         #expect(events[0].status == .unanswered)
         #expect(events[0].query == "example.com")
+        #expect(events[0].bufferText(.tlsSni) == "example.com")
+        #expect(events[0].bufferText(.tlsJa4)?.hasPrefix("t") == true)
     }
 
     @Test("A ClientHello split across two data events still parses")
@@ -319,5 +325,46 @@ struct DPDTests {
         _ = registry.observe(.opened(id), at: .seconds(0))
         _ = registry.observe(.data(id, .clientToServer, Data("random junk".utf8)), at: .seconds(0))
         #expect(registry.activeConnectionCount == 0)
+    }
+
+    @Test("DPD detects HTTP when the opening method is split across TCP segments")
+    func fragmentedOpeningDPD() {
+        var registry = AnalyzerRegistry()
+        registry.register(HTTPConnectionAnalyzer.self)
+
+        let id = TCPConnectionID(
+            client: endpoint("10.0.0.2", 40000), server: endpoint("1.2.3.4", 8081))
+        var events: [Transaction] = []
+        events += registry.observe(.opened(id), at: .seconds(0))
+        events += registry.observe(.data(id, .clientToServer, Data("GE".utf8)), at: .seconds(0))
+        events += registry.observe(
+            .data(id, .clientToServer, Data("T /split HTTP/1.1\r\nHost: h\r\n\r\n".utf8)),
+            at: .seconds(0.01))
+        events += registry.observe(
+            .data(id, .serverToClient, Data("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".utf8)),
+            at: .seconds(0.02))
+        #expect(events.count == 1)
+        #expect(events[0].query == "GET /split")
+    }
+
+    @Test("DPD detects server-speaks-first off-port SSH without dropping the server banner")
+    func serverFirstOffPortSSH() {
+        var registry = AnalyzerRegistry()
+        registry.register(SSHConnectionAnalyzer.self)
+
+        let id = TCPConnectionID(
+            client: endpoint("10.0.0.2", 40000), server: endpoint("1.2.3.4", 2222))
+        var events: [Transaction] = []
+        events += registry.observe(.opened(id), at: .seconds(0))
+        // Server speaks first on off-port SSH.
+        events += registry.observe(
+            .data(id, .serverToClient, Data("SSH-2.0-OpenSSH_9.6\r\n".utf8)), at: .seconds(0.01))
+        events += registry.observe(
+            .data(id, .clientToServer, Data("SSH-2.0-client\r\n".utf8)), at: .seconds(0.02))
+        events += registry.observe(.closed(id, .finished), at: .seconds(0.03))
+        #expect(events.count == 1)
+        #expect(events[0].type == "ssh")
+        #expect(events[0].query == "SSH-2.0-client")
+        #expect(events[0].response == "SSH-2.0-OpenSSH_9.6")
     }
 }

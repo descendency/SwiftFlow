@@ -245,4 +245,61 @@ struct TCPReassemblerTests {
         #expect(text(events, .clientToServer) == "GET / HTTP/1.1\r\n\r\n")
         #expect(reassembler.connectionsOpened == 1)
     }
+
+    @Test("A trailing final ACK after both FINs does not open a ghost connection")
+    func trailingAckAbsorbed() {
+        var reassembler = TCPReassembler()
+        _ = reassembler.observe(segment(fromClient: true, seq: 1000, syn: true), at: t0)
+        _ = reassembler.observe(segment(fromClient: false, seq: 5000, syn: true, ack: true), at: t(1))
+        _ = reassembler.observe(segment(fromClient: true, seq: 1001, fin: true), at: t(2))
+        _ = reassembler.observe(segment(fromClient: false, seq: 5001, fin: true), at: t(3))
+        #expect(reassembler.activeConnectionCount == 0)
+
+        // The 4-way handshake's final ACK arrives shortly after.
+        let trailing = reassembler.observe(segment(fromClient: true, seq: 1002, ack: true), at: t(3.1))
+        #expect(trailing.isEmpty)
+        #expect(reassembler.activeConnectionCount == 0)
+        #expect(reassembler.connectionsOpened == 1)
+
+        // A fresh SYN reusing the same 4-tuple immediately starts a new connection.
+        let reused = reassembler.observe(segment(fromClient: true, seq: 2000, syn: true), at: t(3.2))
+        #expect(reused.contains { if case .opened = $0 { return true }; return false })
+        #expect(reassembler.activeConnectionCount == 1)
+        #expect(reassembler.connectionsOpened == 2)
+    }
+
+    @Test("Duplicate out-of-order segments do not trigger spurious gap abandonment")
+    func duplicateOOODoesNotInflateBuffer() {
+        var reassembler = TCPReassembler(configuration: .init(maxBufferedBytesPerStream: 10))
+        var events = reassembler.observe(segment(fromClient: true, seq: 1000, syn: true), at: t0)
+        // Retransmit the same 5-byte OOO segment 4 times (would be 20 > 10 if counted repeatedly).
+        for i in 1...4 {
+            events += reassembler.observe(
+                segment(fromClient: true, seq: 1006, payload: "world"), at: t(Double(i)))
+        }
+        let hadGap = events.contains { if case .gap = $0 { return true }; return false }
+        #expect(!hadGap)
+        events += reassembler.observe(segment(fromClient: true, seq: 1001, payload: "hello"), at: t(5))
+        #expect(text(events, .clientToServer) == "helloworld")
+    }
+
+    @Test("Capacity bound evicts the oldest active connection")
+    func maxActiveConnectionsEviction() {
+        var reassembler = TCPReassembler(configuration: .init(maxActiveConnections: 2))
+        let s = server
+        let c1 = FlowEndpoint(address: IPAddress("10.0.0.1")!, port: 40001)
+        let c2 = FlowEndpoint(address: IPAddress("10.0.0.2")!, port: 40002)
+        let c3 = FlowEndpoint(address: IPAddress("10.0.0.3")!, port: 40003)
+
+        func syn(_ c: FlowEndpoint) -> TCPSegmentView {
+            TCPSegmentView(
+                key: FlowKey(transport: .tcp, between: c, and: s),
+                source: c, destination: s, sequence: 100, syn: true)
+        }
+        _ = reassembler.observe(syn(c1), at: t(0))
+        _ = reassembler.observe(syn(c2), at: t(1))
+        let events = reassembler.observe(syn(c3), at: t(2))
+        #expect(reassembler.activeConnectionCount == 2)
+        #expect(events.contains { if case .closed(let id, .timedOut) = $0 { return id.client == c1 }; return false })
+    }
 }

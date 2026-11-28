@@ -10,6 +10,8 @@ public enum TransactionField: String, Sendable, Hashable, Codable {
     case tlsSni
     /// JA3 (client) / JA3S (server) fingerprints, as lowercase hex text.
     case tlsJa3, tlsJa3s
+    /// JA4 (client) / JA4S (server) fingerprints (FoxIO spec).
+    case tlsJa4, tlsJa4s
     /// Handshake facts carried for logging and policy (not rule buffers):
     /// negotiated version and cipher names, and the ALPN protocol the server
     /// selected.

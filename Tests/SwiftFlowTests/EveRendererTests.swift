@@ -203,4 +203,33 @@ struct EveRendererTests {
         #expect(ids.count == 2)
         #expect(Set(ids).count == 1)
     }
+
+    @Test("EVE timestamps are deterministic UTC, DNS unanswered is type query, and fileinfo preserves seeded communityID")
+    func eveTimestampDnsQueryAndSeededFileCommunityID() throws {
+        let ts = EveRecord.timestamp(Date(timeIntervalSince1970: 1_700_000_000.123456))
+        #expect(ts == "2023-11-14T22:13:20.123456+0000")
+
+        let unansweredDNS = Transaction(
+            type: "dns", transport: .udp,
+            client: endpoint("10.0.0.2", 54321),
+            server: endpoint("8.8.8.8", 53),
+            start: .zero, latency: nil, status: .unanswered,
+            query: "A example.com", response: nil,
+            bytesOut: 71, bytesIn: 0,
+            buffers: [.dnsQuery: Array("example.com".utf8)])
+        let dnsObj = try json(try #require(EveRecord(transaction: unansweredDNS, time: time)))
+        let dns = dnsObj["dns"] as! [String: Any]
+        #expect(dns["type"] as? String == "query")
+
+        let fileEvent = FileEvent(
+            file: FileObject(
+                fuid: "Fseeded", source: "HTTP", fromClient: false,
+                mimeType: "application/pdf", totalBytes: 10, md5: "a", sha256: "b"),
+            uid: "C1", communityID: "1:custom-seeded-id=", time: time,
+            client: endpoint("10.0.0.2", 49152),
+            server: endpoint("93.184.216.34", 80),
+            transport: .tcp)
+        let fileObj = try json(EveRecord(file: fileEvent))
+        #expect(fileObj["community_id"] as? String == "1:custom-seeded-id=")
+    }
 }

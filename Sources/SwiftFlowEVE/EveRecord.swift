@@ -1,6 +1,12 @@
 import Foundation
 import SwiftFlow
 
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#endif
+
 /// One detection alert in Suricata's nested `alert` object shape — the
 /// fields a rule engine supplies. SwiftFlow itself never produces alerts
 /// (detection is the application's job); this type exists so a detection
@@ -62,13 +68,15 @@ public struct EveRecord: Encodable, Sendable {
         /// protocol of the triggering traffic (`"http"`, …), when known.
         case alert(EveAlert, appProto: String?)
         case http(method: String?, host: String?, url: String?, userAgent: String?, status: Int?)
-        case dns(query: String?, qtype: String?, rcode: String?, answers: [String])
+        case dns(type: String, query: String?, qtype: String?, rcode: String?, answers: [String])
         case tls(
-            sni: String?, version: String?, cipher: String?, ja3: String?, ja3s: String?,
+            sni: String?, version: String?, cipher: String?,
+            ja3: String?, ja3s: String?, ja4: String?, ja4s: String?,
             subject: String?, issuer: String?)
         case ssh(client: String?, server: String?, hassh: String?, hasshServer: String?)
+        case quic(version: String?, sni: String?, alpn: String?, ja4: String?)
         case flow(
-            state: String?, pktsToServer: Int, pktsToClient: Int,
+            state: String?, service: String?, pktsToServer: Int, pktsToClient: Int,
             bytesToServer: Int, bytesToClient: Int, history: String?)
         case fileinfo(fuid: String, mimeType: String?, size: Int, md5: String, sha256: String)
     }
@@ -90,6 +98,7 @@ public struct EveRecord: Encodable, Sendable {
         case .dns: "dns"
         case .tls: "tls"
         case .ssh: "ssh"
+        case .quic: "quic"
         case .flow: "flow"
         case .fileinfo: "fileinfo"
         }
@@ -103,7 +112,9 @@ public struct EveRecord: Encodable, Sendable {
         case .dns: "dns"
         case .tls: "tls"
         case .ssh: "ssh"
-        case .flow, .fileinfo: nil
+        case .quic: "quic"
+        case .flow(_, let service, _, _, _, _, _): service
+        case .fileinfo: nil
         }
     }
 
@@ -117,7 +128,7 @@ public struct EveRecord: Encodable, Sendable {
         case destinationPort = "dest_port"
         case proto
         case appProto = "app_proto"
-        case alert, http, dns, tls, ssh, flow, fileinfo
+        case alert, http, dns, tls, ssh, quic, flow, fileinfo
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -142,14 +153,14 @@ public struct EveRecord: Encodable, Sendable {
             try http.encodeIfPresent(method, forKey: .httpMethod)
             try http.encodeIfPresent(userAgent, forKey: .httpUserAgent)
             try http.encodeIfPresent(status, forKey: .status)
-        case let .dns(query, qtype, rcode, answers):
+        case let .dns(type, query, qtype, rcode, answers):
             var dns = container.nestedContainer(keyedBy: DNSKeys.self, forKey: .dns)
-            try dns.encode("answer", forKey: .type)
+            try dns.encode(type, forKey: .type)
             try dns.encodeIfPresent(query, forKey: .rrname)
             try dns.encodeIfPresent(qtype, forKey: .rrtype)
             try dns.encodeIfPresent(rcode, forKey: .rcode)
             if !answers.isEmpty { try dns.encode(answers, forKey: .answers) }
-        case let .tls(sni, version, cipher, ja3, ja3s, subject, issuer):
+        case let .tls(sni, version, cipher, ja3, ja3s, ja4, ja4s, subject, issuer):
             var tls = container.nestedContainer(keyedBy: TLSKeys.self, forKey: .tls)
             try tls.encodeIfPresent(sni, forKey: .sni)
             try tls.encodeIfPresent(version, forKey: .version)
@@ -158,6 +169,8 @@ public struct EveRecord: Encodable, Sendable {
             try tls.encodeIfPresent(issuer, forKey: .issuer)
             if let ja3 { try tls.encode(["hash": ja3], forKey: .ja3) }
             if let ja3s { try tls.encode(["hash": ja3s], forKey: .ja3s) }
+            try tls.encodeIfPresent(ja4, forKey: .ja4)
+            try tls.encodeIfPresent(ja4s, forKey: .ja4s)
         case let .ssh(client, server, hassh, hasshServer):
             var ssh = container.nestedContainer(keyedBy: SSHKeys.self, forKey: .ssh)
             if client != nil || hassh != nil {
@@ -170,7 +183,13 @@ public struct EveRecord: Encodable, Sendable {
                 try side.encodeIfPresent(server, forKey: .softwareVersion)
                 try side.encodeIfPresent(hasshServer, forKey: .hassh)
             }
-        case let .flow(state, pktsToServer, pktsToClient, bytesToServer, bytesToClient, history):
+        case let .quic(version, sni, alpn, ja4):
+            var quic = container.nestedContainer(keyedBy: QUICKeys.self, forKey: .quic)
+            try quic.encodeIfPresent(version, forKey: .version)
+            try quic.encodeIfPresent(sni, forKey: .sni)
+            try quic.encodeIfPresent(alpn, forKey: .alpn)
+            try quic.encodeIfPresent(ja4, forKey: .ja4)
+        case let .flow(state, _, pktsToServer, pktsToClient, bytesToServer, bytesToClient, history):
             var flow = container.nestedContainer(keyedBy: FlowKeys.self, forKey: .flow)
             try flow.encode(pktsToServer, forKey: .pktsToServer)
             try flow.encode(pktsToClient, forKey: .pktsToClient)
@@ -198,7 +217,7 @@ public struct EveRecord: Encodable, Sendable {
         case type, rrname, rrtype, rcode, answers
     }
     private enum TLSKeys: String, CodingKey {
-        case sni, version, cipher, subject, issuer, ja3, ja3s
+        case sni, version, cipher, subject, issuer, ja3, ja3s, ja4, ja4s
     }
     private enum SSHKeys: String, CodingKey {
         case client, server
@@ -206,6 +225,9 @@ public struct EveRecord: Encodable, Sendable {
     private enum SSHSideKeys: String, CodingKey {
         case softwareVersion = "software_version"
         case hassh
+    }
+    private enum QUICKeys: String, CodingKey {
+        case version, sni, alpn, ja4
     }
     private enum FlowKeys: String, CodingKey {
         case pktsToServer = "pkts_toserver"
@@ -219,12 +241,33 @@ public struct EveRecord: Encodable, Sendable {
         case mimeType = "magic"
     }
 
-    /// Suricata-style timestamp: `2026-07-09T12:00:00.000000-0400`.
+    /// Suricata-style UTC timestamp: `2026-07-09T12:00:00.000000+0000`.
+    /// Formatted directly via `gmtime_r` to avoid per-record `DateFormatter`
+    /// allocation and host-timezone nondeterminism.
     static func timestamp(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSSSSZ"
-        return formatter.string(from: date)
+        let raw = date.timeIntervalSince1970
+        let whole = floor(raw)
+        var sec = time_t(whole)
+        var usec = Int(((raw - whole) * 1_000_000).rounded())
+        if usec >= 1_000_000 {
+            sec += 1
+            usec -= 1_000_000
+        } else if usec < 0 {
+            sec -= 1
+            usec += 1_000_000
+        }
+        var utc = tm()
+        gmtime_r(&sec, &utc)
+        return String(
+            format: "%04d-%02d-%02dT%02d:%02d:%02d.%06d+0000",
+            Int(utc.tm_year) + 1900,
+            Int(utc.tm_mon) + 1,
+            Int(utc.tm_mday),
+            Int(utc.tm_hour),
+            Int(utc.tm_min),
+            Int(utc.tm_sec),
+            usec
+        )
     }
 }
 
@@ -258,6 +301,7 @@ extension EveRecord {
         case "dns":
             self = common(
                 .dns(
+                    type: transaction.status == .unanswered ? "query" : "answer",
                     query: transaction.bufferText(.dnsQuery) ?? transaction.query,
                     qtype: DNSSummaryFields.queryType(fromQuerySummary: transaction.query),
                     rcode: DNSSummaryFields.responseCode(
@@ -272,6 +316,8 @@ extension EveRecord {
                     cipher: transaction.bufferText(.tlsCipher),
                     ja3: transaction.bufferText(.tlsJa3),
                     ja3s: transaction.bufferText(.tlsJa3s),
+                    ja4: transaction.bufferText(.tlsJa4),
+                    ja4s: transaction.bufferText(.tlsJa4s),
                     subject: transaction.certificates.first?.subject,
                     issuer: transaction.certificates.first?.issuer
                 ))
@@ -283,6 +329,14 @@ extension EveRecord {
                     hassh: transaction.bufferText(.sshHassh),
                     hasshServer: transaction.bufferText(.sshHasshServer)
                 ))
+        case "quic":
+            self = common(
+                .quic(
+                    version: transaction.bufferText(.tlsVersion),
+                    sni: transaction.bufferText(.tlsSni),
+                    alpn: transaction.bufferText(.tlsAlpn),
+                    ja4: transaction.bufferText(.tlsJa4)
+                ))
         default:
             return nil
         }
@@ -293,8 +347,9 @@ extension EveRecord {
     public init(file event: FileEvent) {
         self.init(
             timestamp: EveRecord.timestamp(event.time.wallClock),
-            communityID: CommunityID.compute(
-                transport: event.transport, source: event.client, destination: event.server),
+            communityID: event.communityID
+                ?? CommunityID.compute(
+                    transport: event.transport, source: event.client, destination: event.server),
             sourceIP: event.client.address.description,
             sourcePort: event.client.port == 0 ? nil : event.client.port,
             destinationIP: event.server.address.description,
@@ -361,6 +416,7 @@ extension EveRecord {
             proto: flow.transport.name.uppercased(),
             payload: .flow(
                 state: flow.state.rawValue,
+                service: flow.service,
                 pktsToServer: flow.originatorPackets,
                 pktsToClient: flow.responderPackets,
                 bytesToServer: flow.originatorIPBytes,

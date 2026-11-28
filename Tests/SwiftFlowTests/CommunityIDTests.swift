@@ -95,6 +95,22 @@ struct CommunityIDTests {
         #expect(request == "1:u2vMS3HiWth2lIMKHB1fjELshpQ=")
     }
 
+    @Test("Additional ICMPv6 spec pairs (MLD, Node Info, HAAD) fold to one ID")
+    func icmpv6AdditionalPairs() {
+        for (reqType, repType) in [(UInt8(130), UInt8(131)), (139, 140), (144, 145)] {
+            let request = CommunityID.compute(
+                transport: .icmpv6,
+                source: ep("2001:db8::1"), destination: ep("2001:db8::2"),
+                icmpType: reqType, icmpCode: 0)
+            let reply = CommunityID.compute(
+                transport: .icmpv6,
+                source: ep("2001:db8::2"), destination: ep("2001:db8::1"),
+                icmpType: repType, icmpCode: 0)
+            #expect(request != nil)
+            #expect(request == reply)
+        }
+    }
+
     @Test("Portless protocols hash without port bytes")
     func portless() {
         let id = CommunityID.compute(

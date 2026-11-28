@@ -14,6 +14,8 @@ public enum ConnState: String, Sendable, Codable, Hashable, CaseIterable {
     case rejected = "REJ"
     /// Connection reset by the originator.
     case resetByOriginator = "RSTO"
+    /// Originator sent a SYN and then a RST without ever seeing a SYN-ACK.
+    case resetBeforeEstablished = "RSTOS0"
     /// Connection reset by the responder.
     case resetByResponder = "RSTR"
     /// Originator sent a SYN and later a FIN, but the responder never
@@ -76,6 +78,29 @@ public struct Flow: Sendable, Equatable, Codable {
     /// port-bearing transports, the ICMP message *code* for ICMP.
     public var reportedResponderPort: UInt16 {
         icmpCode.map(UInt16.init) ?? responder.port
+    }
+
+    func withService(_ newService: String) -> Flow {
+        Flow(
+            start: start,
+            uid: uid,
+            originator: originator,
+            responder: responder,
+            transport: transport,
+            service: newService,
+            duration: duration,
+            originatorBytes: originatorBytes,
+            responderBytes: responderBytes,
+            originatorPackets: originatorPackets,
+            responderPackets: responderPackets,
+            originatorIPBytes: originatorIPBytes,
+            responderIPBytes: responderIPBytes,
+            state: state,
+            history: history,
+            communityID: communityID,
+            icmpType: icmpType,
+            icmpCode: icmpCode
+        )
     }
 
     public init(

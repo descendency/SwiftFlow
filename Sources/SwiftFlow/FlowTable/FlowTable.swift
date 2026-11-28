@@ -20,13 +20,29 @@ public struct FlowTable {
         public var inactivityTimeout: Duration
         /// The Community ID seed (0 for cross-tool correlation).
         public var communityIDSeed: UInt16
+        /// Hard upper bound on concurrently tracked flows; when reached, the
+        /// least-recently-seen flow is evicted and emitted.
+        public var maxActiveFlows: Int
+        /// Minimum capture-time interval between idle-expiry sweeps, avoiding
+        /// O(N) scans on every packet while still respecting short timeouts.
+        public var sweepInterval: Duration
+        /// How long after a TCP FIN/RST close to retain the flow's UID (so
+        /// closing-packet transactions can still be stamped) and absorb
+        /// trailing bare ACKs / duplicate FINs instead of creating ghost flows.
+        public var closeLinger: Duration
 
         public init(
             inactivityTimeout: Duration = .seconds(60),
-            communityIDSeed: UInt16 = 0
+            communityIDSeed: UInt16 = 0,
+            maxActiveFlows: Int = 100_000,
+            sweepInterval: Duration = .seconds(1),
+            closeLinger: Duration = .seconds(5)
         ) {
             self.inactivityTimeout = inactivityTimeout
             self.communityIDSeed = communityIDSeed
+            self.maxActiveFlows = max(1, maxActiveFlows)
+            self.sweepInterval = sweepInterval
+            self.closeLinger = closeLinger
         }
     }
 
@@ -56,17 +72,24 @@ public struct FlowTable {
         var icmpCode: UInt8?
     }
 
+    private struct ClosedFlow {
+        let uid: String
+        let closedAt: Date
+    }
+
     private let configuration: Configuration
     private var flows: [FlowKey: Entry] = [:]
     private var generator = SystemRandomNumberGenerator()
     /// When the last periodic active snapshot was taken (anchored by the
     /// first ``snapshotIfDue(at:every:)`` call).
     private var lastSnapshotAt: Date?
+    private var lastSweepAt: Date?
 
-    /// UIDs kept keyed by flow, retained past terminal close so a transaction
-    /// completing on the closing packet can still be stamped. Cleared at
-    /// flush.
-    private var uidByKey: [FlowKey: String] = [:]
+    /// Recently-closed TCP flows, retained briefly (bounded by `closeLinger`
+    /// and `maxActiveFlows`) so a transaction completing on the closing
+    /// packet can still be stamped and trailing bare ACKs don't spawn ghost
+    /// flows.
+    private var recentlyClosed: [FlowKey: ClosedFlow] = [:]
 
     /// Total distinct flows created over the table's lifetime.
     public private(set) var flowsCreated = 0
@@ -77,9 +100,10 @@ public struct FlowTable {
 
     public var activeFlowCount: Int { flows.count }
 
-    /// The UID assigned to a flow, if seen (including one that has already
-    /// closed this session).
-    public func uid(for key: FlowKey) -> String? { uidByKey[key] }
+    /// The UID assigned to a flow, if currently active or recently closed.
+    public func uid(for key: FlowKey) -> String? {
+        flows[key]?.uid ?? recentlyClosed[key]?.uid
+    }
 
     /// Records an analyzer-derived service (e.g. `http`, `ssl`) on an open
     /// flow, so its record reflects the real protocol rather than the port
@@ -89,24 +113,42 @@ public struct FlowTable {
     }
 
     /// Accounts for one packet. Returns records that became due: any flows
-    /// that timed out, plus this flow if the packet terminated it (both FINs,
-    /// or a RST).
+    /// that timed out (or were evicted at capacity), plus this flow if the
+    /// packet terminated it (both FINs, or a RST).
     public mutating func observe(_ packet: FlowPacket) -> [Flow] {
-        var emitted = expire(before: packet.timestamp)
+        var emitted = expireIfDue(before: packet.timestamp)
 
         var entry: Entry
         if let existing = flows[packet.key] {
             entry = existing
         } else {
+            if packet.transport == .tcp, let closed = recentlyClosed[packet.key] {
+                let linger = configuration.closeLinger.secondsDouble
+                if !packet.syn && packet.payloadBytes == 0
+                    && packet.timestamp.timeIntervalSince(closed.closedAt) <= linger
+                {
+                    return emitted
+                }
+                recentlyClosed.removeValue(forKey: packet.key)
+            }
+            if flows.count >= configuration.maxActiveFlows,
+                let oldest = flows.min(by: { $0.value.lastSeen < $1.value.lastSeen })
+            {
+                flows.removeValue(forKey: oldest.key)
+                emitted.append(record(for: oldest.value))
+            }
             flowsCreated += 1
             let uid = FlowUID.generate(using: &generator)
-            uidByKey[packet.key] = uid
+            let (initiator, responder): (FlowEndpoint, FlowEndpoint) =
+                (packet.transport == .tcp && packet.syn && packet.ack)
+                ? (packet.destination, packet.source)
+                : (packet.source, packet.destination)
             entry = Entry(
                 uid: uid,
-                initiator: packet.source,
-                responder: packet.destination,
+                initiator: initiator,
+                responder: responder,
                 transport: packet.transport,
-                service: Self.service(forPort: packet.destination.port),
+                service: Self.service(forPort: responder.port, transport: packet.transport),
                 firstSeen: packet.timestamp,
                 lastSeen: packet.timestamp,
                 icmpType: packet.icmpType,
@@ -124,7 +166,9 @@ public struct FlowTable {
             entry.respBytes += packet.payloadBytes
             entry.respIPBytes += packet.ipBytes
         }
-        entry.lastSeen = packet.timestamp
+        if packet.timestamp > entry.lastSeen {
+            entry.lastSeen = packet.timestamp
+        }
 
         if packet.transport == .tcp {
             updateTCPState(&entry, packet: packet, fromOriginator: fromOriginator)
@@ -134,9 +178,17 @@ public struct FlowTable {
 
         if packet.transport == .tcp, isTerminated(entry) {
             flows.removeValue(forKey: packet.key)
+            recordClosed(key: packet.key, uid: entry.uid, at: packet.timestamp)
             emitted.append(record(for: entry))
         }
         return emitted
+    }
+
+    /// Expires flows that have been inactive longer than `inactivityTimeout`
+    /// as of `now`. Useful for driving timeout sweeps on quiet live captures.
+    public mutating func expireIdle(at now: Date) -> [Flow] {
+        lastSweepAt = now
+        return expire(before: now)
     }
 
     // MARK: - Active snapshots (periodic reporting)
@@ -192,7 +244,7 @@ public struct FlowTable {
             .map(record(for:))
             .sorted { $0.start < $1.start }
         flows.removeAll()
-        uidByKey.removeAll()
+        recentlyClosed.removeAll()
         return records
     }
 
@@ -209,25 +261,34 @@ public struct FlowTable {
         (entry.origFin && entry.respFin) || entry.origRst || entry.respRst
     }
 
-    /// Appends a Zeek history letter for the packet, once per direction+kind:
+    /// Appends Zeek history letters for the packet, once per direction+kind:
     /// uppercase from the originator, lowercase from the responder. S=SYN,
-    /// H=SYN+ACK, A=ACK, D=data, F=FIN, R=RST.
+    /// H=SYN+ACK, A=pure ACK, D=data, F=FIN, R=RST.
     private func appendHistory(_ entry: inout Entry, packet: FlowPacket, fromOriginator: Bool) {
-        guard let base = Self.historyLetter(packet) else { return }
-        let letter = fromOriginator ? base : Character(base.lowercased())
-        if entry.historySeen.insert(letter).inserted {
-            entry.history.append(letter)
+        func add(_ base: Character) {
+            let letter = fromOriginator ? base : Character(base.lowercased())
+            if entry.historySeen.insert(letter).inserted {
+                entry.history.append(letter)
+            }
         }
-    }
-
-    private static func historyLetter(_ packet: FlowPacket) -> Character? {
-        if packet.syn && packet.ack { return "H" }
-        if packet.syn { return "S" }
-        if packet.rst { return "R" }
-        if packet.fin { return "F" }
-        if packet.payloadBytes > 0 { return "D" }
-        if packet.ack { return "A" }
-        return nil
+        if packet.syn && packet.ack {
+            add("H")
+        } else if packet.syn {
+            add("S")
+        }
+        if packet.rst {
+            add("R")
+            return
+        }
+        if packet.payloadBytes > 0 {
+            add("D")
+        }
+        if packet.fin {
+            add("F")
+        }
+        if packet.ack && !packet.syn && !packet.fin && packet.payloadBytes == 0 {
+            add("A")
+        }
     }
 
     /// A pragmatic subset of Zeek's `conn_state` vocabulary.
@@ -240,6 +301,7 @@ public struct FlowTable {
         if !entry.origSyn && !entry.respSynAck { return .other }  // midstream
         if entry.origSyn && !entry.respSynAck {
             if entry.respRst { return .rejected }
+            if entry.origRst { return .resetBeforeEstablished }
             if entry.origFin { return .halfOpenClose }
             return .attempted
         }
@@ -247,6 +309,18 @@ public struct FlowTable {
         if entry.origRst { return .resetByOriginator }
         if entry.respRst { return .resetByResponder }
         return .established  // established, not cleanly closed
+    }
+
+    private mutating func expireIfDue(before now: Date) -> [Flow] {
+        let cadence = min(
+            configuration.sweepInterval.secondsDouble,
+            configuration.inactivityTimeout.secondsDouble
+        )
+        if let lastSweepAt, now.timeIntervalSince(lastSweepAt) < cadence {
+            return []
+        }
+        lastSweepAt = now
+        return expire(before: now)
     }
 
     private mutating func expire(before now: Date) -> [Flow] {
@@ -257,11 +331,30 @@ public struct FlowTable {
         var records: [Flow] = []
         for key in expiredKeys {
             if let entry = flows.removeValue(forKey: key) {
-                uidByKey.removeValue(forKey: key)
                 records.append(record(for: entry))
             }
         }
+        let linger = configuration.closeLinger.secondsDouble
+        recentlyClosed = recentlyClosed.filter {
+            now.timeIntervalSince($0.value.closedAt) <= linger
+        }
         return records.sorted { $0.start < $1.start }
+    }
+
+    private mutating func recordClosed(key: FlowKey, uid: String, at now: Date) {
+        let linger = configuration.closeLinger.secondsDouble
+        guard linger > 0 else { return }
+        recentlyClosed[key] = ClosedFlow(uid: uid, closedAt: now)
+        if recentlyClosed.count > configuration.maxActiveFlows {
+            recentlyClosed = recentlyClosed.filter {
+                now.timeIntervalSince($0.value.closedAt) <= linger
+            }
+            if recentlyClosed.count > configuration.maxActiveFlows,
+                let oldest = recentlyClosed.min(by: { $0.value.closedAt < $1.value.closedAt })
+            {
+                recentlyClosed.removeValue(forKey: oldest.key)
+            }
+        }
     }
 
     private func record(for entry: Entry) -> Flow {
@@ -272,7 +365,7 @@ public struct FlowTable {
             responder: entry.responder,
             transport: entry.transport,
             service: entry.service,
-            duration: entry.lastSeen.timeIntervalSince(entry.firstSeen),
+            duration: max(0, entry.lastSeen.timeIntervalSince(entry.firstSeen)),
             originatorBytes: entry.origBytes,
             responderBytes: entry.respBytes,
             originatorPackets: entry.origPackets,
@@ -296,16 +389,19 @@ public struct FlowTable {
     /// A first-cut, port-based service guess. Analyzer-derived service
     /// (via ``noteService(_:for:)``) overrides it when the analyzer framework
     /// identifies the real protocol.
-    private static func service(forPort port: UInt16) -> String? {
+    private static func service(forPort port: UInt16, transport: TransportProtocol) -> String? {
+        if port == 53 && (transport == .udp || transport == .tcp) {
+            return "dns"
+        }
+        guard transport == .tcp else { return nil }
         switch port {
-        case 80, 8080: "http"
-        case 443: "ssl"
-        case 53: "dns"
-        case 22: "ssh"
-        case 21: "ftp"
-        case 23: "telnet"
-        case 25, 587: "smtp"
-        default: nil
+        case 80, 8080, 8000, 8888: return "http"
+        case 443, 8443: return "ssl"
+        case 22: return "ssh"
+        case 21: return "ftp"
+        case 23: return "telnet"
+        case 25, 587: return "smtp"
+        default: return nil
         }
     }
 }

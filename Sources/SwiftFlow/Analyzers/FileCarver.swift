@@ -59,8 +59,10 @@ struct FileHasher: @unchecked Sendable {
     /// Feeds `bytes` (a body chunk) into the running hashes.
     mutating func update(_ bytes: ArraySlice<UInt8>) {
         guard !bytes.isEmpty else { return }
-        sha256.update(data: Data(bytes))
-        md5.update(data: Data(bytes))
+        bytes.withUnsafeBytes { raw in
+            sha256.update(bufferPointer: raw)
+            md5.update(bufferPointer: raw)
+        }
         totalBytes += bytes.count
         if prefix.count < prefixLimit {
             prefix.append(contentsOf: bytes.prefix(prefixLimit - prefix.count))
@@ -93,45 +95,87 @@ struct FileHasher: @unchecked Sendable {
 /// *Candidate to migrate down into SwiftPacket:* a pure function of bytes.
 public enum MIMESniffer {
     public static func sniff(_ bytes: [UInt8]) -> String? {
-        func startsWith(_ prefix: [UInt8]) -> Bool {
-            bytes.count >= prefix.count && Array(bytes.prefix(prefix.count)) == prefix
-        }
+        guard !bytes.isEmpty else { return nil }
 
-        if startsWith([0x89, 0x50, 0x4E, 0x47]) { return "image/png" }
-        if startsWith([0xFF, 0xD8, 0xFF]) { return "image/jpeg" }
-        if startsWith([0x47, 0x49, 0x46, 0x38]) { return "image/gif" }
-        if startsWith([0x25, 0x50, 0x44, 0x46]) { return "application/pdf" }  // %PDF
-        if startsWith([0x50, 0x4B, 0x03, 0x04]) { return "application/zip" }  // PK..
-        if startsWith([0x1F, 0x8B]) { return "application/gzip" }
-        if startsWith([0x7F, 0x45, 0x4C, 0x46]) { return "application/x-executable" }  // ELF
-        if startsWith([0x4D, 0x5A]) { return "application/x-dosexec" }  // MZ (PE)
-        if startsWith([0x42, 0x4D]) { return "image/bmp" }
-        if startsWith([0x25, 0x21, 0x50, 0x53]) { return "application/postscript" }
-        if startsWith(Array("<!DOCTYPE html".utf8)) || startsWith(Array("<html".utf8)) {
+        if bytes.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return "image/png" }
+        if bytes.starts(with: [0xFF, 0xD8, 0xFF]) { return "image/jpeg" }
+        if bytes.starts(with: [0x47, 0x49, 0x46, 0x38]) { return "image/gif" }
+        if bytes.count >= 12,
+            bytes.starts(with: [0x52, 0x49, 0x46, 0x46]),
+            bytes[8..<12].elementsEqual([0x57, 0x45, 0x42, 0x50])
+        {
+            return "image/webp"
+        }
+        if bytes.starts(with: [0x25, 0x50, 0x44, 0x46]) { return "application/pdf" }  // %PDF
+        if bytes.starts(with: [0x50, 0x4B, 0x03, 0x04]) { return "application/zip" }  // PK..
+        if bytes.starts(with: [0x1F, 0x8B]) { return "application/gzip" }
+        if bytes.starts(with: [0x42, 0x5A, 0x68]) { return "application/x-bzip2" }  // BZh
+        if bytes.starts(with: [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]) { return "application/x-xz" }
+        if bytes.starts(with: [0x28, 0xB5, 0x2F, 0xFD]) { return "application/zstd" }
+        if bytes.starts(with: [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) {
+            return "application/x-7z-compressed"
+        }
+        if bytes.starts(with: [0x7F, 0x45, 0x4C, 0x46]) { return "application/x-executable" }  // ELF
+        if bytes.starts(with: [0x4D, 0x5A]) { return "application/x-dosexec" }  // MZ (PE)
+        if bytes.starts(with: [0xCF, 0xFA, 0xED, 0xFE])
+            || bytes.starts(with: [0xFE, 0xED, 0xFA, 0xCF])
+            || bytes.starts(with: [0xCE, 0xFA, 0xED, 0xFE])
+            || bytes.starts(with: [0xFE, 0xED, 0xFA, 0xCE])
+            || bytes.starts(with: [0xCA, 0xFE, 0xBA, 0xBE])
+        {
+            return "application/x-mach-binary"
+        }
+        if bytes.starts(with: [0x00, 0x61, 0x73, 0x6D]) { return "application/wasm" }
+        if bytes.starts(with: [0x53, 0x51, 0x4C, 0x69, 0x74, 0x65, 0x20, 0x66, 0x6F, 0x72, 0x6D, 0x61, 0x74, 0x20, 0x33, 0x00]) {
+            return "application/vnd.sqlite3"
+        }
+        if bytes.count >= 8, bytes[4..<8].elementsEqual([0x66, 0x74, 0x79, 0x70]) {
+            return "video/mp4"
+        }
+        if bytes.starts(with: [0x42, 0x4D]) { return "image/bmp" }
+        if bytes.starts(with: [0x25, 0x21, 0x50, 0x53]) { return "application/postscript" }
+
+        // Trim leading ASCII whitespace for text-based markup checks.
+        let trimmed = bytes.drop { $0 == 0x20 || $0 == 0x09 || $0 == 0x0A || $0 == 0x0D }
+        if startsWithCaseInsensitive(trimmed, "<!doctype html")
+            || startsWithCaseInsensitive(trimmed, "<html")
+        {
             return "text/html"
         }
-        if startsWith(Array("<?xml".utf8)) { return "text/xml" }
+        if startsWithCaseInsensitive(trimmed, "<?xml") { return "text/xml" }
         // Fall back to text if the prefix is all printable/whitespace ASCII.
-        if !bytes.isEmpty,
-            bytes.allSatisfy({ $0 == 9 || $0 == 10 || $0 == 13 || (0x20...0x7E).contains($0) })
-        {
+        if bytes.allSatisfy({ $0 == 9 || $0 == 10 || $0 == 13 || (0x20...0x7E).contains($0) }) {
             return "text/plain"
         }
         return nil
+    }
+
+    private static func startsWithCaseInsensitive(
+        _ slice: ArraySlice<UInt8>, _ asciiLower: StaticString
+    ) -> Bool {
+        let target = asciiLower.utf8CodeUnitCount
+        guard slice.count >= target else { return false }
+        return asciiLower.withUTF8Buffer { expected in
+            var idx = slice.startIndex
+            for i in 0..<target {
+                var b = slice[idx]
+                if b >= 0x41 && b <= 0x5A { b += 0x20 }
+                if b != expected[i] { return false }
+                idx = slice.index(after: idx)
+            }
+            return true
+        }
     }
 }
 
 /// Generates Zeek-style file ids: an `F` prefix plus 17 base62 characters.
 public enum FileUID {
-    private static let alphabet = Array(
-        "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    )
-
     public static func generate<R: RandomNumberGenerator>(using generator: inout R) -> String {
-        var uid = "F"
-        for _ in 0..<17 {
-            uid.append(alphabet[Int.random(in: 0..<alphabet.count, using: &generator)])
-        }
-        return uid
+        FlowUID.generate(prefix: "F", using: &generator)
+    }
+
+    public static func generate() -> String {
+        var generator = SystemRandomNumberGenerator()
+        return generate(using: &generator)
     }
 }

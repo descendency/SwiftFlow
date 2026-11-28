@@ -1,5 +1,5 @@
 {
-  "originHash" : "643a5e71d93335bf05c0d678fa00432e025773d22a99b663b6bfcbab131e2600",
+  "originHash" : "6a5a3d0e4f22438bbdca4886b67606a578bae0a4ea0481c1eb0662acb79ef38c",
   "pins" : [
     {
       "identity" : "swift-asn1",
@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/descendency/SwiftPacket.git",
       "state" : {
-        "revision" : "53db5095814c76eeef8cd6ff706cc4ea99af09a8",
-        "version" : "0.2.0"
+        "branch" : "main",
+        "revision" : "40348057d86ab0b07fc8194633e3d877f95060be"
       }
     }
   ],

@@ -248,4 +248,76 @@ struct FlowTableTests {
         let decoded = try JSONDecoder().decode(SwiftFlow.Flow.self, from: data)
         #expect(decoded == record)
     }
+
+    @Test("A trailing final ACK after both FINs does not spawn a ghost OTH flow")
+    func trailingAckDoesNotSpawnGhostFlow() {
+        let c = ep("10.0.0.1", 40000), s = ep("10.0.0.2", 80)
+        var table = FlowTable()
+        _ = table.observe(tcp(c, s, syn: true, at: 0))
+        _ = table.observe(tcp(s, c, syn: true, ack: true, at: 0.1))
+        _ = table.observe(tcp(c, s, ack: true, fin: true, at: 0.2))
+        let closed = table.observe(tcp(s, c, ack: true, fin: true, at: 0.3))
+        #expect(closed.count == 1)
+        #expect(table.activeFlowCount == 0)
+
+        // Final ACK of the 4-way teardown is absorbed.
+        let trailing = table.observe(tcp(c, s, ack: true, at: 0.35))
+        #expect(trailing.isEmpty)
+        #expect(table.activeFlowCount == 0)
+        #expect(table.flowsCreated == 1)
+        #expect(table.flush().isEmpty)
+    }
+
+    @Test("Closed flow UIDs expire after closeLinger rather than leaking")
+    func closedUIDsExpire() {
+        let c = ep("10.0.0.1", 40000), s = ep("10.0.0.2", 80)
+        let key = FlowKey(transport: .tcp, between: c, and: s)
+        var table = FlowTable(configuration: .init(closeLinger: .seconds(2)))
+        _ = table.observe(tcp(c, s, syn: true, at: 0))
+        _ = table.observe(tcp(s, c, ack: true, rst: true, at: 0.1))
+        #expect(table.uid(for: key) != nil)  // retained within linger window
+
+        _ = table.expireIdle(at: Date(timeIntervalSince1970: 10))
+        #expect(table.uid(for: key) == nil)  // purged after linger
+    }
+
+    @Test("SYN-ACK first orients client/server consistently, and SYN+origRST is RSTOS0")
+    func synAckFirstAndResetBeforeEstablished() {
+        let c = ep("10.0.0.1", 40000), s = ep("10.0.0.2", 80)
+        var table = FlowTable()
+        _ = table.observe(tcp(s, c, syn: true, ack: true, at: 0))
+        let synAckFlow = table.flush()
+        #expect(synAckFlow.first?.originator == c)
+        #expect(synAckFlow.first?.responder == s)
+
+        var table2 = FlowTable()
+        _ = table2.observe(tcp(c, s, syn: true, at: 0))
+        let aborted = table2.observe(tcp(c, s, rst: true, at: 0.1))
+        #expect(aborted.first?.state == .resetBeforeEstablished)
+    }
+
+    @Test("Out-of-order timestamps never produce negative flow duration and FIN+data records both")
+    func nonNegativeDurationAndPayloadFinHistory() {
+        let c = ep("10.0.0.1", 40000), s = ep("10.0.0.2", 80)
+        var table = FlowTable()
+        _ = table.observe(tcp(c, s, syn: true, at: 10))
+        _ = table.observe(tcp(s, c, syn: true, ack: true, at: 9))  // out-of-order timestamp
+        _ = table.observe(tcp(c, s, ack: true, fin: true, payload: 20, at: 11))
+        let closed = table.observe(tcp(s, c, ack: true, fin: true, payload: 30, at: 12))
+        #expect(closed.count == 1)
+        #expect(closed[0].duration == 2)
+        #expect(closed[0].history == "ShDFdf")
+    }
+
+    @Test("Capacity bound evicts the least-recently-seen flow")
+    func maxActiveFlowsEviction() {
+        let s = ep("10.0.0.99", 53)
+        var table = FlowTable(configuration: .init(maxActiveFlows: 2))
+        _ = table.observe(udp(ep("10.0.0.1", 40001), s, at: 0))
+        _ = table.observe(udp(ep("10.0.0.2", 40002), s, at: 1))
+        let evicted = table.observe(udp(ep("10.0.0.3", 40003), s, at: 2))
+        #expect(table.activeFlowCount == 2)
+        #expect(evicted.count == 1)
+        #expect(evicted[0].originator.port == 40001)
+    }
 }

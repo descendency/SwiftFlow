@@ -92,15 +92,11 @@ public struct DecodedSession {
     // MARK: - Layer views (typed slots, no boxing)
 
     public var ethernet: Ethernet? { stack.ethernet }
-    /// The IPv4 layer. Falls back to the boxed overflow for stacks whose IP
-    /// layer decoded through the registry (e.g. a reassembled bare-IP
-    /// datagram entering as `LinkType.raw` → `RawIPDecoder`). *Candidate
-    /// upstream fix: SwiftPacket's `StackDecoder.place(_:type:into:)` could
-    /// route IPv4/IPv6 into their typed slots like the other fallback
-    /// layers.*
-    public var ipv4: IPv4? { stack.ipv4 ?? boxedLayer(IPv4.self) }
-    /// The IPv6 layer (see ``ipv4`` for the overflow fallback).
-    public var ipv6: IPv6? { stack.ipv6 ?? boxedLayer(IPv6.self) }
+    /// The IPv4 layer (populated directly into its typed slot, including for
+    /// `LinkType.raw` defragmented datagrams and tunneled inner headers).
+    public var ipv4: IPv4? { stack.ipv4 }
+    /// The IPv6 layer (see ``ipv4``).
+    public var ipv6: IPv6? { stack.ipv6 }
     public var tcp: TCP? { stack.tcp }
     public var udp: UDP? { stack.udp }
     public var icmpv4: ICMPv4? { stack.icmpv4 }
@@ -129,46 +125,74 @@ public struct DecodedSession {
     /// A layer of the requested type from wherever it decoded: the fast slots
     /// first, then the boxed overflow (e.g. `session.layer(DNS.self)`).
     public func layer<L: Layer>(_ type: L.Type) -> L? {
-        if let boxed = boxedLayer(L.self) { return boxed }
         switch L.layerType.id {
-        case LayerType.ethernet.id: return stack.ethernet as? L
-        case LayerType.ipv4.id: return stack.ipv4 as? L
-        case LayerType.ipv6.id: return stack.ipv6 as? L
-        case LayerType.tcp.id: return stack.tcp as? L
-        case LayerType.udp.id: return stack.udp as? L
-        case LayerType.icmpv4.id: return stack.icmpv4 as? L
-        case LayerType.icmpv6.id: return stack.icmpv6 as? L
-        case LayerType.arp.id: return stack.arp as? L
-        case LayerType.payload.id: return stack.payload as? L
-        default: return nil
+        case LayerType.ethernet.id:
+            if let match = stack.ethernet as? L { return match }
+        case LayerType.ipv4.id:
+            if let match = stack.ipv4 as? L { return match }
+        case LayerType.ipv6.id:
+            if let match = stack.ipv6 as? L { return match }
+        case LayerType.tcp.id:
+            if let match = stack.tcp as? L { return match }
+        case LayerType.udp.id:
+            if let match = stack.udp as? L { return match }
+        case LayerType.icmpv4.id:
+            if let match = stack.icmpv4 as? L { return match }
+        case LayerType.icmpv6.id:
+            if let match = stack.icmpv6 as? L { return match }
+        case LayerType.arp.id:
+            if let match = stack.arp as? L { return match }
+        case LayerType.payload.id:
+            if let match = stack.payload as? L { return match }
+        default:
+            break
         }
+        return boxedLayer(L.self)
     }
 
     // MARK: - Network views
 
-    /// The IP protocol number from whichever IP layer is present.
-    public var ipProtocol: IPProtocol? { ipv4?.proto ?? ipv6?.nextHeader }
+    /// The IP protocol number from whichever IP layer is present — walking
+    /// past IPv6 extension headers and preferring the innermost IP header in
+    /// tunneled packets (e.g. 6in4, IP-in-IP).
+    public var ipProtocol: IPProtocol? { stack.ipProtocol }
 
-    /// IPv4 TTL or IPv6 hop limit.
-    public var ttl: UInt8? { ipv4?.ttl ?? ipv6?.hopLimit }
+    /// IPv4 TTL or IPv6 hop limit (matching the innermost IP layer when
+    /// tunneled).
+    public var ttl: UInt8? {
+        if let network = stack.networkFlow {
+            if network.source.kind == .ipv6 { return stack.ipv6?.hopLimit }
+            if network.source.kind == .ipv4 { return stack.ipv4?.ttl }
+        }
+        return stack.ipv4?.ttl ?? stack.ipv6?.hopLimit
+    }
 
-    /// The packet's source IP as SwiftFlow's neutral address type.
+    /// The packet's source IP as SwiftFlow's neutral address type (preferring
+    /// the innermost IP layer in tunnels).
     public var sourceAddress: IPAddress? {
-        if let ip = ipv4 { return .v4(ip.sourceAddress.octets) }
-        if let ip = ipv6 { return .v6(ip.sourceAddress.bytes) }
+        if let network = stack.networkFlow {
+            return IPAddress(bytes: network.source.bytes)
+        }
+        if let ip = stack.ipv4 { return .v4(ip.sourceAddress.octets) }
+        if let ip = stack.ipv6 { return .v6(ip.sourceAddress.bytes) }
         return nil
     }
 
-    /// The packet's destination IP as SwiftFlow's neutral address type.
+    /// The packet's destination IP as SwiftFlow's neutral address type
+    /// (preferring the innermost IP layer in tunnels).
     public var destinationAddress: IPAddress? {
-        if let ip = ipv4 { return .v4(ip.destinationAddress.octets) }
-        if let ip = ipv6 { return .v6(ip.destinationAddress.bytes) }
+        if let network = stack.networkFlow {
+            return IPAddress(bytes: network.destination.bytes)
+        }
+        if let ip = stack.ipv4 { return .v4(ip.destinationAddress.octets) }
+        if let ip = stack.ipv6 { return .v6(ip.destinationAddress.bytes) }
         return nil
     }
 
     // MARK: - Transport views
 
-    /// Ports, flags, and payload of the TCP or UDP layer; `nil` otherwise.
+    /// Ports, flags, and payload of the TCP, UDP, or SCTP layer; `nil`
+    /// otherwise.
     public var transport: TransportView? {
         if let tcp = stack.tcp {
             return TransportView(
@@ -184,13 +208,22 @@ public struct DecodedSession {
                 flags: nil,
                 payload: udp.payload)
         }
+        if let sctp = boxedLayer(SCTP.self) {
+            return TransportView(
+                sourcePort: sctp.sourcePort,
+                destinationPort: sctp.destinationPort,
+                flags: nil,
+                payload: sctp.layerContents)
+        }
         return nil
     }
 
-    /// The L4 payload: TCP/UDP segment data, or an ICMP message body.
+    /// The L4 payload: TCP/UDP segment data, an ICMP message body, or SCTP
+    /// payload.
     public var transportPayload: Data? {
         stack.tcp?.payload ?? stack.udp?.payload
             ?? stack.icmpv4?.payload ?? stack.icmpv6?.payload
+            ?? boxedLayer(SCTP.self)?.layerContents
     }
 
     /// The TCP flag bits, or `nil` without a TCP layer.
@@ -284,11 +317,13 @@ public struct DecodedSession {
     /// The reassembly-relevant facts of a TCP packet, or `nil` when there is
     /// no TCP layer (or no IP layer to key it by).
     public var tcpSegment: TCPSegmentView? {
-        guard let tcp = stack.tcp, let key = flowKey,
-            let source = sourceEndpoint, let destination = destinationEndpoint
+        guard let tcp = stack.tcp,
+            let sourceAddr = sourceAddress, let destAddr = destinationAddress
         else { return nil }
+        let source = FlowEndpoint(address: sourceAddr, port: tcp.sourcePort)
+        let destination = FlowEndpoint(address: destAddr, port: tcp.destinationPort)
         return TCPSegmentView(
-            key: key,
+            key: FlowKey(transport: .tcp, between: source, and: destination),
             source: source,
             destination: destination,
             sequence: tcp.sequenceNumber,
@@ -327,43 +362,36 @@ public struct DecodedSession {
             note(Weird.Name.badIPChecksum, String(format: "0x%04x", ipv4.headerChecksum))
         }
 
-        // Transport checksums, paired with the enclosing IP addresses.
+        // Transport checksums, paired with the innermost enclosing IP header.
         // (UDP-over-IPv4's zero "not computed" checksum is treated as valid
-        // by SwiftPacket, per RFC 768.)
+        // by SwiftPacket per RFC 768; UDP-over-IPv6 rejects zero per RFC 8200.)
         if isTransportChecksumValid == false {
             if let tcp = stack.tcp {
                 note(Weird.Name.badTCPChecksum, String(format: "0x%04x", tcp.checksum))
             } else if let udp = stack.udp {
                 note(Weird.Name.badUDPChecksum, String(format: "0x%04x", udp.checksum))
+            } else if let icmp = stack.icmpv4 {
+                note(Weird.Name.badICMPChecksum, String(format: "0x%04x", icmp.checksum))
+            } else if let icmp6 = stack.icmpv6 {
+                note(Weird.Name.badICMPChecksum, String(format: "0x%04x", icmp6.checksum))
+            } else if let sctp = boxedLayer(SCTP.self) {
+                note(Weird.Name.badSCTPChecksum, String(format: "0x%08x", sctp.checksum))
             }
         }
 
         return weirds
     }
 
-    /// Whether the TCP/UDP checksum is correct, pairing the decoded transport
-    /// with its IP addresses; `nil` when there is no checksummed transport
+    /// Whether the transport checksum (TCP, UDP, ICMPv4, ICMPv6, or SCTP
+    /// CRC-32C) is correct, pairing the decoded transport with its innermost
+    /// enclosing IP addresses; `nil` when there is no checksummed transport
     /// over a recognized IP layer.
     public var isTransportChecksumValid: Bool? {
-        if let ipv4 {
-            if let tcp = stack.tcp {
-                return tcp.isChecksumValid(
-                    source: ipv4.sourceAddress, destination: ipv4.destinationAddress)
-            }
-            if let udp = stack.udp {
-                return udp.isChecksumValid(
-                    source: ipv4.sourceAddress, destination: ipv4.destinationAddress)
-            }
+        if let valid = stack.isTransportChecksumValid {
+            return valid
         }
-        if let ipv6 {
-            if let tcp = stack.tcp {
-                return tcp.isChecksumValid(
-                    source: ipv6.sourceAddress, destination: ipv6.destinationAddress)
-            }
-            if let udp = stack.udp {
-                return udp.isChecksumValid(
-                    source: ipv6.sourceAddress, destination: ipv6.destinationAddress)
-            }
+        if let sctp = boxedLayer(SCTP.self) {
+            return sctp.isChecksumValid
         }
         return nil
     }

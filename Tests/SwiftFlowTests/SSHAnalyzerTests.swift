@@ -146,4 +146,16 @@ struct SSHAnalyzerTests {
         #expect(events[0].response == "SSH-2.0-srv")
         #expect(events[0].buffers[.sshHassh] == nil)
     }
+
+    @Test("Pre-banner lines containing SSH- mid-line do not fool banner parsing")
+    func preBannerWithMidLineSSH() {
+        let serverBanner = "Welcome to MySSH-Server\r\nSSH-2.0-OpenSSH_9.6\r\n"
+        let events = run([
+            (.data(.serverToClient, Data(serverBanner.utf8)), 0),
+            (.data(.clientToServer, Data("SSH-2.0-cli\r\n".utf8)), 0.01),
+            (.closed(.finished), 0.02),
+        ])
+        #expect(events.count == 1)
+        #expect(events[0].response == "SSH-2.0-OpenSSH_9.6")
+    }
 }

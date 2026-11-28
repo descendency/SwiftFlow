@@ -57,17 +57,11 @@ public struct DNSSample: Sendable {
     }
 }
 
-extension DecodedSession {
-    /// The DNS sample of the current packet, or nil when it carries no DNS
-    /// layer (or no IP layer to key it by) — one more view served by the
-    /// single decode. Type mnemonics ("A", RFC 3597 `TYPEn`), rcode names
-    /// ("NOERROR", "NXDOMAIN"), and rdata rendering all come from
-    /// SwiftPacket's DNS layer; this is the seam where its types stop.
-    public var dnsSample: DNSSample? {
-        guard let dns = layer(DNS.self), let key = flowKey,
-            let source = sourceEndpoint
-        else { return nil }
-
+extension DNSMessageView {
+    /// Converts SwiftPacket's decoded `DNS` layer into SwiftFlow's neutral
+    /// `DNSMessageView`, using `extendedResponseCode` so EDNS0 errors (like
+    /// `BADVERS`, RCODE 16) are classified accurately.
+    init(dns: DNS) {
         let questionSummary = dns.questions.first.map { question in
             "\(question.typeName) \(question.name)"
         }
@@ -76,7 +70,7 @@ extension DecodedSession {
         var answers: [DNSAnswer] = []
         if dns.isResponse {
             responseSummary = "\(dns.responseCodeName), \(dns.answers.count) answer(s)"
-            isError = dns.responseCode != 0
+            isError = dns.extendedResponseCode != 0
             answers = dns.answers.map {
                 DNSAnswer(
                     name: $0.name,
@@ -86,19 +80,33 @@ extension DecodedSession {
                 )
             }
         }
+        self.init(
+            transactionID: dns.id,
+            isResponse: dns.isResponse,
+            questionSummary: questionSummary,
+            queryName: dns.questions.first?.name,
+            responseSummary: responseSummary,
+            isError: isError,
+            answers: answers
+        )
+    }
+}
+
+extension DecodedSession {
+    /// The DNS sample of the current packet, or nil when it carries no DNS
+    /// layer (or no IP layer to key it by) — one more view served by the
+    /// single decode. Type mnemonics ("A", RFC 3597 `TYPEn`), rcode names
+    /// ("NOERROR", "NXDOMAIN", EDNS0 "BADVERS"), and rdata rendering all come
+    /// from SwiftPacket's DNS layer; this is the seam where its types stop.
+    public var dnsSample: DNSSample? {
+        guard let dns = layer(DNS.self), let key = flowKey,
+            let source = sourceEndpoint
+        else { return nil }
 
         return DNSSample(
             flowKey: key,
             sourceEndpoint: source,
-            message: DNSMessageView(
-                transactionID: dns.id,
-                isResponse: dns.isResponse,
-                questionSummary: questionSummary,
-                queryName: dns.questions.first?.name,
-                responseSummary: responseSummary,
-                isError: isError,
-                answers: answers
-            ),
+            message: DNSMessageView(dns: dns),
             bytes: byteCount
         )
     }
@@ -143,9 +151,21 @@ public struct DNSTransactionTracker: Sendable {
     public struct Configuration: Sendable {
         /// A query unanswered for this long is emitted as `.unanswered`.
         public var timeout: Duration
+        /// Hard upper bound on concurrently pending DNS queries; when reached,
+        /// the oldest pending query is evicted as `.unanswered`.
+        public var maxPendingQueries: Int
+        /// Minimum capture-time interval between timeout sweeps, avoiding
+        /// O(N) scans on every DNS packet while still respecting short timeouts.
+        public var sweepInterval: Duration
 
-        public init(timeout: Duration = .seconds(10)) {
+        public init(
+            timeout: Duration = .seconds(10),
+            maxPendingQueries: Int = 100_000,
+            sweepInterval: Duration = .seconds(1)
+        ) {
             self.timeout = timeout
+            self.maxPendingQueries = max(1, maxPendingQueries)
+            self.sweepInterval = sweepInterval
         }
     }
 
@@ -166,6 +186,7 @@ public struct DNSTransactionTracker: Sendable {
 
     private let configuration: Configuration
     private var pending: [Key: Pending] = [:]
+    private var lastSweepAt: Duration?
 
     public init(configuration: Configuration = Configuration()) {
         self.configuration = configuration
@@ -180,7 +201,7 @@ public struct DNSTransactionTracker: Sendable {
         _ sample: DNSSample,
         at now: Duration
     ) -> [Transaction] {
-        var events = sweepExpired(at: now)
+        var events = sweepExpiredIfDue(at: now)
         let key = Key(flow: sample.flowKey, id: sample.message.transactionID)
 
         if sample.message.isResponse {
@@ -195,6 +216,12 @@ public struct DNSTransactionTracker: Sendable {
                 request.bytesOut += sample.bytes
                 pending[key] = request
             } else {
+                if pending.count >= configuration.maxPendingQueries,
+                    let oldest = pending.min(by: { $0.value.requestTime < $1.value.requestTime })
+                {
+                    pending.removeValue(forKey: oldest.key)
+                    events.append(unansweredEvent(request: oldest.value))
+                }
                 let responder =
                     sample.flowKey.a == sample.sourceEndpoint
                     ? sample.flowKey.b
@@ -213,6 +240,13 @@ public struct DNSTransactionTracker: Sendable {
         return events
     }
 
+    /// Expires queries unanswered longer than `timeout` as of `now`. Useful
+    /// for driving timeout sweeps on quiet live captures.
+    public mutating func expireIdle(at now: Duration) -> [Transaction] {
+        lastSweepAt = now
+        return sweepExpired(at: now)
+    }
+
     /// Emits `.unanswered` for everything still pending (end of capture).
     public mutating func flush(at now: Duration) -> [Transaction] {
         let events = pending.values
@@ -220,6 +254,15 @@ public struct DNSTransactionTracker: Sendable {
             .sorted { $0.start < $1.start }
         pending.removeAll()
         return events
+    }
+
+    private mutating func sweepExpiredIfDue(at now: Duration) -> [Transaction] {
+        let cadence = min(configuration.sweepInterval, configuration.timeout)
+        if let lastSweepAt, now - lastSweepAt < cadence {
+            return []
+        }
+        lastSweepAt = now
+        return sweepExpired(at: now)
     }
 
     private mutating func sweepExpired(at now: Duration) -> [Transaction] {
@@ -307,5 +350,116 @@ public struct DNSTransactionTracker: Sendable {
         )
         event.dnsAnswers = response.message.answers
         return event
+    }
+}
+
+/// Per-connection DNS-over-TCP analyzer (RFC 1035 §4.2.2: 2-byte big-endian
+/// length-prefixed DNS messages over TCP).
+///
+/// Uses SwiftPacket's stateless ``DNSTCPFramer`` to extract complete messages
+/// from each reassembled TCP direction and correlates queries with responses
+/// via ``DNSTransactionTracker``, emitting the exact same `dns`
+/// ``Transaction`` schema (with `transport == .tcp`) as UDP DNS.
+public struct DNSTCPConnectionAnalyzer: ProtocolAnalyzer {
+    public static let defaultPorts: [UInt16] = [53]
+
+    private struct DirectionBuffer: Sendable {
+        private var bytes: [UInt8] = []
+        private var readOffset = 0
+        /// Maximum single DNS-over-TCP frame is 2 + 65,535 bytes.
+        private let maxBuffered = 1 << 17
+
+        mutating func append(_ data: Data) -> [(DNS, Int)] {
+            if !data.isEmpty {
+                bytes.append(contentsOf: data)
+            }
+            var messages: [(DNS, Int)] = []
+            while bytes.count - readOffset >= 2 {
+                let slice = Data(bytes[readOffset...])
+                do {
+                    switch try DNSTCPFramer.parse(slice) {
+                    case .incomplete:
+                        if bytes.count - readOffset > maxBuffered { reset() }
+                        compactIfNeeded()
+                        return messages
+                    case let .message(dns, consumed):
+                        readOffset += consumed
+                        messages.append((dns, consumed))
+                    }
+                } catch {
+                    // Malformed DNS frame: drop stream state for this direction.
+                    reset()
+                    return messages
+                }
+            }
+            compactIfNeeded()
+            return messages
+        }
+
+        mutating func reset() {
+            bytes.removeAll()
+            readOffset = 0
+        }
+
+        private mutating func compactIfNeeded() {
+            if readOffset == bytes.count {
+                bytes.removeAll(keepingCapacity: bytes.capacity <= 4096)
+                readOffset = 0
+            } else if readOffset >= 4096 && readOffset * 2 >= bytes.count {
+                bytes.removeFirst(readOffset)
+                readOffset = 0
+            }
+        }
+    }
+
+    private let id: TCPConnectionID
+    private let flowKey: FlowKey
+    private var clientBuffer = DirectionBuffer()
+    private var serverBuffer = DirectionBuffer()
+    private var tracker = DNSTransactionTracker()
+
+    public init(connection: TCPConnectionID) {
+        self.id = connection
+        self.flowKey = FlowKey(transport: .tcp, between: connection.client, and: connection.server)
+    }
+
+    public mutating func handle(
+        _ event: ConnectionStreamEvent,
+        at now: Duration
+    ) -> [Transaction] {
+        switch event {
+        case .data(.clientToServer, let data):
+            return ingest(
+                clientBuffer.append(data), from: id.client, at: now)
+        case .data(.serverToClient, let data):
+            return ingest(
+                serverBuffer.append(data), from: id.server, at: now)
+        case .gap(.clientToServer, _):
+            clientBuffer.reset()
+            return []
+        case .gap(.serverToClient, _):
+            serverBuffer.reset()
+            return []
+        case .closed:
+            clientBuffer.reset()
+            serverBuffer.reset()
+            return tracker.flush(at: now)
+        }
+    }
+
+    private mutating func ingest(
+        _ frames: [(DNS, Int)], from source: FlowEndpoint, at now: Duration
+    ) -> [Transaction] {
+        var events: [Transaction] = []
+        for (dns, consumed) in frames {
+            let sample = DNSSample(
+                flowKey: flowKey,
+                sourceEndpoint: source,
+                message: DNSMessageView(dns: dns),
+                bytes: consumed
+            )
+            events += tracker.observe(sample, at: now)
+        }
+        return events
     }
 }

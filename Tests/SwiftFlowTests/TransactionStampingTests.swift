@@ -181,4 +181,35 @@ struct TransactionStampingTests {
         #expect(sink.weirds.contains { $0.name == Weird.Name.badUDPChecksum })
         #expect(sink.weirds.count == 2)  // the clean frame added nothing
     }
+
+    @Test("A custom communityID seed flows through to FileEvent as well as Flow and Transaction")
+    func fileEventReceivesSeededCommunityID() async throws {
+        let body = "%PDF-1.4 seeded"
+        let request = Array("GET /f.pdf HTTP/1.1\r\nHost: h\r\n\r\n".utf8)
+        let response = Array(
+            "HTTP/1.1 200 OK\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)".utf8)
+        let frames: [[UInt8]] = [
+            PcapFixture.tcpFrame(fromClient: true, seq: 1000, flags: .init(syn: true)),
+            PcapFixture.tcpFrame(
+                fromClient: false, seq: 5000, ack: 1001, flags: .init(syn: true, ack: true)),
+            PcapFixture.tcpFrame(
+                fromClient: true, seq: 1001, flags: .init(ack: true, psh: true), payload: request),
+            PcapFixture.tcpFrame(
+                fromClient: false, seq: 5001, flags: .init(ack: true, psh: true), payload: response),
+            PcapFixture.tcpFrame(
+                fromClient: true, seq: UInt32(1001 + request.count),
+                flags: .init(ack: true, fin: true)),
+            PcapFixture.tcpFrame(
+                fromClient: false, seq: UInt32(5001 + response.count),
+                flags: .init(ack: true, fin: true)),
+        ]
+        let sink = try await run(
+            frames, configuration: .init(flowTable: .init(communityIDSeed: 9)))
+        let flow = try #require(sink.flows.first)
+        let fileEvent = try #require(sink.events.compactMap {
+            if case .file(let f) = $0 { f } else { nil }
+        }.first)
+        #expect(fileEvent.communityID == flow.communityID)
+        #expect(EveRecord(file: fileEvent).communityID == flow.communityID)
+    }
 }

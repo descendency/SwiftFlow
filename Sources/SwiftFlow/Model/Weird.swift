@@ -15,6 +15,8 @@ public struct Weird: Sendable, Equatable, Codable {
         public static let badIPChecksum = "bad_IP_checksum"
         public static let badTCPChecksum = "bad_TCP_checksum"
         public static let badUDPChecksum = "bad_UDP_checksum"
+        public static let badICMPChecksum = "bad_ICMP_checksum"
+        public static let badSCTPChecksum = "bad_SCTP_checksum"
         public static let contentGap = "content_gap"
     }
 

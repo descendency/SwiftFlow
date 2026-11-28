@@ -199,10 +199,15 @@ public struct SSLLogRecord: Codable, Sendable, Equatable {
         subject = transaction.certificates.first?.subject
         issuer = transaction.certificates.first?.issuer
         // Prefer the analyzer's typed fields; fall back to parsing the
-        // rendered "version, cipher" response.
+        // rendered "version, cipher" response (skipping error-only responses
+        // like "handshake_failure" which contain no version).
         version = transaction.bufferText(.tlsVersion)
         cipher = transaction.bufferText(.tlsCipher)
-        if version == nil || cipher == nil, let response = transaction.response {
+        if version == nil || cipher == nil,
+            transaction.status != .error,
+            let response = transaction.response,
+            response.contains(", ")
+        {
             let parts = response.components(separatedBy: ", ")
             version = version ?? parts.first
             cipher = cipher ?? (parts.count > 1 ? parts[1] : nil)
@@ -260,5 +265,61 @@ public struct SSHLogRecord: Codable, Sendable, Equatable {
         server = transaction.bufferText(.sshServerVersion)
         hassh = transaction.bufferText(.sshHassh)
         hasshServer = transaction.bufferText(.sshHasshServer)
+    }
+}
+
+/// One `quic.log` line: a decrypted QUIC v1/v2 Initial handshake carrying
+/// version, SNI (`server_name`), ALPN (`next_protocol`), and FoxIO QUIC JA4
+/// (`q13d...`).
+public struct QUICLogRecord: Codable, Sendable, Equatable {
+    public var ts: Double
+    public var uid: String?
+    public var originatorAddress: String
+    public var originatorPort: UInt16
+    public var responderAddress: String
+    public var responderPort: UInt16
+    public var version: String?
+    public var serverName: String?
+    public var nextProtocol: String?
+    public var ja4: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case ts, uid
+        case originatorAddress = "id.orig_h"
+        case originatorPort = "id.orig_p"
+        case responderAddress = "id.resp_h"
+        case responderPort = "id.resp_p"
+        case version
+        case serverName = "server_name"
+        case nextProtocol = "next_protocol"
+        case ja4
+    }
+
+    public static let logHeader = [
+        "ts", "uid", "id.orig_h", "id.orig_p", "id.resp_h", "id.resp_p",
+        "version", "server_name", "next_protocol", "ja4",
+    ].joined(separator: "\t")
+
+    public var logLine: String {
+        [
+            tsvTime(ts), tsv(uid),
+            originatorAddress, String(originatorPort),
+            responderAddress, String(responderPort),
+            tsv(version), tsv(serverName), tsv(nextProtocol), tsv(ja4),
+        ].joined(separator: "\t")
+    }
+
+    public init?(transaction: Transaction, time: CaptureTime) {
+        guard transaction.type == "quic" else { return nil }
+        ts = time.wallClock.timeIntervalSince1970
+        uid = transaction.uid
+        originatorAddress = transaction.client.address.description
+        originatorPort = transaction.client.port
+        responderAddress = transaction.server.address.description
+        responderPort = transaction.server.port
+        version = transaction.bufferText(.tlsVersion)
+        serverName = transaction.bufferText(.tlsSni)
+        nextProtocol = transaction.bufferText(.tlsAlpn)
+        ja4 = transaction.bufferText(.tlsJa4)
     }
 }

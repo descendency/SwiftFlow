@@ -74,9 +74,13 @@ public struct TCPStreamTap: Sendable {
     /// (accounting still runs).
     public let previewBytes: Int
 
-    private var active: [TCPConnectionID: TCPConnectionStream] = [:]
-    /// Insertion order, so listings render in the order connections opened.
-    private var order: [TCPConnectionID] = []
+    private struct Entry: Sendable {
+        let sequence: UInt64
+        var stream: TCPConnectionStream
+    }
+
+    private var active: [TCPConnectionID: Entry] = [:]
+    private var nextSequence: UInt64 = 0
 
     public init(previewBytes: Int = 64) {
         self.previewBytes = max(0, previewBytes)
@@ -87,13 +91,13 @@ public struct TCPStreamTap: Sendable {
 
     /// The open connections' digests, in the order they opened.
     public var activeStreams: [TCPConnectionStream] {
-        order.compactMap { active[$0] }
+        active.values.sorted { $0.sequence < $1.sequence }.map(\.stream)
     }
 
     /// The digest of one open connection, or `nil` once it closed (its
     /// final state was returned from ``observe(_:)``).
     public func stream(for id: TCPConnectionID) -> TCPConnectionStream? {
-        active[id]
+        active[id]?.stream
     }
 
     /// Feeds one reassembler event. Returns the connection's finished
@@ -125,10 +129,9 @@ public struct TCPStreamTap: Sendable {
             return nil
 
         case .closed(let id, let reason):
-            guard var stream = active.removeValue(forKey: id) else { return nil }
-            order.removeAll { $0 == id }
-            stream.closeReason = reason
-            return stream
+            guard var entry = active.removeValue(forKey: id) else { return nil }
+            entry.stream.closeReason = reason
+            return entry.stream
         }
     }
 
@@ -137,9 +140,8 @@ public struct TCPStreamTap: Sendable {
     /// reason. Flushing the *reassembler* instead delivers the same streams
     /// through ``observe(_:)`` as `.captureEnded` closures.
     public mutating func flush() -> [TCPConnectionStream] {
-        let remaining = order.compactMap { active[$0] }
+        let remaining = activeStreams
         active.removeAll()
-        order.removeAll()
         return remaining
     }
 
@@ -147,8 +149,8 @@ public struct TCPStreamTap: Sendable {
     /// `opened` event, but a mid-stream tap attach is tolerated).
     private mutating func ensure(_ id: TCPConnectionID) {
         if active[id] == nil {
-            active[id] = TCPConnectionStream(id: id)
-            order.append(id)
+            active[id] = Entry(sequence: nextSequence, stream: TCPConnectionStream(id: id))
+            nextSequence &+= 1
         }
     }
 
@@ -157,11 +159,11 @@ public struct TCPStreamTap: Sendable {
         _ direction: StreamDirection,
         _ mutate: (inout TCPConnectionStream.DirectionState) -> Void
     ) {
-        guard var stream = active[id] else { return }
+        guard var entry = active[id] else { return }
         switch direction {
-        case .clientToServer: mutate(&stream.clientToServer)
-        case .serverToClient: mutate(&stream.serverToClient)
+        case .clientToServer: mutate(&entry.stream.clientToServer)
+        case .serverToClient: mutate(&entry.stream.serverToClient)
         }
-        active[id] = stream
+        active[id] = entry
     }
 }

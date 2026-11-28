@@ -77,13 +77,16 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
   8081 or TLS on 9443 is still analyzed.
 - **App-layer analyzers** — HTTP/1.x (RFC 7230 body framing, chunked
   transfer, FIFO pipelining correlation, bounded inspect buffers), DNS
-  (query↔response correlation by 5-tuple + txid, latency,
-  unanswered/unmatched), TLS (SNI, ALPN, JA3/JA3S, negotiated
-  version/cipher, TLS ≤ 1.2 certificate chains), and SSH (banners,
-  HASSH/HASSHServer) — all emitting the shared neutral `Transaction` schema
-  with named detection buffers. The stateless framers (HTTP heads, SSH
-  banner/KEXINIT, TLS hellos, fingerprints) come from SwiftPacket; SwiftFlow
-  owns only the stateful correlation.
+  (UDP + RFC 1035 DNS-over-TCP via `DNSTCPConnectionAnalyzer`, EDNS0 extended
+  rcodes, query↔response correlation by 5-tuple + txid, latency,
+  unanswered/unmatched), TLS (SNI, ALPN, JA3/JA3S, JA4/JA4S, negotiated
+  version/cipher, HelloRetryRequest + structured alert handling, TLS ≤ 1.2
+  certificate chains), QUIC (v1/v2 Initial packet decryption via SwiftPacket
+  recovering SNI, ALPN, and `q13d` JA4), and SSH (banners, HASSH/HASSHServer)
+  — all emitting the shared neutral `Transaction` schema with named detection
+  buffers. The stateless framers (HTTP heads, DNS-over-TCP, SSH banner/KEXINIT,
+  TLS hellos, QUIC Initial decryption, fingerprints) come from SwiftPacket;
+  SwiftFlow owns only the stateful correlation.
 - **File carver** — request *and* response bodies stream through SHA-256/MD5
   with a bounded MIME-sniff prefix, so files are hashed in full past the
   4 KiB inspect cap without ever being buffered whole; carried as
@@ -155,7 +158,7 @@ Requires Swift 6. SwiftPacket resolves from GitHub, pinned `from: "0.2.0"`:
 
 ```sh
 swift build
-swift test                          # 67 tests, no privileges needed
+swift test                          # 212 tests, no privileges needed
 swift run -c release swiftflow-bench   # decode-once throughput evidence
 ```
 

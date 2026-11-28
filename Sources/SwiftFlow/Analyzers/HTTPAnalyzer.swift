@@ -58,6 +58,7 @@ struct HTTPDirectionParser: Sendable {
     /// structure).
     private let maxHeadBytes = 1 << 16
     private var bytes: [UInt8] = []
+    private var readOffset = 0
     private var state: State = .head
     private var pendingHead: HTTPMessage?
     private var messageBytes = 0
@@ -68,6 +69,8 @@ struct HTTPDirectionParser: Sendable {
     /// carve: responses are downloads, request bodies are uploads.
     private var fileHasher = FileHasher()
     private var generator = SystemRandomNumberGenerator()
+
+    private var availableCount: Int { bytes.count - readOffset }
 
     init(role: Role, bodyInspectLimit: Int = 4096) {
         self.role = role
@@ -83,7 +86,9 @@ struct HTTPDirectionParser: Sendable {
         if !data.isEmpty {
             bytes.append(contentsOf: data)
         }
-        return advance(requestMethod: requestMethod)
+        let message = advance(requestMethod: requestMethod)
+        compactIfNeeded()
+        return message
     }
 
     /// At connection close, completes an in-progress until-close response
@@ -99,6 +104,7 @@ struct HTTPDirectionParser: Sendable {
     /// no longer be trusted to be message-aligned.
     mutating func reset() {
         bytes.removeAll()
+        readOffset = 0
         state = .head
         pendingHead = nil
         messageBytes = 0
@@ -111,30 +117,43 @@ struct HTTPDirectionParser: Sendable {
         while true {
             switch state {
             case .head:
-                switch HTTPFramer.parse(Data(bytes)) {
+                guard let headerEnd = indexOfCRLFCRLF() else {
+                    if availableCount > maxHeadBytes { reset() }
+                    return nil
+                }
+                let headSliceEnd = readOffset + headerEnd + 4
+                switch HTTPFramer.parse(Data(bytes[readOffset..<headSliceEnd])) {
                 case .incomplete:
-                    if bytes.count > maxHeadBytes { reset() }
+                    if availableCount > maxHeadBytes { reset() }
                     return nil
                 case .notHTTP:
                     // Unrecognizable start line: give up on this stream.
                     reset()
                     return nil
                 case .message(let head):
+                    guard head.headerLength >= 4, head.headerLength <= availableCount else {
+                        reset()
+                        return nil
+                    }
                     // The header lines are everything after the start line
                     // (the `.httpHeader` buffer). `headerLength` includes
                     // the terminating CRLFCRLF.
-                    let headBytes = Array(bytes[0..<(head.headerLength - 4)])
-                    consumeFront(head.headerLength)
-                    pendingHead = head
-                    if let firstCRLF = firstCRLF(in: headBytes) {
-                        capturedHeaderBlock = Array(headBytes[(firstCRLF + 2)...])
+                    let headRange = readOffset..<(readOffset + head.headerLength - 4)
+                    if let firstCRLF = firstCRLF(in: bytes[headRange]) {
+                        capturedHeaderBlock = Array(bytes[(firstCRLF + 2)..<headRange.upperBound])
                     } else {
                         capturedHeaderBlock = []
                     }
+                    consumeFront(head.headerLength)
+                    pendingHead = head
                     switch bodyPlan(for: head, requestMethod: requestMethod) {
                     case .none:
                         return complete()
                     case .length(let n):
+                        if n < 0 {
+                            reset()
+                            return nil
+                        }
                         if n == 0 { return complete() }
                         state = .length(remaining: n)
                     case .chunked:
@@ -145,7 +164,7 @@ struct HTTPDirectionParser: Sendable {
                 }
 
             case .length(let remaining):
-                let take = min(remaining, bytes.count)
+                let take = min(remaining, availableCount)
                 if take > 0 { consumeBody(take) }
                 let left = remaining - take
                 if left == 0 { return complete() }
@@ -153,15 +172,29 @@ struct HTTPDirectionParser: Sendable {
                 return nil
 
             case .chunkSize:
-                guard let lineEnd = indexOfCRLF() else { return nil }
-                let line = String(decoding: bytes[0..<lineEnd], as: UTF8.self)
+                guard let lineEnd = indexOfCRLF() else {
+                    if availableCount > maxHeadBytes { reset() }
+                    return nil
+                }
+                let line = String(decoding: bytes[readOffset..<(readOffset + lineEnd)], as: UTF8.self)
                 consumeFront(lineEnd + 2)
-                let sizeField = line.split(separator: ";").first.map(String.init) ?? line
-                let size = Int(sizeField.trimmingCharacters(in: .whitespaces), radix: 16) ?? 0
+                let sizeField = (line.split(separator: ";").first.map(String.init) ?? line)
+                    .trimmingCharacters(in: .whitespaces)
+                guard !sizeField.isEmpty,
+                    sizeField.utf8.allSatisfy({
+                        (0x30...0x39).contains($0)
+                            || (0x41...0x46).contains($0)
+                            || (0x61...0x66).contains($0)
+                    }),
+                    let size = Int(sizeField, radix: 16), size >= 0
+                else {
+                    reset()
+                    return nil
+                }
                 state = size == 0 ? .trailers : .chunkData(remaining: size)
 
             case .chunkData(let remaining):
-                let take = min(remaining, bytes.count)
+                let take = min(remaining, availableCount)
                 if take > 0 { consumeBody(take) }
                 let left = remaining - take
                 if left > 0 {
@@ -171,20 +204,27 @@ struct HTTPDirectionParser: Sendable {
                 state = .chunkDataCRLF
 
             case .chunkDataCRLF:
-                if bytes.count < 2 { return nil }
+                if availableCount < 2 { return nil }
+                guard bytes[readOffset] == 13, bytes[readOffset + 1] == 10 else {
+                    reset()
+                    return nil
+                }
                 consumeFront(2)  // trailing CRLF after chunk data
                 state = .chunkSize
 
             case .trailers:
-                guard let lineEnd = indexOfCRLF() else { return nil }
+                guard let lineEnd = indexOfCRLF() else {
+                    if availableCount > maxHeadBytes { reset() }
+                    return nil
+                }
                 let isBlankLine = lineEnd == 0
                 consumeFront(lineEnd + 2)
                 if isBlankLine { return complete() }
                 // Otherwise it was a trailer header; keep reading.
 
             case .untilClose:
-                if !bytes.isEmpty {
-                    consumeBody(bytes.count)
+                if availableCount > 0 {
+                    consumeBody(availableCount)
                 }
                 return nil
             }
@@ -233,37 +273,64 @@ struct HTTPDirectionParser: Sendable {
 
     private mutating func consumeFront(_ count: Int) {
         messageBytes += count
-        bytes.removeFirst(count)
+        readOffset += count
+    }
+
+    private mutating func compactIfNeeded() {
+        if readOffset == bytes.count {
+            bytes.removeAll(keepingCapacity: bytes.capacity <= maxHeadBytes)
+            readOffset = 0
+        } else if readOffset >= 4096 && readOffset * 2 >= bytes.count {
+            bytes.removeFirst(readOffset)
+            readOffset = 0
+        }
     }
 
     /// Consumes `count` body bytes, retaining up to `bodyInspectLimit` of
     /// them for detection; the full body streams through the file carver.
     private mutating func consumeBody(_ count: Int) {
+        let range = readOffset..<(readOffset + count)
         if capturedBody.count < bodyInspectLimit {
             let room = bodyInspectLimit - capturedBody.count
-            capturedBody.append(contentsOf: bytes[0..<min(count, room)])
+            capturedBody.append(contentsOf: bytes[readOffset..<(readOffset + min(count, room))])
         }
-        fileHasher.update(bytes[0..<count])
+        fileHasher.update(bytes[range])
         consumeFront(count)
     }
 
-    /// The index of the first CR-LF in `array`, or nil.
-    private func firstCRLF(in array: [UInt8]) -> Int? {
-        guard array.count >= 2 else { return nil }
-        var i = 0
-        while i < array.count - 1 {
-            if array[i] == 13, array[i + 1] == 10 { return i }
+    /// The index of the first CR-LF in `slice`, or nil.
+    private func firstCRLF(in slice: ArraySlice<UInt8>) -> Int? {
+        guard slice.count >= 2 else { return nil }
+        var i = slice.startIndex
+        let limit = slice.endIndex - 1
+        while i < limit {
+            if slice[i] == 13, slice[i + 1] == 10 { return i }
             i += 1
         }
         return nil
     }
 
-    // CR = 13, LF = 10.
+    /// Offset (relative to `readOffset`) of the first CR-LF in unread bytes.
     private func indexOfCRLF() -> Int? {
-        guard bytes.count >= 2 else { return nil }
-        var i = 0
-        while i < bytes.count - 1 {
-            if bytes[i] == 13, bytes[i + 1] == 10 { return i }
+        guard availableCount >= 2 else { return nil }
+        var i = readOffset
+        let limit = bytes.count - 1
+        while i < limit {
+            if bytes[i] == 13, bytes[i + 1] == 10 { return i - readOffset }
+            i += 1
+        }
+        return nil
+    }
+
+    /// Offset (relative to `readOffset`) of the first `\r\n\r\n` in unread bytes.
+    private func indexOfCRLFCRLF() -> Int? {
+        guard availableCount >= 4 else { return nil }
+        var i = readOffset
+        let limit = bytes.count - 3
+        while i < limit {
+            if bytes[i] == 13, bytes[i + 1] == 10, bytes[i + 2] == 13, bytes[i + 3] == 10 {
+                return i - readOffset
+            }
             i += 1
         }
         return nil
@@ -309,13 +376,34 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer {
     private var requestParser = HTTPDirectionParser(role: .request)
     private var responseParser = HTTPDirectionParser(role: .response)
     private var pending: [PendingRequest] = []
+    private var pendingHeadIndex = 0
+    /// Upper bound on unanswered pipelined requests retained per connection.
+    private let maxPendingRequests = 1024
 
     public init(connection: TCPConnectionID) {
         self.id = connection
     }
 
     /// Requests awaiting a response on this connection.
-    public var pendingRequestCount: Int { pending.count }
+    public var pendingRequestCount: Int { pending.count - pendingHeadIndex }
+
+    private var oldestPending: PendingRequest? {
+        pendingHeadIndex < pending.count ? pending[pendingHeadIndex] : nil
+    }
+
+    private mutating func popPending() -> PendingRequest? {
+        guard pendingHeadIndex < pending.count else { return nil }
+        let request = pending[pendingHeadIndex]
+        pendingHeadIndex += 1
+        if pendingHeadIndex == pending.count {
+            pending.removeAll(keepingCapacity: false)
+            pendingHeadIndex = 0
+        } else if pendingHeadIndex >= 64 && pendingHeadIndex * 2 >= pending.count {
+            pending.removeFirst(pendingHeadIndex)
+            pendingHeadIndex = 0
+        }
+        return request
+    }
 
     public mutating func handle(
         _ event: ConnectionStreamEvent,
@@ -343,6 +431,9 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer {
         while let message = requestParser.consume(input, requestMethod: nil) {
             input = Data()
             guard case let .request(method, target, _) = message.head.kind else { continue }
+            if pendingRequestCount >= maxPendingRequests {
+                _ = popPending()
+            }
             pending.append(
                 PendingRequest(
                     method: method,
@@ -362,7 +453,7 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer {
     private mutating func ingestResponses(_ data: Data, at now: Duration) -> [Transaction] {
         var events: [Transaction] = []
         var input = data
-        while let message = responseParser.consume(input, requestMethod: pending.first?.method) {
+        while let message = responseParser.consume(input, requestMethod: oldestPending?.method) {
             input = Data()
             if let event = pairResponse(message, at: now) {
                 events.append(event)
@@ -378,7 +469,7 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer {
         {
             events.append(event)
         }
-        for request in pending {
+        for request in pending[pendingHeadIndex...] {
             var event = Transaction(
                 type: "http",
                 transport: .tcp,
@@ -397,6 +488,7 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer {
             events.append(event)
         }
         pending.removeAll()
+        pendingHeadIndex = 0
         return events
     }
 
@@ -419,9 +511,21 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer {
         at now: Duration
     ) -> Transaction? {
         guard case let .response(_, status, reason) = message.head.kind else { return nil }
+        // Interim 1xx responses (100 Continue, 102 Processing, 103 Early
+        // Hints) precede the final response for the same request; do not pop
+        // the pending request queue. (101 Switching Protocols terminates the
+        // HTTP/1.1 exchange and pairs normally.)
+        if (100..<200).contains(status), status != 101 {
+            return nil
+        }
+
         let responseText = reason.isEmpty ? "\(status)" : "\(status) \(reason)"
 
-        if pending.isEmpty {
+        guard let request = popPending() else {
+            var buffers: [TransactionField: [UInt8]] = [
+                .httpStatus: Array("\(status)".utf8)
+            ]
+            if !message.body.isEmpty { buffers[.httpResponseBody] = message.body }
             var event = Transaction(
                 type: "http",
                 transport: .tcp,
@@ -433,13 +537,13 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer {
                 query: nil,
                 response: responseText,
                 bytesOut: 0,
-                bytesIn: message.byteCount
+                bytesIn: message.byteCount,
+                buffers: buffers
             )
             event.files = [message.file].compactMap { $0 }
             return event
         }
 
-        let request = pending.removeFirst()
         var buffers = buffers(for: request)
         buffers[.httpStatus] = Array("\(status)".utf8)
         if !message.body.isEmpty { buffers[.httpResponseBody] = message.body }

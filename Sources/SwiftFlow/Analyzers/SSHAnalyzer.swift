@@ -28,21 +28,30 @@ struct SSHDirectionParser {
         guard !(bannerDone && kexDone) else { return true }
         buffer.append(contentsOf: data)
         if buffer.count > maxBuffer {
-            bannerDone = true
-            kexDone = true
+            release()
             return false
         }
 
         if !bannerDone { parseBanner() }
         if bannerDone, !kexDone { parseKexInit(isClient: isClient) }
+        if bannerDone && kexDone {
+            buffer.removeAll(keepingCapacity: false)
+        }
         return bannerDone && kexDone
     }
 
+    mutating func release() {
+        buffer.removeAll(keepingCapacity: false)
+        bannerDone = true
+        kexDone = true
+    }
+
     /// The banner is the first CRLF- (or LF-) terminated line beginning
-    /// with `SSH-`. SSH allows pre-banner lines, so scan for the marker.
+    /// with `SSH-`. SSH allows pre-banner lines, so scan for the marker at
+    /// line start (RFC 4253 §4.2).
     private mutating func parseBanner() {
         guard let start = firstIndexOfSSH() else {
-            if buffer.count > 512 { bannerDone = true }  // not SSH after all
+            if buffer.count > 512 { release() }  // not SSH after all
             return
         }
         guard let identification = SSHIdentification.parse(Data(buffer[start...]))
@@ -77,12 +86,17 @@ struct SSHDirectionParser {
         kexDone = true
     }
 
+    /// Finds `"SSH-"` at the start of `buffer` or immediately after `\n`.
     private func firstIndexOfSSH() -> Int? {
         let marker: [UInt8] = Array("SSH-".utf8)
         guard buffer.count >= marker.count else { return nil }
         var i = 0
         while i <= buffer.count - marker.count {
-            if Array(buffer[i..<i + marker.count]) == marker { return i }
+            if (i == 0 || buffer[i - 1] == 10),
+                buffer[i..<(i + marker.count)].elementsEqual(marker)
+            {
+                return i
+            }
             i += 1
         }
         return nil
@@ -115,6 +129,8 @@ public struct SSHConnectionAnalyzer: ProtocolAnalyzer {
     private var serverReady = false
     private var emitted = false
     private var firstSeen: Duration?
+    private var clientBytes = 0
+    private var serverBytes = 0
 
     public init(connection: TCPConnectionID) {
         self.id = connection
@@ -127,15 +143,33 @@ public struct SSHConnectionAnalyzer: ProtocolAnalyzer {
         switch event {
         case .data(.clientToServer, let data):
             if firstSeen == nil { firstSeen = now }
-            if !clientReady { clientReady = clientParser.consume(data, isClient: true) }
+            if !clientReady {
+                clientBytes += data.count
+                clientReady = clientParser.consume(data, isClient: true)
+            }
             return complete(at: now)
         case .data(.serverToClient, let data):
             if firstSeen == nil { firstSeen = now }
-            if !serverReady { serverReady = serverParser.consume(data, isClient: false) }
+            if !serverReady {
+                serverBytes += data.count
+                serverReady = serverParser.consume(data, isClient: false)
+            }
             return complete(at: now)
-        case .gap:
+        case .gap(.clientToServer, _):
+            if !clientReady {
+                clientParser.release()
+                clientReady = true
+            }
+            return []
+        case .gap(.serverToClient, _):
+            if !serverReady {
+                serverParser.release()
+                serverReady = true
+            }
             return []
         case .closed:
+            clientParser.release()
+            serverParser.release()
             // Emit whatever we recovered if we at least saw both banners.
             if !emitted, clientParser.version != nil, serverParser.version != nil {
                 emitted = true
@@ -147,6 +181,7 @@ public struct SSHConnectionAnalyzer: ProtocolAnalyzer {
 
     private mutating func complete(at now: Duration) -> [Transaction] {
         guard !emitted, clientReady, serverReady else { return [] }
+        guard clientParser.version != nil || serverParser.version != nil else { return [] }
         emitted = true
         return [makeEvent(at: now)]
     }
@@ -172,8 +207,8 @@ public struct SSHConnectionAnalyzer: ProtocolAnalyzer {
             status: .ok,
             query: clientParser.version,
             response: serverParser.version,
-            bytesOut: 0,
-            bytesIn: 0,
+            bytesOut: clientBytes,
+            bytesIn: serverBytes,
             buffers: buffers
         )
     }

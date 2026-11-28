@@ -38,6 +38,10 @@ struct FilesTests {
         #expect(MIMESniffer.sniff([0x25, 0x50, 0x44, 0x46]) == "application/pdf")
         #expect(MIMESniffer.sniff([0x4D, 0x5A, 0x90, 0x00]) == "application/x-dosexec")
         #expect(MIMESniffer.sniff(Array("hello world".utf8)) == "text/plain")
+        #expect(MIMESniffer.sniff(Array("  \n<!doctype html><html>".utf8)) == "text/html")
+        #expect(MIMESniffer.sniff([0xCF, 0xFA, 0xED, 0xFE]) == "application/x-mach-binary")
+        #expect(MIMESniffer.sniff([0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]) == "application/wasm")
+        #expect(MIMESniffer.sniff([0x28, 0xB5, 0x2F, 0xFD]) == "application/zstd")
         #expect(MIMESniffer.sniff([0x00, 0x01, 0xFE]) == nil)
     }
 

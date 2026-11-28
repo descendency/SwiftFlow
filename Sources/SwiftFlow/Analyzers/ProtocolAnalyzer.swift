@@ -55,16 +55,29 @@ extension ProtocolAnalyzer {
 public struct AnalyzerRegistry: Sendable {
     typealias Factory = @Sendable (TCPConnectionID) -> any ProtocolAnalyzer
 
+    private struct PendingProbe: Sendable {
+        var clientProbe = Data()
+        var serverProbe = Data()
+        var events: [(event: ConnectionStreamEvent, at: Duration)] = []
+        var bufferedBytes = 0
+    }
+
+    /// Maximum bytes buffered per direction while attempting content-based
+    /// dynamic protocol detection on an unregistered port.
+    public let maxDPDBytes: Int
+
     private var factories: [UInt16: Factory] = [:]
     /// Content detectors for dynamic protocol detection, in registration
     /// order: `(does this look like my protocol?, make one)`.
     private var detectors: [(matches: @Sendable (Data) -> Bool, make: Factory)] = []
     private var active: [TCPConnectionID: any ProtocolAnalyzer] = [:]
     /// Connections opened on an unregistered port, awaiting content-based
-    /// detection on their first client bytes.
-    private var pending: Set<TCPConnectionID> = []
+    /// detection across their opening bytes in either direction.
+    private var pending: [TCPConnectionID: PendingProbe] = [:]
 
-    public init() {}
+    public init(maxDPDBytes: Int = 256) {
+        self.maxDPDBytes = max(16, maxDPDBytes)
+    }
 
     /// Registers `type` for its default ports, or for `ports` if given.
     /// Later registrations for the same port win. The analyzer's content
@@ -90,6 +103,12 @@ public struct AnalyzerRegistry: Sendable {
         active.count
     }
 
+    /// Connections on unregistered ports still awaiting content-based
+    /// protocol detection.
+    public var pendingConnectionCount: Int {
+        pending.count
+    }
+
     /// Feeds one reassembler event through to the owning analyzer,
     /// returning any completed transactions.
     public mutating func observe(
@@ -101,20 +120,49 @@ public struct AnalyzerRegistry: Sendable {
             if let factory = factories[id.server.port] {
                 active[id] = factory(id)
             } else if !detectors.isEmpty {
-                pending.insert(id)  // decide by content on first data
+                pending[id] = PendingProbe()  // decide by content across opening bytes
             }
             return []
 
         case .data(let id, let direction, let data):
-            // A pending (off-port) connection: detect by content on the
-            // first client bytes, then dispatch this same data to it.
-            if pending.contains(id) {
-                guard direction == .clientToServer else { return [] }
-                pending.remove(id)
-                guard let make = detectors.first(where: { $0.matches(data) })?.make else {
-                    return []  // not a protocol we analyze
+            // A pending (off-port) connection: accumulate a bounded opening
+            // probe in each direction (handling both fragmented client opening
+            // segments and server-speaks-first protocols like SSH), match by
+            // content, and replay every buffered delivery once matched.
+            if var probe = pending[id] {
+                if direction == .clientToServer {
+                    if probe.clientProbe.count < maxDPDBytes {
+                        probe.clientProbe.append(data.prefix(maxDPDBytes - probe.clientProbe.count))
+                    }
+                } else {
+                    if probe.serverProbe.count < maxDPDBytes {
+                        probe.serverProbe.append(data.prefix(maxDPDBytes - probe.serverProbe.count))
+                    }
                 }
-                active[id] = make(id)
+                probe.events.append((.data(direction, data), now))
+                probe.bufferedBytes += data.count
+
+                let sample = direction == .clientToServer ? probe.clientProbe : probe.serverProbe
+                if let make = detectors.first(where: { $0.matches(sample) })?.make {
+                    pending.removeValue(forKey: id)
+                    var analyzer = make(id)
+                    var emitted: [Transaction] = []
+                    for (bufferedEvent, at) in probe.events {
+                        emitted += analyzer.handle(bufferedEvent, at: at)
+                    }
+                    active[id] = analyzer
+                    return emitted
+                }
+
+                // Abandon DPD once we have seen enough bytes without a match
+                // so unrecognized off-port traffic doesn't hold probe buffers.
+                if probe.clientProbe.count >= maxDPDBytes || probe.bufferedBytes >= maxDPDBytes * 4
+                {
+                    pending.removeValue(forKey: id)
+                } else {
+                    pending[id] = probe
+                }
+                return []
             }
             guard var analyzer = active[id] else { return [] }
             let events = analyzer.handle(.data(direction, data), at: now)
@@ -122,13 +170,16 @@ public struct AnalyzerRegistry: Sendable {
             return events
 
         case .gap(let id, let direction, let length):
+            if pending.removeValue(forKey: id) != nil {
+                return []  // opening bytes lost; cannot safely fingerprint
+            }
             guard var analyzer = active[id] else { return [] }
             let events = analyzer.handle(.gap(direction, length), at: now)
             active[id] = analyzer
             return events
 
         case .closed(let id, let reason):
-            pending.remove(id)
+            pending.removeValue(forKey: id)
             guard var analyzer = active.removeValue(forKey: id) else { return [] }
             return analyzer.handle(.closed(reason), at: now)
         }

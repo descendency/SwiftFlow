@@ -57,7 +57,12 @@ struct TCPStream {
         var data = payload
 
         if fin {
-            finSeq = dataSeq &+ UInt32(data.count)
+            let candidate = dataSeq &+ UInt32(data.count)
+            if let existing = finSeq {
+                if TCPSeq.lt(candidate, existing) { finSeq = candidate }
+            } else {
+                finSeq = candidate
+            }
         }
 
         // Trim bytes we've already delivered (retransmission / overlap).
@@ -82,7 +87,7 @@ struct TCPStream {
             }
         }
 
-        if let finSeq, let next = nextSeq, next == finSeq {
+        if let finSeq, let next = nextSeq, TCPSeq.ge(next, finSeq) {
             finished = true
             out.append(.finished)
         }
@@ -126,10 +131,20 @@ struct TCPStream {
     }
 
     private mutating func insert(seq: UInt32, data: Data) {
+        let newEnd = seq &+ UInt32(data.count)
         var index = buffered.count
-        for i in buffered.indices where TCPSeq.lt(seq, buffered[i].seq) {
-            index = i
-            break
+        for i in buffered.indices {
+            let existing = buffered[i]
+            let existingEnd = existing.seq &+ UInt32(existing.data.count)
+            // Ignore retransmitted out-of-order segments already covered by
+            // a buffered segment so duplicates don't inflate `bufferedBytes`.
+            if TCPSeq.le(existing.seq, seq) && TCPSeq.ge(existingEnd, newEnd) {
+                return
+            }
+            if index == buffered.count && TCPSeq.lt(seq, existing.seq) {
+                index = i
+                break
+            }
         }
         buffered.insert((seq: seq, data: data), at: index)
         bufferedBytes += data.count
