@@ -9,12 +9,18 @@ let package = Package(
         .macOS(.v13)
     ],
     products: [
-        // The stateful monitoring layer: decode-once sessions, IP defrag,
-        // TCP stream reassembly, flow tracking, analyzers, the event bus.
+        // Umbrella library re-exporting SwiftFlowCore + SwiftFlowCapture for
+        // full backwards compatibility (`import SwiftFlow`).
         .library(name: "SwiftFlow", targets: ["SwiftFlow"]),
-        // Optional renderer companions, so SwiftFlow is useful standalone
-        // without pulling schema knowledge into the core: Zeek-style TSV
-        // logs and Suricata EVE JSON.
+        // C-free, zero-libpcap stateful monitoring core: decode-once sessions,
+        // synchronous IP defrag, TCP stream reassembly, flow tracking,
+        // analyzers, offline TLS decryption, and the event bus.
+        .library(name: "SwiftFlowCore", targets: ["SwiftFlowCore"]),
+        // Capture I/O bridge (libpcap, live interfaces, kernel stats, and
+        // multi-link userspace BPF filtering) layered over SwiftFlowCore.
+        .library(name: "SwiftFlowCapture", targets: ["SwiftFlowCapture"]),
+        // Optional renderer companions consuming only SwiftFlowCore's neutral
+        // event types (zero SwiftPacket / zero libpcap dependencies).
         .library(name: "SwiftFlowZeek", targets: ["SwiftFlowZeek"]),
         .library(name: "SwiftFlowEVE", targets: ["SwiftFlowEVE"]),
         // Throughput evidence for the decode-once claim (F1): DecodedSession
@@ -22,45 +28,57 @@ let package = Package(
         .executable(name: "swiftflow-bench", targets: ["swiftflow-bench"]),
     ],
     dependencies: [
-        // SwiftPacket 0.3.0-dev (main): StackDecoder IPv6-ext/tunnel slots,
-        // QUIC v1/v2 Initial decryption, DNSTCPFramer, TLSAlert/HRR,
-        // ICMP/SCTP checksum validation, streaming CaptureFileReader, and
-        // OS-modeled IPDefragmenter overlap policies. Switch to `from: "0.3.0"`
-        // once 0.3.0 is tagged.
-        .package(url: "https://github.com/descendency/SwiftPacket.git", branch: "main"),
-        // Community ID hashes with SHA-1. Apple platforms use the system
-        // CryptoKit; Linux gets the same API from swift-crypto under
-        // `import Crypto` — the split SwiftPacket and SwiftBeat already use.
+        // SwiftPacket 0.4.2: modular SwiftPacketCore (C-free),
+        // SwiftPacketReassembly, and SwiftPacketCapture (libpcap/BPF).
+        .package(url: "https://github.com/descendency/SwiftPacket.git", from: "0.4.2"),
+        // Hashing/crypto on Linux (Apple platforms use CryptoKit).
         .package(url: "https://github.com/apple/swift-crypto.git", from: "3.0.0"),
     ],
     targets: [
         .target(
-            name: "SwiftFlow",
+            name: "SwiftFlowCore",
             dependencies: [
-                .product(name: "SwiftPacket", package: "SwiftPacket"),
+                .product(name: "SwiftPacketCore", package: "SwiftPacket"),
+                .product(name: "SwiftPacketReassembly", package: "SwiftPacket"),
                 .product(
                     name: "Crypto", package: "swift-crypto",
                     condition: .when(platforms: [.linux])),
             ]
         ),
-        // Renderers consume only SwiftFlow's neutral event types — they
-        // never import SwiftPacket, proving the boundary holds.
-        .target(name: "SwiftFlowZeek", dependencies: ["SwiftFlow"]),
-        .target(name: "SwiftFlowEVE", dependencies: ["SwiftFlow"]),
+        .target(
+            name: "SwiftFlowCapture",
+            dependencies: [
+                "SwiftFlowCore",
+                .product(name: "SwiftPacketCore", package: "SwiftPacket"),
+                .product(name: "SwiftPacketCapture", package: "SwiftPacket"),
+            ]
+        ),
+        .target(
+            name: "SwiftFlow",
+            dependencies: [
+                "SwiftFlowCore",
+                "SwiftFlowCapture",
+            ]
+        ),
+        // Renderers consume only SwiftFlowCore's neutral event types — they
+        // never import SwiftPacket or libpcap, proving the boundary holds.
+        .target(name: "SwiftFlowZeek", dependencies: ["SwiftFlowCore"]),
+        .target(name: "SwiftFlowEVE", dependencies: ["SwiftFlowCore"]),
         .executableTarget(
             name: "swiftflow-bench",
             dependencies: [
-                "SwiftFlow",
-                .product(name: "SwiftPacket", package: "SwiftPacket"),
+                "SwiftFlowCore",
+                .product(name: "SwiftPacketCore", package: "SwiftPacket"),
             ]
         ),
         // Tests use Swift Testing (@Test / #expect), matching SwiftPacket and
-        // SwiftBeat. SwiftPacket is declared explicitly because the fixture
-        // harness and linkage smoke tests import it directly.
+        // SwiftBeat.
         .testTarget(
             name: "SwiftFlowTests",
             dependencies: [
                 "SwiftFlow",
+                "SwiftFlowCore",
+                "SwiftFlowCapture",
                 "SwiftFlowZeek",
                 "SwiftFlowEVE",
                 .product(name: "SwiftPacket", package: "SwiftPacket"),

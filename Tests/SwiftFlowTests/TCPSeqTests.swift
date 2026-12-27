@@ -1,6 +1,6 @@
 import Testing
 
-@testable import SwiftFlow
+@testable import SwiftFlowCore
 
 @Suite("TCP sequence arithmetic")
 struct TCPSeqTests {

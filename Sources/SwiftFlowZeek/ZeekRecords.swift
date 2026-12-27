@@ -1,5 +1,5 @@
 import Foundation
-import SwiftFlow
+import SwiftFlowCore
 
 // Zeek-style TSV renderers over SwiftFlow's neutral events. This module
 // never imports SwiftPacket — the neutral boundary types are all it needs —
@@ -7,7 +7,7 @@ import SwiftFlow
 // looks like; this companion does).
 
 /// A TSV cell: `nil` renders as Zeek's unset marker `-`, an empty string as
-/// `(empty)`, and tabs/newlines/backslashes are hex-escaped so untrusted wire
+/// `(empty)`, and control characters and backslashes are escaped so untrusted wire
 /// values cannot corrupt column counts or inject forged log lines.
 func tsv(_ value: String?) -> String {
     guard let value else { return "-" }
@@ -16,16 +16,18 @@ func tsv(_ value: String?) -> String {
 }
 
 func tsvEscape(_ value: String) -> String {
-    guard value.utf8.contains(where: { $0 == 0x09 || $0 == 0x0A || $0 == 0x0D || $0 == 0x5C })
+    // A wire value of "-" must not read as an unset field.
+    if value == "-" { return "\\x2d" }
+    guard value.utf8.contains(where: { $0 < 0x20 || $0 == 0x7F || $0 == 0x5C })
     else { return value }
     var out = ""
     out.reserveCapacity(value.count + 4)
     for scalar in value.unicodeScalars {
         switch scalar.value {
-        case 0x09: out.append("\\x09")
-        case 0x0A: out.append("\\x0a")
-        case 0x0D: out.append("\\x0d")
         case 0x5C: out.append("\\\\")
+        case 0..<0x20, 0x7F:
+            out.append(scalar.value < 0x10 ? "\\x0" : "\\x")
+            out.append(String(scalar.value, radix: 16))
         default: out.unicodeScalars.append(scalar)
         }
     }
@@ -291,10 +293,10 @@ public struct X509LogRecord: Codable, Sendable, Equatable {
         sanDNS = certificate.sanDNS
     }
 
-    /// The records for a TLS transaction's certificate chain, in wire order
-    /// (leaf first); empty for events without certificates.
+    /// The records for a TLS or DTLS transaction's certificate chain, in wire
+    /// order (leaf first); empty for events without certificates.
     public static func records(transaction: Transaction, time: CaptureTime) -> [X509LogRecord] {
-        guard transaction.type == "tls" else { return [] }
+        guard transaction.type == "tls" || transaction.type == "dtls" else { return [] }
         return transaction.certificates.map {
             X509LogRecord(certificate: $0, uid: transaction.uid, date: time.wallClock)
         }

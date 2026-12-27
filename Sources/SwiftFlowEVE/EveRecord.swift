@@ -1,5 +1,5 @@
 import Foundation
-import SwiftFlow
+import SwiftFlowCore
 
 #if canImport(Darwin)
     import Darwin
@@ -67,17 +67,28 @@ public struct EveRecord: Encodable, Sendable {
         /// An externally-supplied detection alert; `appProto` names the
         /// protocol of the triggering traffic (`"http"`, …), when known.
         case alert(EveAlert, appProto: String?)
-        case http(method: String?, host: String?, url: String?, userAgent: String?, status: Int?)
+        case http(
+            method: String?, host: String?, url: String?, userAgent: String?, status: Int?,
+            ja4h: String? = nil)
         case dns(type: String, query: String?, qtype: String?, rcode: String?, answers: [String])
         case tls(
             sni: String?, version: String?, cipher: String?,
             ja3: String?, ja3s: String?, ja4: String?, ja4s: String?,
-            subject: String?, issuer: String?)
-        case ssh(client: String?, server: String?, hassh: String?, hasshServer: String?)
-        case quic(version: String?, sni: String?, alpn: String?, ja4: String?)
+            subject: String?, issuer: String?, ja4x: String? = nil)
+        case dtls(
+            sni: String?, version: String?, cipher: String?,
+            ja3: String?, ja3s: String?, ja4: String?, ja4s: String?,
+            subject: String?, issuer: String?, ja4x: String? = nil)
+        case ssh(
+            client: String?, server: String?, hassh: String?, hasshServer: String?,
+            hostKeyAlgorithm: String? = nil, hostKeyFingerprint: String? = nil)
+        case quic(
+            version: String?, sni: String?, alpn: String?, cipher: String? = nil,
+            ja4: String?, ja4s: String? = nil, cyu: String? = nil)
         case flow(
             state: String?, service: String?, pktsToServer: Int, pktsToClient: Int,
-            bytesToServer: Int, bytesToClient: Int, history: String?)
+            bytesToServer: Int, bytesToClient: Int, history: String?,
+            ja4t: String? = nil, ja4ts: String? = nil)
         case fileinfo(fuid: String, mimeType: String?, size: Int, md5: String, sha256: String)
     }
 
@@ -97,6 +108,7 @@ public struct EveRecord: Encodable, Sendable {
         case .http: "http"
         case .dns: "dns"
         case .tls: "tls"
+        case .dtls: "dtls"
         case .ssh: "ssh"
         case .quic: "quic"
         case .flow: "flow"
@@ -111,9 +123,10 @@ public struct EveRecord: Encodable, Sendable {
         case .http: "http"
         case .dns: "dns"
         case .tls: "tls"
+        case .dtls: "dtls"
         case .ssh: "ssh"
         case .quic: "quic"
-        case .flow(_, let service, _, _, _, _, _): service
+        case .flow(_, let service, _, _, _, _, _, _, _): service
         case .fileinfo: nil
         }
     }
@@ -128,7 +141,7 @@ public struct EveRecord: Encodable, Sendable {
         case destinationPort = "dest_port"
         case proto
         case appProto = "app_proto"
-        case alert, http, dns, tls, ssh, quic, flow, fileinfo
+        case alert, http, dns, tls, dtls, ssh, quic, flow, fileinfo
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -146,13 +159,14 @@ public struct EveRecord: Encodable, Sendable {
         switch payload {
         case let .alert(alert, _):
             try container.encode(alert, forKey: .alert)
-        case let .http(method, host, url, userAgent, status):
+        case let .http(method, host, url, userAgent, status, ja4h):
             var http = container.nestedContainer(keyedBy: HTTPKeys.self, forKey: .http)
             try http.encodeIfPresent(host, forKey: .hostname)
             try http.encodeIfPresent(url, forKey: .url)
             try http.encodeIfPresent(method, forKey: .httpMethod)
             try http.encodeIfPresent(userAgent, forKey: .httpUserAgent)
             try http.encodeIfPresent(status, forKey: .status)
+            try http.encodeIfPresent(ja4h, forKey: .ja4h)
         case let .dns(type, query, qtype, rcode, answers):
             var dns = container.nestedContainer(keyedBy: DNSKeys.self, forKey: .dns)
             try dns.encode(type, forKey: .type)
@@ -160,7 +174,7 @@ public struct EveRecord: Encodable, Sendable {
             try dns.encodeIfPresent(qtype, forKey: .rrtype)
             try dns.encodeIfPresent(rcode, forKey: .rcode)
             if !answers.isEmpty { try dns.encode(answers, forKey: .answers) }
-        case let .tls(sni, version, cipher, ja3, ja3s, ja4, ja4s, subject, issuer):
+        case let .tls(sni, version, cipher, ja3, ja3s, ja4, ja4s, subject, issuer, ja4x):
             var tls = container.nestedContainer(keyedBy: TLSKeys.self, forKey: .tls)
             try tls.encodeIfPresent(sni, forKey: .sni)
             try tls.encodeIfPresent(version, forKey: .version)
@@ -171,25 +185,44 @@ public struct EveRecord: Encodable, Sendable {
             if let ja3s { try tls.encode(["hash": ja3s], forKey: .ja3s) }
             try tls.encodeIfPresent(ja4, forKey: .ja4)
             try tls.encodeIfPresent(ja4s, forKey: .ja4s)
-        case let .ssh(client, server, hassh, hasshServer):
+            try tls.encodeIfPresent(ja4x, forKey: .ja4x)
+        case let .dtls(sni, version, cipher, ja3, ja3s, ja4, ja4s, subject, issuer, ja4x):
+            var dtls = container.nestedContainer(keyedBy: TLSKeys.self, forKey: .dtls)
+            try dtls.encodeIfPresent(sni, forKey: .sni)
+            try dtls.encodeIfPresent(version, forKey: .version)
+            try dtls.encodeIfPresent(cipher, forKey: .cipher)
+            try dtls.encodeIfPresent(subject, forKey: .subject)
+            try dtls.encodeIfPresent(issuer, forKey: .issuer)
+            if let ja3 { try dtls.encode(["hash": ja3], forKey: .ja3) }
+            if let ja3s { try dtls.encode(["hash": ja3s], forKey: .ja3s) }
+            try dtls.encodeIfPresent(ja4, forKey: .ja4)
+            try dtls.encodeIfPresent(ja4s, forKey: .ja4s)
+            try dtls.encodeIfPresent(ja4x, forKey: .ja4x)
+        case let .ssh(client, server, hassh, hasshServer, hostKeyAlgorithm, hostKeyFingerprint):
             var ssh = container.nestedContainer(keyedBy: SSHKeys.self, forKey: .ssh)
             if client != nil || hassh != nil {
                 var side = ssh.nestedContainer(keyedBy: SSHSideKeys.self, forKey: .client)
                 try side.encodeIfPresent(client, forKey: .softwareVersion)
                 try side.encodeIfPresent(hassh, forKey: .hassh)
             }
-            if server != nil || hasshServer != nil {
+            if server != nil || hasshServer != nil || hostKeyAlgorithm != nil || hostKeyFingerprint != nil {
                 var side = ssh.nestedContainer(keyedBy: SSHSideKeys.self, forKey: .server)
                 try side.encodeIfPresent(server, forKey: .softwareVersion)
                 try side.encodeIfPresent(hasshServer, forKey: .hassh)
+                try side.encodeIfPresent(hostKeyAlgorithm, forKey: .hostKeyAlgorithm)
+                try side.encodeIfPresent(hostKeyFingerprint, forKey: .hostKeyFingerprint)
             }
-        case let .quic(version, sni, alpn, ja4):
+        case let .quic(version, sni, alpn, cipher, ja4, ja4s, cyu):
             var quic = container.nestedContainer(keyedBy: QUICKeys.self, forKey: .quic)
             try quic.encodeIfPresent(version, forKey: .version)
             try quic.encodeIfPresent(sni, forKey: .sni)
             try quic.encodeIfPresent(alpn, forKey: .alpn)
+            try quic.encodeIfPresent(cipher, forKey: .cipher)
             try quic.encodeIfPresent(ja4, forKey: .ja4)
-        case let .flow(state, _, pktsToServer, pktsToClient, bytesToServer, bytesToClient, history):
+            try quic.encodeIfPresent(ja4s, forKey: .ja4s)
+            try quic.encodeIfPresent(cyu, forKey: .cyu)
+        case let .flow(
+            state, _, pktsToServer, pktsToClient, bytesToServer, bytesToClient, history, ja4t, ja4ts):
             var flow = container.nestedContainer(keyedBy: FlowKeys.self, forKey: .flow)
             try flow.encode(pktsToServer, forKey: .pktsToServer)
             try flow.encode(pktsToClient, forKey: .pktsToClient)
@@ -197,6 +230,8 @@ public struct EveRecord: Encodable, Sendable {
             try flow.encode(bytesToClient, forKey: .bytesToClient)
             try flow.encodeIfPresent(state, forKey: .state)
             try flow.encodeIfPresent(history, forKey: .history)
+            try flow.encodeIfPresent(ja4t, forKey: .ja4t)
+            try flow.encodeIfPresent(ja4ts, forKey: .ja4ts)
         case let .fileinfo(fuid, mimeType, size, md5, sha256):
             var file = container.nestedContainer(keyedBy: FileinfoKeys.self, forKey: .fileinfo)
             try file.encode(fuid, forKey: .fileid)
@@ -211,13 +246,13 @@ public struct EveRecord: Encodable, Sendable {
         case hostname, url
         case httpMethod = "http_method"
         case httpUserAgent = "http_user_agent"
-        case status
+        case status, ja4h
     }
     private enum DNSKeys: String, CodingKey {
         case type, rrname, rrtype, rcode, answers
     }
     private enum TLSKeys: String, CodingKey {
-        case sni, version, cipher, subject, issuer, ja3, ja3s, ja4, ja4s
+        case sni, version, cipher, subject, issuer, ja3, ja3s, ja4, ja4s, ja4x
     }
     private enum SSHKeys: String, CodingKey {
         case client, server
@@ -225,16 +260,18 @@ public struct EveRecord: Encodable, Sendable {
     private enum SSHSideKeys: String, CodingKey {
         case softwareVersion = "software_version"
         case hassh
+        case hostKeyAlgorithm = "host_key_alg"
+        case hostKeyFingerprint = "host_key_fingerprint"
     }
     private enum QUICKeys: String, CodingKey {
-        case version, sni, alpn, ja4
+        case version, sni, alpn, cipher, ja4, ja4s, cyu
     }
     private enum FlowKeys: String, CodingKey {
         case pktsToServer = "pkts_toserver"
         case pktsToClient = "pkts_toclient"
         case bytesToServer = "bytes_toserver"
         case bytesToClient = "bytes_toclient"
-        case state, history
+        case state, history, ja4t, ja4ts
     }
     private enum FileinfoKeys: String, CodingKey {
         case fileid, size, md5, sha256
@@ -296,7 +333,8 @@ extension EveRecord {
                     host: transaction.bufferText(.httpHost),
                     url: transaction.bufferText(.httpUri),
                     userAgent: transaction.bufferText(.httpUserAgent),
-                    status: transaction.bufferText(.httpStatus).flatMap(Int.init)
+                    status: transaction.bufferText(.httpStatus).flatMap(Int.init),
+                    ja4h: transaction.bufferText(.httpJa4h)
                 ))
         case "dns":
             self = common(
@@ -319,7 +357,22 @@ extension EveRecord {
                     ja4: transaction.bufferText(.tlsJa4),
                     ja4s: transaction.bufferText(.tlsJa4s),
                     subject: transaction.certificates.first?.subject,
-                    issuer: transaction.certificates.first?.issuer
+                    issuer: transaction.certificates.first?.issuer,
+                    ja4x: transaction.bufferText(.tlsCertJa4x) ?? transaction.certificates.first?.ja4x
+                ))
+        case "dtls":
+            self = common(
+                .dtls(
+                    sni: transaction.bufferText(.tlsSni),
+                    version: transaction.bufferText(.tlsVersion),
+                    cipher: transaction.bufferText(.tlsCipher),
+                    ja3: transaction.bufferText(.tlsJa3),
+                    ja3s: transaction.bufferText(.tlsJa3s),
+                    ja4: transaction.bufferText(.tlsJa4),
+                    ja4s: transaction.bufferText(.tlsJa4s),
+                    subject: transaction.certificates.first?.subject,
+                    issuer: transaction.certificates.first?.issuer,
+                    ja4x: transaction.bufferText(.tlsCertJa4x) ?? transaction.certificates.first?.ja4x
                 ))
         case "ssh":
             self = common(
@@ -327,7 +380,9 @@ extension EveRecord {
                     client: transaction.bufferText(.sshClientVersion),
                     server: transaction.bufferText(.sshServerVersion),
                     hassh: transaction.bufferText(.sshHassh),
-                    hasshServer: transaction.bufferText(.sshHasshServer)
+                    hasshServer: transaction.bufferText(.sshHasshServer),
+                    hostKeyAlgorithm: transaction.bufferText(.sshHostKeyAlgorithm),
+                    hostKeyFingerprint: transaction.bufferText(.sshHostKeyFingerprint)
                 ))
         case "quic":
             self = common(
@@ -335,7 +390,10 @@ extension EveRecord {
                     version: transaction.bufferText(.tlsVersion),
                     sni: transaction.bufferText(.tlsSni),
                     alpn: transaction.bufferText(.tlsAlpn),
-                    ja4: transaction.bufferText(.tlsJa4)
+                    cipher: transaction.bufferText(.tlsCipher),
+                    ja4: transaction.bufferText(.tlsJa4),
+                    ja4s: transaction.bufferText(.tlsJa4s),
+                    cyu: transaction.bufferText(.quicCyu)
                 ))
         default:
             return nil
@@ -421,7 +479,9 @@ extension EveRecord {
                 pktsToClient: flow.responderPackets,
                 bytesToServer: flow.originatorIPBytes,
                 bytesToClient: flow.responderIPBytes,
-                history: flow.history.isEmpty ? nil : flow.history
+                history: flow.history.isEmpty ? nil : flow.history,
+                ja4t: flow.ja4t,
+                ja4ts: flow.ja4ts
             )
         )
     }

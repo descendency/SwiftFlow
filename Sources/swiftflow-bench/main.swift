@@ -1,6 +1,6 @@
 import Foundation
-import SwiftFlow
-import SwiftPacket
+import SwiftFlowCore
+import SwiftPacketCore
 
 // Throughput evidence for the F1 decode-once claim: the same packet mix
 // decoded (a) once per packet through `DecodedSession` (StackDecoder,
