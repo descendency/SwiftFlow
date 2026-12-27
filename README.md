@@ -32,17 +32,20 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
 
 ## What's here
 
-- **`DecodedSession`** — decodes a `CapturedPacket` **once** (via
-  SwiftPacket's `StackDecoder`) and hands out every view the pipeline needs:
-  typed layers, TTL, transport ports/flags/payload, the canonical `FlowKey`,
-  a `FlowPacket` accounting sample, a `TCPSegmentView` for reassembly, and
-  protocol anomalies (`Weird`s: decode failures, bad IPv4/TCP/UDP checksums)
-  — all from one decode. Replaces the 4–5× per-packet decoding SwiftBeat's
-  loop paid for.
-- **`defragmented()`** — an IPv4/IPv6 defragmentation stage that is a
-  `CapturedPacket → CapturedPacket` async-sequence adapter, so pipeline
-  stages compose without re-framing. Bounded buffering; incomplete datagrams
-  are held back, never delivered broken.
+- **`DecodedSession`** — decodes a `CapturedPacket` or zero-copy
+  `BorrowedPacketView` **once** (via SwiftPacket 0.4's `StackDecoder`) and
+  hands out every view the pipeline needs: typed layers (including VLAN /
+  Q-in-Q, Linux SLL/SLL2, and outer tunnel IPv4/IPv6 fast slots), TTL,
+  transport ports/flags/payload, TCP `JA4T`/`JA4TS`, the canonical `FlowKey`,
+  a `FlowPacket` accounting sample, a `TCPSegmentView` for reassembly, exact
+  nanosecond timestamps, and protocol anomalies (`Weird`s: `failedLayerType`-tagged
+  decode failures, bad inner/outer IPv4, TCP, UDP, UDP-Lite, ICMP, SCTP, and
+  VRRP checksums) — all from one decode. Replaces the 4–5× per-packet decoding
+  SwiftBeat's loop paid for.
+- **`defragmented()`** — an IPv4/IPv6 defragmentation stage backed by
+  SwiftPacket 0.4's synchronous `IPDefragmenter.Engine` (no actor hops, O(1)
+  LRU eviction, `mayBeFragment` fast path), preserving `CapturedPacket` so
+  pipeline stages compose without re-framing.
 - **`TCPReassembler`** — the stateful stream layer, keyed by canonical
   5-tuple, emitting the analyzer-friendly event model
   (`opened` / `data(direction:)` / `gap` / `closed(reason:)`): out-of-order
@@ -51,13 +54,13 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
   abandoned gaps.
 - **`FlowTable`** — bidirectional flow tracking with Zeek semantics: TCP
   state machine → `ConnState` (`S0`, `SF`, `REJ`, `RSTO`, …), history
-  strings, per-direction byte/packet/IP-byte accounting, port-heuristic +
-  analyzer-overridable service, idle expiry, and ICMP folded to one flow with
-  type/code reported in the port slots. `snapshot()` /
-  `snapshotIfDue(at:every:)` report cumulative records for *live* flows on a
-  packet-driven cadence — the primitive behind periodic "active flows"
-  output — without disturbing the flows' identity or final records. The
-  engine exposes the same thing on the bus: set
+  strings, `JA4T`/`JA4TS` SYN/SYN-ACK fingerprints, per-direction
+  byte/packet/IP-byte accounting, port-heuristic + analyzer-overridable
+  service, idle expiry, and ICMP folded to one flow with type/code reported in
+  the port slots. `snapshot()` / `snapshotIfDue(at:every:)` report cumulative
+  records for *live* flows on a packet-driven cadence — the primitive behind
+  periodic "active flows" output — without disturbing the flows' identity or
+  final records. The engine exposes the same thing on the bus: set
   `Configuration.activeFlowInterval` and it publishes `.activeFlows` events
   every N seconds of capture time.
 - **`TCPStreamTap`** — the raw-bytes counterpart of the analyzer registry:
@@ -68,49 +71,59 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
   event, so any subscriber can consume raw stream bytes — pipe them into a
   tap — without running its own reassembler loop.
 - **`CommunityID`** — Community ID v1 with the spec's ICMP/ICMPv6 type/code
-  folding and the portless form, verified against the canonical vector and an
-  independent reference implementation.
+  folding and the portless form, delegating to `SwiftPacketCore.CommunityID`
+  behind SwiftFlow's neutral address types.
 - **`AnalyzerRegistry` + `ProtocolAnalyzer`** — one analyzer instance per
   connection, dispatched by server port with **content-based dynamic
   protocol detection** built in: connections on unregistered ports are held
   until their first client bytes arrive, then matched by content, so HTTP on
   8081 or TLS on 9443 is still analyzed.
-- **App-layer analyzers** — HTTP/1.x (RFC 7230 body framing, chunked
-  transfer, FIFO pipelining correlation, bounded inspect buffers), DNS
-  (UDP + RFC 1035 DNS-over-TCP via `DNSTCPConnectionAnalyzer`, EDNS0 extended
-  rcodes, query↔response correlation by 5-tuple + txid, latency,
-  unanswered/unmatched), TLS (SNI, ALPN, JA3/JA3S, JA4/JA4S, negotiated
-  version/cipher, HelloRetryRequest + structured alert handling, TLS ≤ 1.2
-  certificate chains), QUIC (v1/v2 Initial packet decryption via SwiftPacket
-  recovering SNI, ALPN, and `q13d` JA4), and SSH (banners, HASSH/HASSHServer)
-  — all emitting the shared neutral `Transaction` schema with named detection
-  buffers. The stateless framers (HTTP heads, DNS-over-TCP, SSH banner/KEXINIT,
-  TLS hellos, QUIC Initial decryption, fingerprints) come from SwiftPacket;
-  SwiftFlow owns only the stateful correlation.
+- **App-layer analyzers** — HTTP/1.x (RFC 9112 body framing & `HTTPChunkFramer`,
+  multi-Cookie joining, `JA4H`, CL.TE / conflicting-CL framing anomalies
+  surfaced as `Weird`s, FIFO pipelining correlation, bounded inspect buffers),
+  DNS (UDP + RFC 1035 DNS-over-TCP via `DNSTCPConnectionAnalyzer`, EDNS0
+  extended rcodes, query↔response correlation by 5-tuple + txid, latency,
+  unanswered/unmatched), TLS (SNI, ALPN, JA3/JA3S, JA4/JA4S, IANA cipher names,
+  HelloRetryRequest + structured alert handling, TLS ≤ 1.2 certificate chains
+  with `JA4X`), **DTLS 1.0/1.2/1.3** (stateful UDP handshake correlation,
+  multi-datagram fragmented handshake/certificate reassembly, `d12`/`d13`
+  JA4/JA4S, `JA4X`, alerts), **QUIC** (v1/v2 multi-datagram Client Initial
+  `CRYPTO` fragment reassembly + Server Initial decryption via client DCID,
+  recovering SNI, ALPN, cipher, `q13d` JA4, `q13` JA4S, and `CYU`), and SSH
+  (banners, ignorable pre-KEXINIT packet skipping, HASSH/HASSHServer, and
+  `SSH_MSG_KEXDH_REPLY` server host-key fingerprints) — all emitting the
+  shared neutral `Transaction` schema with named detection buffers.
 - **File carver** — request *and* response bodies stream through SHA-256/MD5
-  with a bounded MIME-sniff prefix, so files are hashed in full past the
-  4 KiB inspect cap without ever being buffered whole; carried as
-  `FileObject`s (uploads and downloads) on the transaction.
-- **`FlowEngine` + `FlowEventBus`** — the one-pass loop: a single decode of
-  each packet drives flow tracking, packet summaries, anomaly detection, DNS
-  correlation, and stream analysis, publishing typed `FlowEvent`s
-  (`packet` / `flow` / `transaction` / `file` / `weird`) to a bus. Every
-  transaction is stamped with its flow UID and feeds its service back to the
-  flow table, so all logs share one connection identity.
+  with a bounded MIME-sniff prefix (re-exporting `SwiftPacketCore.MIMESniffer`),
+  so files are hashed in full past the 4 KiB inspect cap without ever being
+  buffered whole; carried as `FileObject`s (uploads and downloads) on the
+  transaction.
+- **`FlowEngine` + `FlowEventBus`** — the one-pass loop supporting both
+  composable `AsyncSequence<CapturedPacket>` pipelines (`run(_:bus:)`) and
+  SwiftPacket 0.4's zero-copy `PacketSource` borrow loop
+  (`run(source:bus:batchSize:)`): a single decode of each packet drives flow
+  tracking, packet summaries, anomaly detection, DNS/QUIC/DTLS correlation,
+  and stream analysis, publishing typed `FlowEvent`s (`packet` / `flow` /
+  `transaction` / `file` / `weird`) to a bus. Every transaction is stamped with
+  its flow UID and feeds its service back to the flow table, so all logs share
+  one connection identity.
 - **Capture pipeline** — `CaptureClock` makes the two clocks (wall time +
-  monotonic capture offset) one explicit value; `filtered(_:linkType:)` runs
-  tcpdump-syntax BPF in userspace as a composable stage; the bridge opens
-  pcap, pcapng (incl. Linux SLL), and live interfaces, with kernel
+  exact integer-nanosecond capture offset) one explicit value;
+  `filtered(_:linkType:)` runs tcpdump-syntax BPF in userspace across mixed
+  link types via `MultiLinkBPFProgram`; the bridge opens pcap, pcapng (incl.
+  Linux SLL and multi-interface captures), and live interfaces, with kernel
   drop-count reporting.
 - **Renderer companions** — `SwiftFlowZeek` emits Zeek-style TSV
-  (`conn` / `http` / `dns` / `ssl` / `x509` / `ssh` / `files` / `weird`) and
-  `SwiftFlowEVE` emits Suricata EVE JSON (`flow` / `http` / `dns` / `tls` /
-  `ssh` / `fileinfo`), each as one bus subscription. `SwiftFlowEVE` also
-  renders externally-supplied detection `alert` records (`EveAlert` +
-  a transaction or explicit 5-tuple envelope), so a rule engine's alerts
-  share the same renderer — and the same `eve.json` — as everything else. They live outside the
-  core, which stays schema-agnostic — and they import only SwiftFlow's
-  neutral types, proving the boundary holds.
+  (`conn` / `http` / `dns` / `ssl` / `x509` / `ssh` / `quic` / `files` /
+  `weird`, with DTLS mapped into `ssl`/`x509`) and `SwiftFlowEVE` emits
+  Suricata EVE JSON (`flow` / `http` / `dns` / `tls` / `dtls` / `ssh` /
+  `quic` / `fileinfo`, including `ja4h`, `ja4x`, `ja4t`/`ja4ts`, `cyu`, and
+  SSH host keys), each as one bus subscription. `SwiftFlowEVE` also renders
+  externally-supplied detection `alert` records (`EveAlert` + a transaction or
+  explicit 5-tuple envelope), so a rule engine's alerts share the same renderer
+  — and the same `eve.json` — as everything else. They live outside the core,
+  which stays schema-agnostic — and they import only SwiftFlow's neutral types,
+  proving the boundary holds.
 - **Neutral value types** — `Flow`, `Transaction`, `FileObject`, `Weird`,
   `FlowEvent`, `FlowKey`, `FlowEndpoint`, `IPAddress` carry no SwiftPacket
   types, so downstream consumers never inherit the capture stack.
@@ -154,11 +167,11 @@ test suites show that shape.
 
 ## Building
 
-Requires Swift 6. SwiftPacket resolves from GitHub, pinned `from: "0.2.0"`:
+Requires Swift 6. SwiftPacket resolves from GitHub, pinned `from: "0.4.2"`:
 
 ```sh
 swift build
-swift test                          # 212 tests, no privileges needed
+swift test                          # 258 tests, no privileges needed
 swift run -c release swiftflow-bench   # decode-once throughput evidence
 ```
 

@@ -1,0 +1,228 @@
+import Foundation
+
+/// Zeek's `conn_state` vocabulary — the one-token summary of how a
+/// connection's handshake and teardown went. Raw values are the exact
+/// `conn.log` spellings so renderers emit them verbatim.
+public enum ConnState: String, Sendable, Codable, Hashable, CaseIterable {
+    /// Connection attempt seen, no reply (or a UDP flow with no response).
+    case attempted = "S0"
+    /// Established, not cleanly closed (or close seen in one direction only).
+    case established = "S1"
+    /// Normal establishment and termination (or a UDP flow with a reply).
+    case finished = "SF"
+    /// Connection attempt rejected (SYN answered by RST).
+    case rejected = "REJ"
+    /// Connection reset by the originator.
+    case resetByOriginator = "RSTO"
+    /// Originator sent a SYN and then a RST without ever seeing a SYN-ACK.
+    case resetBeforeEstablished = "RSTOS0"
+    /// Connection reset by the responder.
+    case resetByResponder = "RSTR"
+    /// Originator sent a SYN and later a FIN, but the responder never
+    /// answered with a SYN-ACK ("half-open" close).
+    case halfOpenClose = "SH"
+    /// No handshake seen — midstream traffic.
+    case other = "OTH"
+}
+
+/// Outer-header provenance for a tunneled flow (VXLAN, GRE, Geneve, GTPv1,
+/// L2TP, EtherIP, ERSPAN, 6in4, 4in6, IP-in-IP). Neutral value type with no
+/// SwiftPacket dependency.
+public struct TunnelInfo: Sendable, Equatable, Codable, Hashable {
+    /// Encapsulation protocol name (e.g. `"VXLAN"`, `"GRE"`, `"6in4"`, `"IP-in-IP"`).
+    public let encapsulation: String
+    /// Outer tunnel source IP seen on the first packet of the inner flow.
+    public let outerOriginator: IPAddress
+    /// Outer tunnel destination IP seen on the first packet of the inner flow.
+    public let outerResponder: IPAddress
+    /// Outer IPv4 TTL or IPv6 hop limit, if present.
+    public let outerTTL: UInt8?
+
+    public init(
+        encapsulation: String,
+        outerOriginator: IPAddress,
+        outerResponder: IPAddress,
+        outerTTL: UInt8? = nil
+    ) {
+        self.encapsulation = encapsulation
+        self.outerOriginator = outerOriginator
+        self.outerResponder = outerResponder
+        self.outerTTL = outerTTL
+    }
+}
+
+/// One completed (closed, expired, or flushed) bidirectional connection —
+/// SwiftFlow's neutral counterpart of a Zeek `conn.log` record. Carries no
+/// SwiftPacket types, so consumers of flow events never import the capture
+/// stack.
+public struct Flow: Sendable, Equatable, Codable {
+    /// When the flow's first packet was seen.
+    public let start: Date
+    /// A stable Zeek-style identifier (`C` + 17 base62 characters) shared by
+    /// every record derived from this connection.
+    public let uid: String
+    /// The side that sent the first packet we saw (the SYN, typically).
+    public let originator: FlowEndpoint
+    public let responder: FlowEndpoint
+    public let transport: TransportProtocol
+    /// The application protocol (`http`, `ssl`, `dns`, …): analyzer-derived
+    /// when available, otherwise a port heuristic.
+    public let service: String?
+    /// Seconds between the first and last packet.
+    public let duration: TimeInterval
+
+    /// L4 payload bytes sent by the originator (accurate for TCP/ICMP).
+    public let originatorBytes: Int
+    public let responderBytes: Int
+    public let originatorPackets: Int
+    public let responderPackets: Int
+    /// On-wire frame bytes, per direction.
+    public let originatorIPBytes: Int
+    public let responderIPBytes: Int
+
+    public let state: ConnState
+    /// The Zeek history string (one letter per first-seen packet kind:
+    /// `S` SYN, `H` SYN-ACK, `A` ACK, `D` data, `F` FIN, `R` RST — uppercase
+    /// from the originator, lowercase from the responder).
+    public let history: String
+    /// The Community ID v1 flow hash, for cross-tool correlation.
+    public let communityID: String?
+
+    /// ICMP message type/code from the flow's first packet; nil for other
+    /// transports. Zeek convention reports these in the port columns — see
+    /// ``reportedOriginatorPort`` / ``reportedResponderPort``.
+    public let icmpType: UInt8?
+    public let icmpCode: UInt8?
+
+    /// FoxIO JA4T TCP client SYN fingerprint, if a SYN was observed.
+    public let ja4t: String?
+    /// FoxIO JA4TS TCP server SYN-ACK fingerprint, if a SYN-ACK was observed.
+    public let ja4ts: String?
+    /// FoxIO JA4SSH sliding-window fingerprints collected for SSH flows.
+    public let ja4ssh: [String]
+    /// 802.1Q / 802.1ad VLAN IDs seen on the flow, outermost first.
+    public let vlanIDs: [UInt16]
+    /// Outer tunnel header provenance, if the flow was encapsulated.
+    public let tunnel: TunnelInfo?
+
+    /// The most recent JA4SSH window fingerprint, if any.
+    public var latestJA4SSH: String? { ja4ssh.last }
+
+    /// The originator port as monitoring logs report it: the real port for
+    /// port-bearing transports, the ICMP message *type* for ICMP.
+    public var reportedOriginatorPort: UInt16 {
+        icmpType.map(UInt16.init) ?? originator.port
+    }
+
+    /// The responder port as monitoring logs report it: the real port for
+    /// port-bearing transports, the ICMP message *code* for ICMP.
+    public var reportedResponderPort: UInt16 {
+        icmpCode.map(UInt16.init) ?? responder.port
+    }
+
+    func withService(_ newService: String) -> Flow {
+        Flow(
+            start: start,
+            uid: uid,
+            originator: originator,
+            responder: responder,
+            transport: transport,
+            service: newService,
+            duration: duration,
+            originatorBytes: originatorBytes,
+            responderBytes: responderBytes,
+            originatorPackets: originatorPackets,
+            responderPackets: responderPackets,
+            originatorIPBytes: originatorIPBytes,
+            responderIPBytes: responderIPBytes,
+            state: state,
+            history: history,
+            communityID: communityID,
+            icmpType: icmpType,
+            icmpCode: icmpCode,
+            ja4t: ja4t,
+            ja4ts: ja4ts,
+            ja4ssh: ja4ssh,
+            vlanIDs: vlanIDs,
+            tunnel: tunnel
+        )
+    }
+
+    func withJA4SSH(_ fingerprints: [String]) -> Flow {
+        Flow(
+            start: start,
+            uid: uid,
+            originator: originator,
+            responder: responder,
+            transport: transport,
+            service: service,
+            duration: duration,
+            originatorBytes: originatorBytes,
+            responderBytes: responderBytes,
+            originatorPackets: originatorPackets,
+            responderPackets: responderPackets,
+            originatorIPBytes: originatorIPBytes,
+            responderIPBytes: responderIPBytes,
+            state: state,
+            history: history,
+            communityID: communityID,
+            icmpType: icmpType,
+            icmpCode: icmpCode,
+            ja4t: ja4t,
+            ja4ts: ja4ts,
+            ja4ssh: fingerprints,
+            vlanIDs: vlanIDs,
+            tunnel: tunnel
+        )
+    }
+
+    public init(
+        start: Date,
+        uid: String,
+        originator: FlowEndpoint,
+        responder: FlowEndpoint,
+        transport: TransportProtocol,
+        service: String?,
+        duration: TimeInterval,
+        originatorBytes: Int,
+        responderBytes: Int,
+        originatorPackets: Int,
+        responderPackets: Int,
+        originatorIPBytes: Int,
+        responderIPBytes: Int,
+        state: ConnState,
+        history: String,
+        communityID: String? = nil,
+        icmpType: UInt8? = nil,
+        icmpCode: UInt8? = nil,
+        ja4t: String? = nil,
+        ja4ts: String? = nil,
+        ja4ssh: [String] = [],
+        vlanIDs: [UInt16] = [],
+        tunnel: TunnelInfo? = nil
+    ) {
+        self.start = start
+        self.uid = uid
+        self.originator = originator
+        self.responder = responder
+        self.transport = transport
+        self.service = service
+        self.duration = duration
+        self.originatorBytes = originatorBytes
+        self.responderBytes = responderBytes
+        self.originatorPackets = originatorPackets
+        self.responderPackets = responderPackets
+        self.originatorIPBytes = originatorIPBytes
+        self.responderIPBytes = responderIPBytes
+        self.state = state
+        self.history = history
+        self.communityID = communityID
+        self.icmpType = icmpType
+        self.icmpCode = icmpCode
+        self.ja4t = ja4t
+        self.ja4ts = ja4ts
+        self.ja4ssh = ja4ssh
+        self.vlanIDs = vlanIDs
+        self.tunnel = tunnel
+    }
+}

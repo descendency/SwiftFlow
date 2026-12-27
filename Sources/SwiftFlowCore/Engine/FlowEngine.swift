@@ -1,0 +1,403 @@
+import Foundation
+import SwiftPacketCore
+
+/// The one-pass analysis loop: a single decode of each packet drives flow
+/// tracking, packet inspection, anomaly detection, DNS/QUIC/DTLS correlation,
+/// and app-layer TCP stream analysis, publishing typed ``FlowEvent``s to a bus.
+///
+/// Every transaction is stamped with its flow UID and feeds its
+/// analyzer-derived service back to the flow table, so flow records,
+/// transaction events, and file events all share one connection identity.
+/// Detection engines and log renderers subscribe like any other sink.
+///
+/// Supports both arbitrary `AsyncSequence<CapturedPacket>` pipelines
+/// (``run(_:bus:)``) and SwiftPacket 0.4's zero-copy ``PacketSource`` borrow
+/// loop (``run(source:bus:batchSize:)``).
+public struct FlowEngine: Sendable {
+    public struct Configuration: Sendable {
+        public var reassembler: TCPReassembler.Configuration
+        public var flowTable: FlowTable.Configuration
+        public var dns: DNSTransactionTracker.Configuration
+        public var quic: QUICConnectionTracker.Configuration
+        public var dtls: DTLSConnectionTracker.Configuration
+        /// The decoder registry backing the shared session.
+        public var decoders: DecoderRegistry
+        /// Publish a `.packet` event for every decoded IP packet. On by
+        /// default; turn off when no sink inspects packets.
+        public var packetEvents: Bool
+        /// Publish `.weird` events for per-packet anomalies, reassembly gaps,
+        /// and HTTP framing/smuggling anomalies. Off by default so pipelines
+        /// that don't consume them pay nothing (checksum validation costs per
+        /// packet).
+        public var weirdDetection: Bool
+        /// When set, re-report every active flow (cumulative records) as an
+        /// `.activeFlows` event each time this interval elapses — "emit
+        /// active flows every N seconds". Packet-driven like expiry, so
+        /// replaying a capture reproduces the live cadence; nil (the
+        /// default) publishes none.
+        public var activeFlowInterval: Duration?
+        /// When true, republish every reassembler delivery
+        /// (`opened`/`data`/`gap`/`closed`) as a `.stream` event, so sinks
+        /// can consume raw reassembled bytes (feed them to a
+        /// `TCPStreamTap` for previews). Off by default — stream data can
+        /// dwarf every other event type.
+        public var streamEvents: Bool
+
+        public init(
+            reassembler: TCPReassembler.Configuration = .init(),
+            flowTable: FlowTable.Configuration = .init(),
+            dns: DNSTransactionTracker.Configuration = .init(),
+            quic: QUICConnectionTracker.Configuration = .init(),
+            dtls: DTLSConnectionTracker.Configuration = .init(),
+            decoders: DecoderRegistry = .standard,
+            packetEvents: Bool = true,
+            weirdDetection: Bool = false,
+            activeFlowInterval: Duration? = nil,
+            streamEvents: Bool = false
+        ) {
+            self.reassembler = reassembler
+            self.flowTable = flowTable
+            self.dns = dns
+            self.quic = quic
+            self.dtls = dtls
+            self.decoders = decoders
+            self.packetEvents = packetEvents
+            self.weirdDetection = weirdDetection
+            self.activeFlowInterval = activeFlowInterval
+            self.streamEvents = streamEvents
+        }
+    }
+
+    /// End-of-run totals.
+    public struct Summary: Sendable {
+        public var packets = 0
+        public var flows = 0
+        public var transactions = 0
+        public var files = 0
+        public var weirds = 0
+        public var duration: Duration = .zero
+    }
+
+    /// Single-owner mutable state shared by ``run(_:bus:)`` and the zero-copy
+    /// ``run(source:bus:batchSize:)`` borrow loop.
+    ///
+    /// `@unchecked Sendable` is sound because `PacketSource.forEachBorrowedPacket`
+    /// transfers exclusive `inout` ownership to its read queue for the duration
+    /// of one batch and moves it back before returning — never accessing it
+    /// concurrently from two threads.
+    private struct RunState: @unchecked Sendable {
+        var session: DecodedSession
+        var clock = CaptureClock()
+        var flows: FlowTable
+        var reassembler: TCPReassembler
+        var dnsTracker: DNSTransactionTracker
+        var quicTracker: QUICConnectionTracker
+        var dtlsTracker: DTLSConnectionTracker
+        var analyzers: AnalyzerRegistry
+        var summary = Summary()
+        /// The flow UID of each open TCP connection. A connection's last
+        /// transactions can arrive after its flow has expired, or once a new
+        /// flow has taken over its key, when looking the UID up by key would
+        /// find nothing or the wrong flow.
+        var connectionUIDs: [TCPConnectionID: String] = [:]
+        let configuration: Configuration
+        let bus: FlowEventBus
+
+        init(analyzers: AnalyzerRegistry, configuration: Configuration, bus: FlowEventBus) {
+            self.session = DecodedSession(registry: configuration.decoders)
+            self.flows = FlowTable(configuration: configuration.flowTable)
+            self.reassembler = TCPReassembler(configuration: configuration.reassembler)
+            self.dnsTracker = DNSTransactionTracker(configuration: configuration.dns)
+            self.quicTracker = QUICConnectionTracker(configuration: configuration.quic)
+            self.dtlsTracker = DTLSConnectionTracker(configuration: configuration.dtls)
+            self.analyzers = analyzers
+            self.configuration = configuration
+            self.bus = bus
+        }
+
+        mutating func processDecodedPacket(timestampNanoseconds: Int64) {
+            summary.packets += 1
+            let time = clock.note(nanoseconds: timestampNanoseconds)
+
+            // Flow accounting first, so the UID exists before any transaction
+            // or weird on this packet is stamped. Closed flows are held until
+            // after this packet's analyzers run so any transaction completing
+            // on the closing packet can still note its service back onto the
+            // flow record.
+            var closedFlows: [Flow] = []
+            let identity = session.identity
+            if let identity, let sample = session.flowPacket(for: identity) {
+                closedFlows = flows.observe(sample)
+            }
+
+            if configuration.packetEvents, let identity {
+                bus.publish(.packet(session.packetSummary(for: identity, at: time)))
+            }
+
+            if configuration.weirdDetection {
+                let packetUID = identity.flatMap { flows.uid(for: $0.key) }
+                for var weird in session.weirds {
+                    if weird.uid == nil { weird.uid = packetUID }
+                    summary.weirds += 1
+                    bus.publish(.weird(weird))
+                }
+            }
+
+            // Paired DNS: query↔response correlated by transaction ID.
+            if let sample = session.dnsSample(for: identity) {
+                for transaction in dnsTracker.observe(sample, at: time.offset) {
+                    publishTransaction(
+                        transaction, at: time, pendingClosedFlows: &closedFlows)
+                }
+            }
+
+            // QUIC v1/v2 Initial handshakes (multi-datagram CRYPTO reassembly
+            // + Server Initial decryption & JA4S/CYU correlation).
+            if let sample = session.quicSample(for: identity) {
+                for transaction in quicTracker.observe(sample, at: time.offset) {
+                    publishTransaction(
+                        transaction, at: time, pendingClosedFlows: &closedFlows)
+                }
+            }
+
+            // DTLS 1.0/1.2/1.3 handshakes (multi-datagram handshake reassembly,
+            // d12/d13 JA4/JA4S, certificates, and alerts).
+            if let sample = session.dtlsSample(for: identity) {
+                for transaction in dtlsTracker.observe(sample, at: time.offset) {
+                    publishTransaction(
+                        transaction, at: time, pendingClosedFlows: &closedFlows)
+                }
+            }
+
+            if let identity, let segment = session.tcpSegment(for: identity) {
+                for streamEvent in reassembler.observe(segment, at: time.wallClock) {
+                    process(streamEvent, at: time, pendingClosedFlows: &closedFlows)
+                }
+            }
+
+            for flow in closedFlows {
+                bus.publish(.flow(flow))
+            }
+            if let interval = configuration.activeFlowInterval,
+                let actives = flows.snapshotIfDue(at: time.wallClock, every: interval)
+            {
+                bus.publish(.activeFlows(actives, time))
+            }
+        }
+
+        mutating func flush() -> Summary {
+            let end = clock.end
+            var noPendingClosed: [Flow] = []
+            for streamEvent in reassembler.flush(at: end.wallClock) {
+                process(streamEvent, at: end, pendingClosedFlows: &noPendingClosed)
+            }
+            for transaction in dnsTracker.flush(at: end.offset) {
+                publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
+            }
+            for transaction in quicTracker.flush(at: end.offset) {
+                publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
+            }
+            for transaction in dtlsTracker.flush(at: end.offset) {
+                publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
+            }
+            for flow in flows.flush() {
+                bus.publish(.flow(flow))
+            }
+
+            summary.flows = flows.flowsCreated
+            summary.duration = clock.duration
+            return summary
+        }
+
+        /// Publishes one reassembler event and whatever the connection's
+        /// analyzer makes of it.
+        private mutating func process(
+            _ event: TCPStreamEvent,
+            at time: CaptureTime,
+            pendingClosedFlows: inout [Flow]
+        ) {
+            if configuration.streamEvents {
+                bus.publish(.stream(event, time))
+            }
+            let id: TCPConnectionID
+            switch event {
+            case .opened(let opened):
+                id = opened
+                connectionUIDs[id] = flows.uid(
+                    for: FlowKey(transport: .tcp, between: id.client, and: id.server))
+            case .data(let connection, _, _), .closed(let connection, _):
+                id = connection
+            case .gap(let connection, _, let length):
+                id = connection
+                if configuration.weirdDetection {
+                    summary.weirds += 1
+                    bus.publish(
+                        .weird(
+                            FlowEngine.gapWeird(id, length, uid: connectionUIDs[id], at: time)))
+                }
+            }
+            for transaction in analyzers.observe(event, at: time.offset) {
+                publishTransaction(
+                    transaction, uid: connectionUIDs[id], at: time,
+                    pendingClosedFlows: &pendingClosedFlows)
+            }
+            if case .closed = event { connectionUIDs.removeValue(forKey: id) }
+        }
+
+        /// - Parameter uid: the owning flow's UID when the caller knows it;
+        ///   otherwise it is looked up from the transaction's 5-tuple.
+        private mutating func publishTransaction(
+            _ transaction: Transaction,
+            uid: String? = nil,
+            at time: CaptureTime,
+            pendingClosedFlows: inout [Flow]
+        ) {
+            let stamped = stampAndNote(
+                transaction, uid: uid, pendingClosedFlows: &pendingClosedFlows)
+            summary.transactions += 1
+            bus.publish(.transaction(stamped, time))
+
+            if configuration.weirdDetection,
+                let anomalies = stamped.bufferText(.httpAnomalies),
+                !anomalies.isEmpty
+            {
+                summary.weirds += 1
+                bus.publish(
+                    .weird(
+                        Weird(
+                            timestamp: time.wallClock,
+                            name: Weird.Name.httpFramingAnomaly,
+                            detail: anomalies,
+                            source: stamped.client,
+                            destination: stamped.server,
+                            uid: stamped.uid)))
+            }
+
+            for file in stamped.files {
+                summary.files += 1
+                bus.publish(
+                    .file(
+                        FileEvent(
+                            file: file,
+                            uid: stamped.uid,
+                            communityID: stamped.communityID,
+                            time: time,
+                            client: stamped.client,
+                            server: stamped.server,
+                            transport: stamped.transport)))
+            }
+        }
+
+        private mutating func stampAndNote(
+            _ transaction: Transaction,
+            uid: String?,
+            pendingClosedFlows: inout [Flow]
+        ) -> Transaction {
+            let key = FlowKey(
+                transport: transaction.transport,
+                between: transaction.client, and: transaction.server)
+            var stamped = transaction
+            stamped.uid = uid ?? flows.uid(for: key)
+            stamped.communityID = CommunityID.compute(
+                transport: transaction.transport,
+                source: transaction.client,
+                destination: transaction.server,
+                seed: configuration.flowTable.communityIDSeed)
+            let service = FlowEngine.serviceName(for: transaction.type)
+            if let uid = stamped.uid {
+                flows.noteService(service, for: key, uid: uid)
+                if let index = pendingClosedFlows.firstIndex(where: { $0.uid == uid }) {
+                    pendingClosedFlows[index] = pendingClosedFlows[index].withService(service)
+                }
+            }
+            return stamped
+        }
+    }
+
+    private let analyzers: AnalyzerRegistry
+    private let configuration: Configuration
+
+    public init(analyzers: AnalyzerRegistry, configuration: Configuration = Configuration()) {
+        self.analyzers = analyzers
+        self.configuration = configuration
+    }
+
+    /// Runs one pass over `source`, publishing every observation to `bus`.
+    /// Cancellation is graceful: in-flight state is flushed before the
+    /// summary returns. If `source` throws (a truncated capture file, say),
+    /// in-flight state is flushed to `bus` before the error is rethrown.
+    public func run<Source: AsyncSequence>(
+        _ source: Source,
+        bus: FlowEventBus
+    ) async throws -> Summary where Source.Element == CapturedPacket {
+        var state = RunState(analyzers: analyzers, configuration: configuration, bus: bus)
+        do {
+            for try await captured in source {
+                state.session.decode(captured)  // the ONE decode per packet
+                state.processDecodedPacket(
+                    timestampNanoseconds: captured.info.timestampNanoseconds)
+                if Task.isCancelled { break }
+            }
+        } catch is CancellationError {
+            // Graceful shutdown: fall through to the flush.
+        } catch {
+            _ = state.flush()
+            throw error
+        }
+        return state.flush()
+    }
+
+    /// Zero-copy fast path directly over any SwiftPacket 0.4 ``PacketSource``
+    /// (`CaptureFileReader`, `PcapFileReader`, `LiveCapture`, `AFPacketCapture`).
+    ///
+    /// Uses `PacketSource.forEachBorrowedPacket(maxCount:state:)` to decode
+    /// directly from libpcap / `AF_PACKET` / memory-mapped file buffers with
+    /// one executor hop per batch rather than per packet and zero full-packet
+    /// buffer copies on the hot path.
+    public func run(
+        source: any PacketSource,
+        bus: FlowEventBus,
+        batchSize: Int = 64
+    ) async throws -> Summary {
+        let count = max(1, batchSize)
+        var state = RunState(analyzers: analyzers, configuration: configuration, bus: bus)
+        do {
+            while !Task.isCancelled {
+                let lent = try await source.forEachBorrowedPacket(
+                    maxCount: count, state: &state
+                ) { view, state in
+                    state.session.decode(view)
+                    state.processDecodedPacket(
+                        timestampNanoseconds: view.info.timestampNanoseconds)
+                    state.session.reset()
+                }
+                if lent == 0 { break }
+            }
+        } catch is CancellationError {
+            // Graceful shutdown: fall through to the flush.
+        } catch {
+            _ = state.flush()
+            throw error
+        }
+        return state.flush()
+    }
+
+    /// The `conn.log`-style service label for an analyzer type.
+    static func serviceName(for type: String) -> String {
+        type == "tls" ? "ssl" : type
+    }
+
+    /// A `content_gap` weird for a reassembly gap the reassembler gave up
+    /// on (capture loss), attributed to the connection's endpoints.
+    private static func gapWeird(
+        _ id: TCPConnectionID, _ length: Int, uid: String?, at time: CaptureTime
+    ) -> Weird {
+        Weird(
+            timestamp: time.wallClock,
+            name: Weird.Name.contentGap,
+            detail: "\(length) bytes missing",
+            source: id.client,
+            destination: id.server,
+            uid: uid)
+    }
+}

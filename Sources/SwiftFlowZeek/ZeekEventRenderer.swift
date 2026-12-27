@@ -1,5 +1,5 @@
 import Foundation
-import SwiftFlow
+import SwiftFlowCore
 
 /// One rendered Zeek log line and the log it belongs to.
 public struct ZeekLine: Sendable, Equatable {

@@ -3,6 +3,7 @@ import SwiftPacket
 import Testing
 
 @testable import SwiftFlow
+@testable import SwiftFlowCore
 
 /// F2: the `CapturedPacket`-preserving IP defragmentation adapter.
 @Suite("IP defragmentation")

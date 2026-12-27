@@ -1,5 +1,5 @@
 import Foundation
-import SwiftFlow
+import SwiftFlowCore
 
 /// One `http.log` line: a request/response paired by the HTTP analyzer,
 /// linked to its connection by `uid`.
@@ -185,7 +185,7 @@ public struct SSLLogRecord: Codable, Sendable, Equatable {
     }
 
     public init?(transaction: Transaction, time: CaptureTime) {
-        guard transaction.type == "tls" else { return nil }
+        guard transaction.type == "tls" || transaction.type == "dtls" else { return nil }
         ts = time.wallClock.timeIntervalSince1970
         uid = transaction.uid
         originatorAddress = transaction.client.address.description

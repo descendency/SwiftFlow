@@ -56,7 +56,7 @@ struct TLSAnalyzerTests {
             ),
         ])
         #expect(events.count == 1)
-        #expect(events[0].response == "TLS 1.2, ECDHE_RSA_AES128_GCM_SHA256")
+        #expect(events[0].response == "TLS 1.2, TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256")
     }
 
     @Test("A TLS 1.2 certificate chain rides on the transaction")

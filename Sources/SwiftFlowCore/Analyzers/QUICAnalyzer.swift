@@ -1,0 +1,555 @@
+import Foundation
+import SwiftPacketCore
+
+/// One decrypted QUIC `CRYPTO` frame slice (`offset` + payload bytes),
+/// decoupled from SwiftPacket types so `QUICConnectionTracker` can reassemble
+/// multi-datagram ClientHellos (such as post-quantum `X25519MLKEM768` key
+/// shares split across UDP packets).
+public struct QUICCryptoSlice: Sendable, Equatable {
+    public let offset: Int
+    public let data: Data
+
+    public init(offset: Int, data: Data) {
+        self.offset = offset
+        self.data = data
+    }
+}
+
+/// The QUIC Initial handshake facts SwiftFlow extracts from SwiftPacket's
+/// `QUIC` layer — decoupled from SwiftPacket types at the public boundary.
+public struct QUICMessageView: Sendable, Equatable {
+    /// Raw 32-bit QUIC version (`0x00000001` = v1, `0x6b3343cf` = v2).
+    public let version: UInt32
+    /// Human-readable version label (`"QUIC v1"`, `"QUIC v2"`, or hex).
+    public let versionName: String
+    /// Lowercase hex destination connection ID.
+    public let destinationConnectionID: String
+    /// Lowercase hex source connection ID.
+    public let sourceConnectionID: String
+    /// Raw destination connection ID bytes (retained so the tracker can derive
+    /// RFC 9001 / RFC 9369 Server Initial keys for the reverse direction).
+    public let destinationConnectionIDBytes: Data
+    /// SNI hostname recovered from a single-packet decrypted Initial ClientHello, if any.
+    public let serverName: String?
+    /// Offered ALPN protocols (e.g. `["h3"]`).
+    public let alpnProtocols: [String]
+    /// JA3 fingerprint of the embedded ClientHello, if decrypted.
+    public let ja3: String?
+    /// FoxIO QUIC JA4 fingerprint (`q13d...`), if decrypted.
+    public let ja4: String?
+    /// CYU fingerprint derived from QUIC version + transport parameter IDs, if present.
+    public let cyu: String?
+    /// Decrypted client `CRYPTO` fragments (populated even when a ClientHello
+    /// spans multiple UDP Initial datagrams and `serverName` is still `nil`).
+    public let cryptoFragments: [QUICCryptoSlice]
+    /// Raw UDP datagram payload for Initial packets whose client decryption did
+    /// not yield fragments (typically a Server Initial packet that needs the
+    /// client's original DCID to decrypt).
+    public let rawInitialPayload: Data?
+
+    public init(
+        version: UInt32,
+        versionName: String,
+        destinationConnectionID: String,
+        sourceConnectionID: String,
+        serverName: String?,
+        alpnProtocols: [String] = [],
+        ja3: String? = nil,
+        ja4: String? = nil,
+        cyu: String? = nil,
+        destinationConnectionIDBytes: Data = Data(),
+        cryptoFragments: [QUICCryptoSlice] = [],
+        rawInitialPayload: Data? = nil
+    ) {
+        self.version = version
+        self.versionName = versionName
+        self.destinationConnectionID = destinationConnectionID
+        self.sourceConnectionID = sourceConnectionID
+        self.destinationConnectionIDBytes = destinationConnectionIDBytes
+        self.serverName = serverName
+        self.alpnProtocols = alpnProtocols
+        self.ja3 = ja3
+        self.ja4 = ja4
+        self.cyu = cyu
+        self.cryptoFragments = cryptoFragments
+        self.rawInitialPayload = rawInitialPayload
+    }
+}
+
+/// The QUIC Initial observation from one UDP packet.
+public struct QUICSample: Sendable {
+    public let flowKey: FlowKey
+    public let sourceEndpoint: FlowEndpoint
+    public let destinationEndpoint: FlowEndpoint
+    public let message: QUICMessageView
+    public let bytes: Int
+
+    public init(
+        flowKey: FlowKey,
+        sourceEndpoint: FlowEndpoint,
+        destinationEndpoint: FlowEndpoint,
+        message: QUICMessageView,
+        bytes: Int
+    ) {
+        self.flowKey = flowKey
+        self.sourceEndpoint = sourceEndpoint
+        self.destinationEndpoint = destinationEndpoint
+        self.message = message
+        self.bytes = bytes
+    }
+}
+
+extension DecodedSession {
+    /// The QUIC Initial sample of the current packet, or `nil` when the packet
+    /// is not a QUIC v1/v2 Initial packet (or has no IP/UDP 5-tuple).
+    ///
+    /// Covers single-packet Client Initials, multi-datagram split Client
+    /// Initials (`cryptoFragments` without a complete `clientHello`), and
+    /// Server Initials (`rawInitialPayload` for correlation with the client's
+    /// original DCID in `QUICConnectionTracker`).
+    public var quicSample: QUICSample? { quicSample(for: nil) }
+
+    /// ``quicSample`` reusing an already computed identity.
+    func quicSample(for known: Identity?) -> QUICSample? {
+        guard let quic = layer(QUIC.self),
+            quic.packetType == .initial,
+            quic.version == QUICDecoder.version1 || quic.version == QUICDecoder.version2,
+            let identity = known ?? identity
+        else { return nil }
+
+        let clientHello = quic.clientHello
+        let fragments = quic.cryptoFragments.map {
+            QUICCryptoSlice(offset: $0.offset, data: ownedData($0.data))
+        }
+        // Only copy the raw UDP payload when stateless client decryption found
+        // no CRYPTO frames (the signature of a Server Initial packet).
+        let rawPayload: Data? =
+            (clientHello == nil && fragments.isEmpty)
+            ? transportPayload.map(ownedData)
+            : nil
+
+        return QUICSample(
+            flowKey: identity.key,
+            sourceEndpoint: identity.source,
+            destinationEndpoint: identity.destination,
+            message: QUICMessageView(
+                version: quic.version,
+                versionName: quic.versionName,
+                destinationConnectionID: quic.destinationConnectionIDHex,
+                sourceConnectionID: quic.sourceConnectionIDHex,
+                serverName: clientHello?.serverName,
+                alpnProtocols: clientHello?.alpnProtocols ?? [],
+                ja3: clientHello?.ja3,
+                ja4: quic.ja4,
+                cyu: quic.cyu,
+                destinationConnectionIDBytes: ownedData(quic.destinationConnectionID),
+                cryptoFragments: fragments,
+                rawInitialPayload: rawPayload
+            ),
+            bytes: byteCount
+        )
+    }
+}
+
+/// Bounded offset-indexed reassembler for TLS handshake messages carried inside
+/// QUIC `CRYPTO` frames across multiple UDP Initial datagrams.
+private struct QUICCryptoReassembler: Sendable {
+    private let maxBytes: Int
+    private var bytes: [UInt8] = []
+    private var received: [Bool] = []
+    private var contiguousEnd = 0
+
+    init(maxBytes: Int = 16_384) {
+        self.maxBytes = maxBytes
+    }
+
+    mutating func add(_ fragments: [QUICCryptoSlice]) {
+        for fragment in fragments {
+            guard fragment.offset >= 0, !fragment.data.isEmpty else { continue }
+            let end = fragment.offset + fragment.data.count
+            guard end <= maxBytes else { continue }
+            if end > bytes.count {
+                bytes.append(contentsOf: repeatElement(0, count: end - bytes.count))
+                received.append(contentsOf: repeatElement(false, count: end - received.count))
+            }
+            let base = fragment.data.startIndex
+            for i in 0..<fragment.data.count {
+                let pos = fragment.offset + i
+                if !received[pos] {
+                    bytes[pos] = fragment.data[base + i]
+                    received[pos] = true
+                }
+            }
+        }
+        while contiguousEnd < received.count && received[contiguousEnd] {
+            contiguousEnd += 1
+        }
+    }
+
+    /// Extracts the body of the first complete TLS handshake message of type
+    /// `expectedType` (`1` = ClientHello, `2` = ServerHello) once its full
+    /// contiguous range has arrived.
+    func extractHandshakeBody(messageType expectedType: UInt8) -> Data? {
+        var cursor = 0
+        while cursor + 4 <= contiguousEnd {
+            let msgType = bytes[cursor]
+            let bodyLen =
+                Int(bytes[cursor + 1]) << 16 | Int(bytes[cursor + 2]) << 8 | Int(bytes[cursor + 3])
+            let msgEnd = cursor + 4 + bodyLen
+            guard msgEnd <= contiguousEnd else { return nil }
+            if msgType == expectedType {
+                return Data(bytes[(cursor + 4)..<msgEnd])
+            }
+            cursor = msgEnd
+        }
+        return nil
+    }
+
+    mutating func release() {
+        bytes.removeAll(keepingCapacity: false)
+        received.removeAll(keepingCapacity: false)
+        contiguousEnd = 0
+    }
+}
+
+/// Stateful QUIC v1/v2 Initial handshake tracker per UDP 5-tuple.
+///
+/// Built on SwiftPacket 0.4's stateless Initial decryption primitives:
+/// - **Multi-datagram ClientHello reassembly**: buffers `CRYPTO` fragments
+///   across UDP packets (handling post-quantum `X25519MLKEM768` ClientHellos
+///   that exceed one MTU) and parses the reassembled `TLSClientHello`.
+/// - **Server Initial decryption & correlation**: uses the client's original
+///   DCID to decrypt the reverse-direction Server Initial via
+///   `QUICDecoder.decryptServerInitial`, extracting the negotiated cipher
+///   suite, `TLSServerHello` latency, and QUIC `JA4S` (`q13...`).
+/// - **CYU & JA4 fingerprinting**: exposes `tlsSni`, `tlsAlpn`, `tlsVersion`,
+///   `tlsCipher`, `tlsJa3`, `tlsJa3s`, `tlsJa4` (`q13d...`), `tlsJa4s`
+///   (`q13...`), and `quicCyu`.
+/// - **Retransmission deduplication & bounded state**: emits at most one
+///   `quic` ``Transaction`` per 5-tuple (immediately once Server Initial
+///   completes, or after `handshakeTimeout` / `flush(at:)` for client-only
+///   captures), capped by `maxActiveConnections`.
+public struct QUICConnectionTracker: Sendable {
+    public struct Configuration: Sendable {
+        /// How long to remember a seen QUIC handshake to suppress Initial
+        /// retransmissions for the same 5-tuple.
+        public var inactivityTimeout: Duration
+        /// How long to wait for a Server Initial after seeing a complete Client
+        /// Initial before emitting a client-only transaction.
+        public var handshakeTimeout: Duration
+        /// Hard upper bound on tracked QUIC flows.
+        public var maxActiveConnections: Int
+        /// Minimum capture-time interval between expiry sweeps.
+        public var sweepInterval: Duration
+        /// Maximum CRYPTO reassembly bytes buffered per direction per flow.
+        public var maxCryptoBufferBytes: Int
+
+        public init(
+            inactivityTimeout: Duration = .seconds(60),
+            handshakeTimeout: Duration = .seconds(5),
+            maxActiveConnections: Int = 100_000,
+            sweepInterval: Duration = .seconds(1),
+            maxCryptoBufferBytes: Int = 16_384
+        ) {
+            self.inactivityTimeout = inactivityTimeout
+            self.handshakeTimeout = handshakeTimeout
+            self.maxActiveConnections = max(1, maxActiveConnections)
+            self.sweepInterval = sweepInterval
+            self.maxCryptoBufferBytes = max(1024, maxCryptoBufferBytes)
+        }
+    }
+
+    private struct ClientHandshake: Sendable {
+        let serverName: String?
+        let alpnProtocols: [String]
+        let ja3: String?
+        let ja4: String?
+        let cyu: String?
+    }
+
+    private struct ServerHandshake: Sendable {
+        let cipherName: String
+        let ja3s: String
+        let ja4s: String
+    }
+
+    private struct FlowState: Sendable {
+        let client: FlowEndpoint
+        let server: FlowEndpoint
+        let version: UInt32
+        let versionName: String
+        /// The connection ID the Initial keys derive from. A Retry makes the
+        /// client start over with one chosen by the server.
+        var clientDCID: Data
+        var start: Duration
+        var lastSeen: Duration
+        var bytesOut: Int
+        var bytesIn: Int
+        var clientCrypto: QUICCryptoReassembler
+        var serverCrypto: QUICCryptoReassembler
+        var clientHello: ClientHandshake?
+        var serverHello: ServerHandshake?
+        var emitted: Bool
+    }
+
+    private let configuration: Configuration
+    /// Tracked flows, most recently seen first.
+    private var flows = LRUMap<FlowKey, FlowState>()
+    private var sweepClock = SweepClock()
+
+    public init(configuration: Configuration = Configuration()) {
+        self.configuration = configuration
+    }
+
+    /// QUIC flows currently tracked (awaiting handshake completion or in
+    /// retransmission-deduplication window).
+    public var activeConnectionCount: Int { flows.count }
+
+    /// Observes one QUIC Initial packet, returning any `quic` ``Transaction``s
+    /// completed by this packet or promoted past `handshakeTimeout`.
+    public mutating func observe(
+        _ sample: QUICSample,
+        at now: Duration
+    ) -> [Transaction] {
+        var emitted = sweepIfDue(at: now)
+        let key = sample.flowKey
+
+        let tracked: Transaction?? = flows.update(key) { state in
+            state.lastSeen = now
+            if state.emitted { return nil }
+            if sample.sourceEndpoint == state.client {
+                state.bytesOut += sample.bytes
+                Self.absorbClientSample(sample, into: &state)
+            } else if sample.sourceEndpoint == state.server {
+                state.bytesIn += sample.bytes
+                Self.absorbServerSample(sample, into: &state)
+            }
+            return Self.completeIfReady(&state, at: now)
+        }
+        if let completed = tracked {
+            if let completed { emitted.append(completed) }
+            return emitted
+        }
+
+        // Only start tracking a new QUIC flow on a client Initial (one that
+        // yielded either a ClientHello or decrypted client CRYPTO fragments).
+        let msg = sample.message
+        guard msg.serverName != nil || msg.ja4 != nil || !msg.cryptoFragments.isEmpty else {
+            return emitted
+        }
+
+        if flows.count >= configuration.maxActiveConnections,
+            let oldest = flows.popLRU()?.value,
+            !oldest.emitted, let tx = Self.makeTransaction(oldest, latency: nil)
+        {
+            emitted.append(tx)
+        }
+
+        var state = FlowState(
+            client: sample.sourceEndpoint,
+            server: sample.destinationEndpoint,
+            version: msg.version,
+            versionName: msg.versionName,
+            clientDCID: msg.destinationConnectionIDBytes,
+            start: now,
+            lastSeen: now,
+            bytesOut: sample.bytes,
+            bytesIn: 0,
+            clientCrypto: QUICCryptoReassembler(maxBytes: configuration.maxCryptoBufferBytes),
+            serverCrypto: QUICCryptoReassembler(maxBytes: configuration.maxCryptoBufferBytes),
+            clientHello: nil,
+            serverHello: nil,
+            emitted: false
+        )
+        Self.absorbClientSample(sample, into: &state)
+        flows.upsert(key, value: state)
+        return emitted
+    }
+
+    /// Expires idle tracked flows and promotes any client-only handshakes
+    /// whose `handshakeTimeout` has elapsed.
+    public mutating func expireIdle(at now: Duration) -> [Transaction] {
+        sweepClock.noteSweep(at: now.secondsDouble)
+        return sweep(at: now)
+    }
+
+    /// Flushes all pending un-emitted QUIC handshakes at end of capture and
+    /// clears tracked state.
+    public mutating func flush(at now: Duration = .zero) -> [Transaction] {
+        var out: [Transaction] = []
+        for state in flows.values where !state.emitted {
+            if let tx = Self.makeTransaction(state, latency: nil) {
+                out.append(tx)
+            }
+        }
+        flows.removeAll()
+        return out.sorted { $0.start < $1.start }
+    }
+
+    // MARK: - Internal helpers
+
+    private static func absorbClientSample(_ sample: QUICSample, into state: inout FlowState) {
+        let msg = sample.message
+        // Later client Initials address the server's connection ID but keep
+        // the original keys, so they do not decrypt on their own. One that
+        // does was sent after a Retry, and both sides' keys changed with it.
+        if !msg.cryptoFragments.isEmpty, !msg.destinationConnectionIDBytes.isEmpty,
+            msg.destinationConnectionIDBytes != state.clientDCID
+        {
+            state.clientDCID = msg.destinationConnectionIDBytes
+        }
+        guard state.clientHello == nil else { return }
+        if msg.serverName != nil || msg.ja4 != nil || msg.ja3 != nil {
+            state.clientHello = ClientHandshake(
+                serverName: msg.serverName,
+                alpnProtocols: msg.alpnProtocols,
+                ja3: msg.ja3,
+                ja4: msg.ja4,
+                cyu: msg.cyu)
+            state.clientCrypto.release()
+            return
+        }
+        if !msg.cryptoFragments.isEmpty {
+            state.clientCrypto.add(msg.cryptoFragments)
+            if let body = state.clientCrypto.extractHandshakeBody(messageType: 1),
+                let parsed = TLSClientHello.parse(body)
+            {
+                state.clientHello = ClientHandshake(
+                    serverName: parsed.serverName,
+                    alpnProtocols: parsed.alpnProtocols,
+                    ja3: parsed.ja3,
+                    ja4: parsed.ja4(transport: .quic),
+                    cyu: parsed.quicTransportParameters?.cyu(version: state.version))
+                state.clientCrypto.release()
+            }
+        }
+    }
+
+    private static func absorbServerSample(_ sample: QUICSample, into state: inout FlowState) {
+        guard state.serverHello == nil,
+            !state.clientDCID.isEmpty,
+            let raw = sample.message.rawInitialPayload,
+            let decrypted = QUICDecoder.decryptServerInitial(
+                packet: raw, clientDCID: state.clientDCID, version: state.version)
+        else { return }
+
+        if let sh = decrypted.serverHello, !sh.isHelloRetryRequest {
+            state.serverHello = ServerHandshake(
+                cipherName: sh.cipherSuiteName,
+                ja3s: sh.ja3s,
+                ja4s: sh.ja4s(transport: .quic))
+            state.serverCrypto.release()
+            return
+        }
+        if !decrypted.cryptoFragments.isEmpty {
+            state.serverCrypto.add(
+                decrypted.cryptoFragments.map { QUICCryptoSlice(offset: $0.offset, data: $0.data) })
+            if let body = state.serverCrypto.extractHandshakeBody(messageType: 2),
+                let sh = TLSServerHello.parse(body), !sh.isHelloRetryRequest
+            {
+                state.serverHello = ServerHandshake(
+                    cipherName: sh.cipherSuiteName,
+                    ja3s: sh.ja3s,
+                    ja4s: sh.ja4s(transport: .quic))
+                state.serverCrypto.release()
+            }
+        }
+    }
+
+    private static func completeIfReady(_ state: inout FlowState, at now: Duration) -> Transaction? {
+        guard !state.emitted, state.clientHello != nil, state.serverHello != nil else {
+            return nil
+        }
+        state.emitted = true
+        state.clientCrypto.release()
+        state.serverCrypto.release()
+        let latency = now >= state.start ? (now - state.start) : .zero
+        return makeTransaction(state, latency: latency)
+    }
+
+    private static func makeTransaction(_ state: FlowState, latency: Duration?) -> Transaction? {
+        guard let client = state.clientHello else { return nil }
+        var buffers: [TransactionField: [UInt8]] = [
+            .tlsVersion: Array(state.versionName.utf8)
+        ]
+        if let sni = client.serverName {
+            buffers[.tlsSni] = Array(sni.utf8)
+        }
+        if let alpn = client.alpnProtocols.first {
+            buffers[.tlsAlpn] = Array(alpn.utf8)
+        }
+        if let ja3 = client.ja3 {
+            buffers[.tlsJa3] = Array(ja3.utf8)
+        }
+        if let ja4 = client.ja4 {
+            buffers[.tlsJa4] = Array(ja4.utf8)
+        }
+        if let cyu = client.cyu {
+            buffers[.quicCyu] = Array(cyu.utf8)
+        }
+        if let server = state.serverHello {
+            buffers[.tlsCipher] = Array(server.cipherName.utf8)
+            buffers[.tlsJa3s] = Array(server.ja3s.utf8)
+            buffers[.tlsJa4s] = Array(server.ja4s.utf8)
+        }
+
+        var responseParts = [state.versionName]
+        if let alpn = client.alpnProtocols.first { responseParts.append(alpn) }
+        if let server = state.serverHello { responseParts.append(server.cipherName) }
+
+        return Transaction(
+            type: "quic",
+            transport: .udp,
+            client: state.client,
+            server: state.server,
+            start: state.start,
+            latency: latency,
+            status: .ok,
+            query: client.serverName ?? state.versionName,
+            response: responseParts.joined(separator: ", "),
+            bytesOut: state.bytesOut,
+            bytesIn: state.bytesIn,
+            buffers: buffers
+        )
+    }
+
+    private mutating func sweepIfDue(at now: Duration) -> [Transaction] {
+        let cadence = min(
+            configuration.sweepInterval,
+            min(configuration.handshakeTimeout, configuration.inactivityTimeout))
+        switch sweepClock.tick(
+            at: now.secondsDouble, interval: cadence.secondsDouble,
+            timeout: configuration.inactivityTimeout.secondsDouble)
+        {
+        case .notDue: return []
+        case .due: break
+        case .rewound:
+            flows.updateAll {
+                $0.start = min($0.start, now)
+                $0.lastSeen = min($0.lastSeen, now)
+            }
+        }
+        return sweep(at: now)
+    }
+
+    private mutating func sweep(at now: Duration) -> [Transaction] {
+        let inactivity = configuration.inactivityTimeout
+        let hsTimeout = configuration.handshakeTimeout
+        var emitted: [Transaction] = []
+
+        flows.updateAll { state in
+            guard !state.emitted, state.clientHello != nil, now - state.start >= hsTimeout else {
+                return
+            }
+            state.emitted = true
+            state.clientCrypto.release()
+            state.serverCrypto.release()
+            if let tx = Self.makeTransaction(state, latency: nil) { emitted.append(tx) }
+        }
+        for state in flows.removeAll(where: { now - $0.lastSeen > inactivity })
+        where !state.emitted {
+            if let tx = Self.makeTransaction(state, latency: nil) { emitted.append(tx) }
+        }
+        return emitted.sorted { $0.start < $1.start }
+    }
+}
