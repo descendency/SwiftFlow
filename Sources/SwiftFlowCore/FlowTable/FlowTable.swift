@@ -23,8 +23,8 @@ public struct FlowTable {
         /// Hard upper bound on concurrently tracked flows; when reached, the
         /// least-recently-seen flow is evicted and emitted.
         public var maxActiveFlows: Int
-        /// Minimum capture-time interval between idle-expiry sweeps, avoiding
-        /// O(N) scans on every packet while still respecting short timeouts.
+        /// Minimum capture-time interval between idle-expiry sweeps. A sweep
+        /// takes time in proportion to the flows it expires.
         public var sweepInterval: Duration
         /// How long after a TCP FIN/RST close to retain the flow's UID (so
         /// closing-packet transactions can still be stamped) and absorb
@@ -423,10 +423,15 @@ public struct FlowTable {
     }
 
     private mutating func expire(before now: Date) -> [Flow] {
-        let timeout = inactivityTimeout
-        let expired = flows.removeAll { now.timeIntervalSince($0.lastSeen) > timeout }
-        let linger = closeLinger
-        _ = recentlyClosed.removeAll { now.timeIntervalSince($0.closedAt) > linger }
+        let disorder = sweepClock.disorder(
+            sweepingAt: now.timeIntervalSinceReferenceDate,
+            horizon: max(inactivityTimeout, closeLinger))
+        let expired = flows.removeIdle(longerThan: inactivityTimeout, disorder: disorder) {
+            now.timeIntervalSince($0.lastSeen)
+        }
+        _ = recentlyClosed.removeIdle(longerThan: closeLinger, disorder: disorder) {
+            now.timeIntervalSince($0.closedAt)
+        }
         return expired.map(record(for:)).sorted { $0.start < $1.start }
     }
 

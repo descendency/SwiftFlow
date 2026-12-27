@@ -50,6 +50,80 @@ struct SupportTests {
         #expect(tick(5.5) == .due)
     }
 
+    @Test("Sweeps that stop early expire exactly what a full scan would", arguments: 0..<20)
+    func removeIdleMatchesFullScan(seed: UInt64) {
+        var random = SeededGenerator(state: seed)
+        let timeout = 10.0
+        var clock = SweepClock()
+        var map = LRUMap<Int, (key: Int, last: Double)>()
+        var model: [Int: Double] = [:]
+        var time = 0.0
+        var expiredTotal = 0
+        for _ in 0..<20_000 {
+            time += Double.random(in: 0...0.05, using: &random)
+            var now = time
+            switch Int.random(in: 0..<2_000, using: &random) {
+            case 0: now += Double.random(in: 0...500, using: &random)  // one bad stamp
+            case 1: time -= Double.random(in: 0...100, using: &random)  // the clock steps back
+            case 2..<200: now -= Double.random(in: 0...3, using: &random)  // reordered
+            case 200: now -= Double.random(in: 0...50, using: &random)  // very late
+            default: break
+            }
+            let tick = clock.tick(at: now, interval: 1, timeout: timeout)
+            if case .rewound = tick {
+                map.updateAll { $0.last = min($0.last, now) }
+                model = model.mapValues { min($0, now) }
+            }
+            if case .notDue = tick {} else {
+                let disorder = clock.disorder(sweepingAt: now, horizon: timeout)
+                let expired = map.removeIdle(longerThan: timeout, disorder: disorder) { now - $0.last }
+                let expected = model.filter { now - $0.value > timeout }
+                #expect(Set(expired.map(\.key)) == Set(expected.keys))
+                for key in expected.keys { model[key] = nil }
+                expiredTotal += expired.count
+            }
+            let key = Int.random(in: 0..<2_000, using: &random)
+            let last = max(model[key] ?? now, now)
+            model[key] = last
+            map.upsert(key, value: (key, last))
+        }
+        #expect(map.count == model.count)
+        #expect(expiredTotal > 1_000)
+    }
+
+    @Test("A sweep looks only at entries that may have expired")
+    func removeIdleStopsEarly() {
+        var clock = SweepClock()
+        var map = LRUMap<Int, Double>()
+        for index in 0..<1_000 {
+            _ = clock.tick(at: Double(index) / 100, interval: 1, timeout: 5)
+            map.upsert(index, value: Double(index) / 100)
+        }
+        var looked = 0
+        func sweep(at now: Double) -> Int {
+            let disorder = clock.disorder(sweepingAt: now, horizon: 5)
+            looked = 0
+            return map.removeIdle(longerThan: 5, disorder: disorder) {
+                looked += 1
+                return now - $0
+            }.count
+        }
+        #expect(sweep(at: 10) == 500)
+        #expect(looked <= 502)
+
+        // One stamp from the future makes sweeps look at everything, but not
+        // for good.
+        _ = clock.tick(at: 10, interval: 1, timeout: 5)
+        _ = clock.tick(at: 14, interval: 1, timeout: 5)
+        _ = clock.tick(at: 10, interval: 1, timeout: 5)
+        #expect(clock.disorder(sweepingAt: 14, horizon: 5) == 4)
+        for now in stride(from: 15.0, through: 30, by: 1) {
+            _ = clock.tick(at: now, interval: 1, timeout: 5)
+            _ = clock.disorder(sweepingAt: now, horizon: 5)
+        }
+        #expect(clock.disorder(sweepingAt: 30, horizon: 5) == 0)
+    }
+
     @Test("LRUMap mutates in place and keeps recency order")
     func lruMap() {
         var map = LRUMap<Int, [Int]>()
@@ -114,5 +188,18 @@ struct SupportTests {
         #expect(result5 == "c36s52_c2s1_c0s1")
         let result6 = tracker.finish(key: key)
         #expect(result6 == ["c36s52_c2s1_c0s1"])
+    }
+}
+
+/// SplitMix64, so a failing run can be repeated.
+private struct SeededGenerator: RandomNumberGenerator {
+    var state: UInt64
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
     }
 }

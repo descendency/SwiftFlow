@@ -198,7 +198,7 @@ struct HTTP2DirectionParser: Sendable {
 /// by 31-bit stream ID across `HEADERS` / `CONTINUATION` / `DATA` / `RST_STREAM`,
 /// streams request & response bodies through `FileHasher` for full file carving,
 /// and emits `"http2"` ``Transaction``s with the standard `.http*` detection buffers.
-public struct HTTP2ConnectionAnalyzer: ProtocolAnalyzer {
+public struct HTTP2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     /// Cleartext `h2c` is detected via connection preface DPD (or invoked inside
     /// `TLSConnectionAnalyzer` when ALPN negotiates `"h2"`). Callers can also
     /// register explicit ports via `AnalyzerRegistry.register(_:ports:)`.
@@ -218,16 +218,23 @@ public struct HTTP2ConnectionAnalyzer: ProtocolAnalyzer {
         var cookies: [String] = []
         var requestHeaderBlock: [UInt8] = []
         var requestBody: [UInt8] = []
-        var requestHasher = FileHasher()
+        var requestHasher: FileHasher
         var statusCode: Int?
         var responseBody: [UInt8] = []
-        var responseHasher = FileHasher()
+        var responseHasher: FileHasher
         var bytesOut = 0
         var bytesIn = 0
         var clientEnded = false
         var serverEnded = false
+
+        init(start: Duration, computesMD5: Bool) {
+            self.start = start
+            requestHasher = FileHasher(computesMD5: computesMD5)
+            responseHasher = FileHasher(computesMD5: computesMD5)
+        }
     }
 
+    private let computesMD5: Bool
     private let id: TCPConnectionID
     private let bodyInspectLimit: Int
     private let maxConcurrentStreams: Int
@@ -236,7 +243,14 @@ public struct HTTP2ConnectionAnalyzer: ProtocolAnalyzer {
     private var streams: [UInt32: StreamState] = [:]
 
     public init(connection: TCPConnectionID) {
+        self.init(connection: connection, computesMD5: true)
+    }
+
+    /// Creates an analyzer that computes files' MD5 only if `computesMD5`; see
+    /// ``AnalyzerRegistry/computesMD5``.
+    public init(connection: TCPConnectionID, computesMD5: Bool) {
         self.id = connection
+        self.computesMD5 = computesMD5
         self.bodyInspectLimit = 4096
         self.maxConcurrentStreams = 1024
     }
@@ -283,7 +297,7 @@ public struct HTTP2ConnectionAnalyzer: ProtocolAnalyzer {
         {
             streams.removeValue(forKey: oldest.key)
         }
-        return StreamState(start: now)
+        return StreamState(start: now, computesMD5: computesMD5)
     }
 
     private mutating func applyClient(

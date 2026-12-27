@@ -97,7 +97,8 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
   with a bounded MIME-sniff prefix (re-exporting `SwiftPacketCore.MIMESniffer`),
   so files are hashed in full past the 4 KiB inspect cap without ever being
   buffered whole; carried as `FileObject`s (uploads and downloads) on the
-  transaction.
+  transaction. MD5 is the larger part of the hashing cost:
+  `AnalyzerRegistry(computesMD5: false)` turns it off.
 - **`FlowEngine` + `FlowEventBus`** — the one-pass loop supporting both
   composable `AsyncSequence<CapturedPacket>` pipelines (`run(_:bus:)`) and
   SwiftPacket 0.4's zero-copy `PacketSource` borrow loop

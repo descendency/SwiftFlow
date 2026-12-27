@@ -70,7 +70,7 @@ public struct NTLMStateTracker: Sendable {
 /// 64-bit `messageID`, tracks NTLM authentication via `NTLMStateTracker`,
 /// extracts `TREE_CONNECT` share paths and `CREATE` filenames, and carves
 /// transferred file bytes from `READ` responses and `WRITE` requests.
-public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer {
+public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     public static let defaultPorts: [UInt16] = [445]
 
     public static func matchesContent(_ data: Data) -> Bool {
@@ -86,6 +86,7 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer {
         let writeFile: FileObject?
     }
 
+    private let computesMD5: Bool
     private let id: TCPConnectionID
     private var clientBuffer = ByteQueue()
     private var serverBuffer = ByteQueue()
@@ -97,7 +98,14 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer {
     private let maxPendingRequests = 512
 
     public init(connection: TCPConnectionID) {
+        self.init(connection: connection, computesMD5: true)
+    }
+
+    /// Creates an analyzer that computes files' MD5 only if `computesMD5`; see
+    /// ``AnalyzerRegistry/computesMD5``.
+    public init(connection: TCPConnectionID, computesMD5: Bool) {
         self.id = connection
+        self.computesMD5 = computesMD5
     }
 
     public mutating func handle(
@@ -232,7 +240,7 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer {
             if msg.command == .create, let filename = Self.parseCreateFilename(body) {
                 detail = filename
             } else if msg.command == .write, let writeData = Self.parseWriteData(body), !writeData.isEmpty {
-                var hasher = FileHasher()
+                var hasher = FileHasher(computesMD5: computesMD5)
                 hasher.update(writeData)
                 writeFile = hasher.finalize(
                 source: "SMB", fromClient: true)
@@ -281,7 +289,7 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer {
             case let .raw(body) = msg.body,
             let readData = Self.parseReadResponseData(body), !readData.isEmpty
         {
-            var hasher = FileHasher()
+            var hasher = FileHasher(computesMD5: computesMD5)
             hasher.update(readData)
             readFile = hasher.finalize(
                 source: "SMB", fromClient: false)
@@ -692,7 +700,11 @@ public struct KerberosUDPTracker: Sendable {
         case .due: break
         case .rewound: pending.updateAll { $0.start = min($0.start, now) }
         }
-        return pending.removeAll { now - $0.start > timeout }.map { request in
+        let disorder = sweepClock.disorder(
+            sweepingAt: now.secondsDouble, horizon: timeout.secondsDouble)
+        return pending.removeIdle(longerThan: timeout.secondsDouble, disorder: disorder) {
+            (now - $0.start).secondsDouble
+        }.map { request in
             KerberosConnectionAnalyzer.buildTransaction(
                 transport: .udp, client: request.client, server: request.server,
                 request: request.request, response: nil,
