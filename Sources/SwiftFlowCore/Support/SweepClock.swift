@@ -6,6 +6,9 @@
 /// the capture and silently disable expiry. The clock therefore moves back
 /// after a run of consecutive timestamps far behind it, the same rule
 /// SwiftPacket's reassembler applies. A few late packets never move it.
+///
+/// It also measures how far timestamps run backwards, which is what lets a
+/// sweep of an ``LRUMap`` stop early: see ``disorder(sweepingAt:horizon:)``.
 struct SweepClock: Sendable {
     enum Tick {
         case notDue
@@ -23,6 +26,11 @@ struct SweepClock: Sendable {
     private(set) var latest: Double?
     private var lastSweep = 0.0
     private var timesBehind = 0
+    /// The furthest any timestamp fell behind `latest`, since `windowStart`
+    /// and in the window before it.
+    private var disorder = 0.0
+    private var previousDisorder = 0.0
+    private var windowStart = 0.0
 
     /// Notes the current time; `interval` is the sweep cadence and `timeout`
     /// the idle timeout, both in seconds.
@@ -30,6 +38,7 @@ struct SweepClock: Sendable {
         guard let latest else {
             self.latest = now
             lastSweep = now
+            windowStart = now
             return .due
         }
         if now >= latest {
@@ -39,6 +48,7 @@ struct SweepClock: Sendable {
             lastSweep = now
             return .due
         }
+        disorder = max(disorder, latest - now)
         guard latest - now > timeout else {
             timesBehind = 0
             return .notDue
@@ -47,14 +57,36 @@ struct SweepClock: Sendable {
         guard timesBehind >= Self.rewindThreshold else { return .notDue }
         self.latest = now
         lastSweep = now
+        windowStart = now
         timesBehind = 0
         return .rewound
     }
 
     /// Records a sweep driven from outside (an explicit `expireIdle` call).
     mutating func noteSweep(at now: Double) {
+        if latest == nil { windowStart = now }
         latest = max(latest ?? now, now)
         lastSweep = now
         timesBehind = 0
+    }
+
+    /// How much older an entry can be than one touched before it, for the
+    /// sweep about to run at `now`. Zero when timestamps never ran backwards.
+    ///
+    /// An entry is touched with the current timestamp, which is at most this
+    /// far behind `latest`, while earlier entries are never ahead of `latest`.
+    ///
+    /// `horizon` is the longest any swept entry may stay idle. Everything
+    /// touched more than `horizon` ago is gone after this sweep, so its
+    /// disorder is forgotten; one bad timestamp does not slow later sweeps
+    /// for the rest of the capture.
+    mutating func disorder(sweepingAt now: Double, horizon: Double) -> Double {
+        let bound = max(disorder, previousDisorder)
+        if let latest, now - windowStart > horizon {
+            previousDisorder = disorder
+            disorder = 0
+            windowStart = latest
+        }
+        return bound
     }
 }

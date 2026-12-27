@@ -600,8 +600,11 @@ public struct DTLSConnectionTracker: Sendable {
     }
 
     private mutating func sweep(at now: Duration) -> [Transaction] {
-        let timeout = configuration.inactivityTimeout
-        return flows.removeAll { now - $0.lastSeen > timeout }
+        let timeout = configuration.inactivityTimeout.secondsDouble
+        let disorder = sweepClock.disorder(sweepingAt: now.secondsDouble, horizon: timeout)
+        return flows.removeIdle(longerThan: timeout, disorder: disorder) {
+            (now - $0.lastSeen).secondsDouble
+        }
             .compactMap(Self.finalizeUnsettled)
             .sorted { $0.start < $1.start }
     }

@@ -237,7 +237,7 @@ public struct EveRecord: Encodable, Sendable {
             try file.encode(fuid, forKey: .fileid)
             try file.encodeIfPresent(mimeType, forKey: .mimeType)
             try file.encode(size, forKey: .size)
-            try file.encode(md5, forKey: .md5)
+            if !md5.isEmpty { try file.encode(md5, forKey: .md5) }
             try file.encode(sha256, forKey: .sha256)
         }
     }

@@ -207,7 +207,7 @@ public struct FilesLogRecord: Codable, Sendable, Equatable {
         [
             tsvTime(ts), fuid, tsv(uid), source,
             isOrig ? "T" : "F",
-            tsv(mimeType), String(totalBytes), md5, sha256,
+            tsv(mimeType), String(totalBytes), md5.isEmpty ? "-" : md5, sha256,
         ].joined(separator: "\t")
     }
 

@@ -843,13 +843,18 @@ public struct FTPDataChannelTracker: Sendable {
     public struct Configuration: Sendable {
         public var expectationTimeout: Duration
         public var maxExpectedChannels: Int
+        /// Whether transferred files get an MD5 as well as a SHA-256. When
+        /// off, ``FileObject/md5`` is empty.
+        public var computesMD5: Bool
 
         public init(
             expectationTimeout: Duration = .seconds(60),
-            maxExpectedChannels: Int = 4096
+            maxExpectedChannels: Int = 4096,
+            computesMD5: Bool = true
         ) {
             self.expectationTimeout = expectationTimeout
             self.maxExpectedChannels = max(1, maxExpectedChannels)
+            self.computesMD5 = computesMD5
         }
     }
 
@@ -866,7 +871,7 @@ public struct FTPDataChannelTracker: Sendable {
         let filename: String?
         let isUpload: Bool
         let start: Duration
-        var hasher = FileHasher()
+        var hasher: FileHasher
         var bytesOut = 0
         var bytesIn = 0
     }
@@ -935,7 +940,8 @@ public struct FTPDataChannelTracker: Sendable {
                 controlUID: exp.controlUID,
                 filename: exp.filename,
                 isUpload: exp.isUpload,
-                start: now)
+                start: now,
+                hasher: FileHasher(computesMD5: configuration.computesMD5))
             return []
 
         case .data(let id, let direction, let data):

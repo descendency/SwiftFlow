@@ -69,15 +69,18 @@ struct HTTPDirectionParser: Sendable {
     private var messageBytes = 0
     private var capturedHeaderBlock: [UInt8] = []
     private var capturedBody: [UInt8] = []
+    private let computesMD5: Bool
     /// Streams the full body through SHA-256/MD5 for the files framework
     /// (independent of the inspect-limited `capturedBody`). Both directions
     /// carve: responses are downloads, request bodies are uploads.
-    private var fileHasher = FileHasher()
+    private var fileHasher: FileHasher
 
     private var availableCount: Int { bytes.count - readOffset }
 
-    init(role: Role, bodyInspectLimit: Int = 4096) {
+    init(role: Role, computesMD5: Bool, bodyInspectLimit: Int = 4096) {
         self.role = role
+        self.computesMD5 = computesMD5
+        self.fileHasher = FileHasher(computesMD5: computesMD5)
         self.bodyInspectLimit = bodyInspectLimit
     }
 
@@ -116,7 +119,7 @@ struct HTTPDirectionParser: Sendable {
         messageBytes = 0
         capturedHeaderBlock.removeAll()
         capturedBody.removeAll()
-        fileHasher = FileHasher()
+        fileHasher = FileHasher(computesMD5: computesMD5)
     }
 
     private mutating func advance(requestMethod: String?) -> CompletedHTTPMessage? {
@@ -246,7 +249,7 @@ struct HTTPDirectionParser: Sendable {
         messageBytes = 0
         capturedHeaderBlock = []
         capturedBody = []
-        fileHasher = FileHasher()
+        fileHasher = FileHasher(computesMD5: computesMD5)
         state = .head
         return message
     }
@@ -379,7 +382,7 @@ extension HTTPMessage {
 /// request order, including pipelining). Emits the shared ``Transaction``
 /// schema; request and response bodies are carved as ``FileObject``s in
 /// both directions (uploads and downloads).
-public struct HTTPConnectionAnalyzer: ProtocolAnalyzer {
+public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     public static let defaultPorts: [UInt16] = [80, 8080, 8000, 8888]
 
     /// The opening bytes start with an HTTP method token followed by a
@@ -404,8 +407,8 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer {
     }
 
     private let id: TCPConnectionID
-    private var requestParser = HTTPDirectionParser(role: .request)
-    private var responseParser = HTTPDirectionParser(role: .response)
+    private var requestParser: HTTPDirectionParser
+    private var responseParser: HTTPDirectionParser
     private var pending: [PendingRequest] = []
     private var pendingHeadIndex = 0
     /// Upper bound on unanswered pipelined requests retained per connection.
@@ -415,7 +418,15 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer {
     private var tunneled = false
 
     public init(connection: TCPConnectionID) {
+        self.init(connection: connection, computesMD5: true)
+    }
+
+    /// Creates an analyzer that computes files' MD5 only if `computesMD5`; see
+    /// ``AnalyzerRegistry/computesMD5``.
+    public init(connection: TCPConnectionID, computesMD5: Bool) {
         self.id = connection
+        self.requestParser = HTTPDirectionParser(role: .request, computesMD5: computesMD5)
+        self.responseParser = HTTPDirectionParser(role: .response, computesMD5: computesMD5)
     }
 
     /// Requests awaiting a response on this connection.

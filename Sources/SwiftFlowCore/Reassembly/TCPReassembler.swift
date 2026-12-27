@@ -18,8 +18,8 @@ public struct TCPReassembler: Sendable {
         /// Hard upper bound on concurrently tracked connections; when reached,
         /// the least-recently-active connection is evicted in O(1) as timed out.
         public var maxActiveConnections: Int
-        /// Minimum capture-time interval between idle-expiry sweeps, avoiding
-        /// O(N) scans on every segment while still respecting short timeouts.
+        /// Minimum capture-time interval between idle-expiry sweeps. A sweep
+        /// takes time in proportion to the connections it expires.
         public var sweepInterval: Duration
         /// How long after a FIN/RST close to absorb trailing ACKs, duplicate
         /// FINs, and retransmissions on the same 4-tuple instead of opening a
@@ -256,14 +256,18 @@ public struct TCPReassembler: Sendable {
     }
 
     private mutating func expire(at now: Date, into events: inout [TCPStreamEvent]) {
-        let timeout = idleTimeout
-        for var connection in connections.removeAll(where: {
-            now.timeIntervalSince($0.lastActivity) > timeout
-        }) {
+        let disorder = sweepClock.disorder(
+            sweepingAt: now.timeIntervalSinceReferenceDate,
+            horizon: max(idleTimeout, closeLinger))
+        let idle = connections.removeIdle(longerThan: idleTimeout, disorder: disorder) {
+            now.timeIntervalSince($0.lastActivity)
+        }
+        for var connection in idle {
             connection.close(.timedOut, into: &events)
         }
-        let linger = closeLinger
-        _ = recentlyClosed.removeAll { now.timeIntervalSince($0.closedAt) > linger }
+        _ = recentlyClosed.removeIdle(longerThan: closeLinger, disorder: disorder) {
+            now.timeIntervalSince($0.closedAt)
+        }
     }
 
     private mutating func recordClosed(

@@ -212,7 +212,7 @@ private struct TLSDecryptDirection: Sendable {
 /// also decrypts application-data records and feeds the plaintext stream into
 /// an inner `HTTPConnectionAnalyzer` or `HTTP2ConnectionAnalyzer`, emitting
 /// decrypted HTTP/1.x or HTTP/2 transactions and carved files transparently.
-public struct TLSConnectionAnalyzer: ProtocolAnalyzer {
+public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     public static let defaultPorts: [UInt16] = [443, 8443]
 
     /// The opening bytes look like a TLS record (handshake content type,
@@ -221,6 +221,8 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer {
         TLSDecoder.looksLikeTLSRecord(data)
     }
 
+    /// Applies to the files in decrypted HTTP.
+    private let computesMD5: Bool
     private let id: TCPConnectionID
     private let keyLog: SSLKeyLog?
     private var clientParser = TLSDirectionParser()
@@ -257,14 +259,20 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer {
     private var innerPendingEvents: [(StreamDirection, Data, Duration)] = []
 
     public init(connection: TCPConnectionID) {
-        self.id = connection
-        self.keyLog = nil
+        self.init(connection: connection, keyLog: nil)
+    }
+
+    init(connection: TCPConnectionID, computesMD5: Bool) {
+        self.init(connection: connection, keyLog: nil, computesMD5: computesMD5)
     }
 
     /// Creates a TLS analyzer with optional offline decryption secrets.
-    public init(connection: TCPConnectionID, keyLog: SSLKeyLog?) {
+    /// `computesMD5` applies to files in decrypted HTTP; see
+    /// ``AnalyzerRegistry/computesMD5``.
+    public init(connection: TCPConnectionID, keyLog: SSLKeyLog?, computesMD5: Bool = true) {
         self.id = connection
         self.keyLog = keyLog
+        self.computesMD5 = computesMD5
     }
 
     public mutating func handle(
@@ -401,9 +409,9 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer {
         }
 
         if sh.alpnProtocol == "h2" {
-            innerAnalyzer = HTTP2ConnectionAnalyzer(connection: id)
+            innerAnalyzer = HTTP2ConnectionAnalyzer(connection: id, computesMD5: computesMD5)
         } else if sh.alpnProtocol == "http/1.1" || sh.alpnProtocol == "http/1.0" {
-            innerAnalyzer = HTTPConnectionAnalyzer(connection: id)
+            innerAnalyzer = HTTPConnectionAnalyzer(connection: id, computesMD5: computesMD5)
         }
 
         if clientRawBroken { clientDecryptor = nil }
@@ -458,9 +466,9 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer {
 
         var chosen: (any ProtocolAnalyzer)?
         if HTTP2Framer.looksLikeHTTP2Preface(innerProbe) {
-            chosen = HTTP2ConnectionAnalyzer(connection: id)
+            chosen = HTTP2ConnectionAnalyzer(connection: id, computesMD5: computesMD5)
         } else if HTTPFramer.looksLikeHTTPRequest(innerProbe) {
-            chosen = HTTPConnectionAnalyzer(connection: id)
+            chosen = HTTPConnectionAnalyzer(connection: id, computesMD5: computesMD5)
         }
 
         guard var analyzer = chosen else {

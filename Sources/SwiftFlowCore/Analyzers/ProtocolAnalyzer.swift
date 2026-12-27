@@ -67,6 +67,16 @@ public struct AnalyzerRegistry: Sendable {
     /// dynamic protocol detection on an unregistered port.
     public let maxDPDBytes: Int
 
+    /// Whether carved files get an MD5 as well as a SHA-256. MD5 is the
+    /// larger part of the cost of hashing a file, so turn it off when nothing
+    /// needs it. ``FileObject/md5`` is then empty, and the Zeek and EVE
+    /// renderers leave the field unset.
+    ///
+    /// Applies to analyzers registered by type or with
+    /// ``registerTLS(keyLog:ports:)``. A custom factory passes its own choice
+    /// to the analyzers it creates.
+    public let computesMD5: Bool
+
     private var factories: [UInt16: Factory] = [:]
     /// Content detectors for dynamic protocol detection, in registration
     /// order: `(does this look like my protocol?, make one)`.
@@ -76,8 +86,9 @@ public struct AnalyzerRegistry: Sendable {
     /// detection across their opening bytes in either direction.
     private var pending: [TCPConnectionID: PendingProbe] = [:]
 
-    public init(maxDPDBytes: Int = 256) {
+    public init(maxDPDBytes: Int = 256, computesMD5: Bool = true) {
         self.maxDPDBytes = max(16, maxDPDBytes)
+        self.computesMD5 = computesMD5
     }
 
     /// Registers `type` for its default ports, or for `ports` if given.
@@ -87,7 +98,12 @@ public struct AnalyzerRegistry: Sendable {
         _ type: A.Type,
         ports: [UInt16]? = nil
     ) {
-        let make: Factory = { A(connection: $0) }
+        let make: Factory
+        if !computesMD5, let carver = A.self as? any FileCarvingAnalyzer.Type {
+            make = { carver.init(connection: $0, computesMD5: false) }
+        } else {
+            make = { A(connection: $0) }
+        }
         for port in ports ?? A.defaultPorts {
             factories[port] = make
         }
@@ -100,7 +116,10 @@ public struct AnalyzerRegistry: Sendable {
         keyLog: SSLKeyLog?,
         ports: [UInt16]? = nil
     ) {
-        let make: Factory = { TLSConnectionAnalyzer(connection: $0, keyLog: keyLog) }
+        let computesMD5 = computesMD5
+        let make: Factory = {
+            TLSConnectionAnalyzer(connection: $0, keyLog: keyLog, computesMD5: computesMD5)
+        }
         for port in ports ?? TLSConnectionAnalyzer.defaultPorts {
             factories[port] = make
         }

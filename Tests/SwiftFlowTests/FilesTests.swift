@@ -2,6 +2,8 @@ import Foundation
 import Testing
 
 @testable import SwiftFlow
+import SwiftFlowEVE
+import SwiftFlowZeek
 
 #if canImport(CryptoKit)
     import CryptoKit
@@ -64,6 +66,53 @@ struct FilesTests {
         #expect(file.source == "HTTP")
         #expect(file.fromClient == false)  // a download
         #expect(file.fuid.hasPrefix("F"))
+    }
+
+    /// Runs one HTTP download through a registry on `port`.
+    private func download(_ body: String, computesMD5: Bool, port: UInt16) -> FileObject? {
+        let id = TCPConnectionID(
+            client: self.id.client, server: FlowEndpoint(address: self.id.server.address, port: port))
+        var registry = AnalyzerRegistry(computesMD5: computesMD5)
+        registry.register(HTTPConnectionAnalyzer.self)
+        let response = "HTTP/1.1 200 OK\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
+        var transactions: [Transaction] = []
+        for event: TCPStreamEvent in [
+            .opened(id),
+            .data(id, .clientToServer, Data("GET / HTTP/1.1\r\nHost: h\r\n\r\n".utf8)),
+            .data(id, .serverToClient, Data(response.utf8)),
+        ] {
+            transactions += registry.observe(event, at: .zero)
+        }
+        return transactions.first?.files.first
+    }
+
+    @Test("MD5 is computed unless the registry turns it off", arguments: [80, 8081] as [UInt16])
+    func optionalMD5(port: UInt16) throws {
+        let body = "hello world"
+        let both = try #require(download(body, computesMD5: true, port: port))
+        #expect(both.md5 == "5eb63bbbe01eeed093cb22bb8f5acdc3")
+        let shaOnly = try #require(download(body, computesMD5: false, port: port))
+        #expect(shaOnly.md5.isEmpty)
+        #expect(shaOnly.sha256 == both.sha256)
+        #expect(shaOnly.mimeType == both.mimeType)
+        #expect(shaOnly.totalBytes == both.totalBytes)
+    }
+
+    @Test("Renderers leave a missing MD5 unset")
+    func missingMD5Rendering() throws {
+        let file = FileObject(
+            fuid: "Fabc", source: "HTTP", fromClient: false, mimeType: nil,
+            totalBytes: 3, md5: "", sha256: "cafe")
+        let event = FileEvent(
+            file: file, uid: "C1",
+            time: CaptureTime(wallClock: Date(timeIntervalSince1970: 0), offset: .zero),
+            client: id.client, server: id.server, transport: .tcp)
+        #expect(FilesLogRecord(event: event).logLine.hasSuffix("\t3\t-\tcafe"))
+        let json = try JSONEncoder().encode(EveRecord(file: event))
+        let object = try #require(JSONSerialization.jsonObject(with: json) as? [String: Any])
+        let fileinfo = try #require(object["fileinfo"] as? [String: Any])
+        #expect(fileinfo["md5"] == nil)
+        #expect(fileinfo["sha256"] as? String == "cafe")
     }
 
     @Test("The full body is hashed even past the 4 KiB inspect limit")

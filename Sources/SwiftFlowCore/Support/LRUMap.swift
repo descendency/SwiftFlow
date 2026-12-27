@@ -132,6 +132,34 @@ struct LRUMap<Key: Hashable & Sendable, Value: Sendable>: Sendable {
         return removed
     }
 
+    /// Removes every entry idle for longer than `timeout` seconds and returns
+    /// their values, least recently used first. `idleTime` gives an entry's
+    /// idle time in seconds.
+    ///
+    /// Gives the same result as scanning every entry, but stops at the first
+    /// one recent enough that none after it can have timed out, so it costs
+    /// time in proportion to what it removes and not to the size of the map.
+    /// `disorder` is how much longer an entry can have been idle than one used
+    /// before it (``SweepClock/disorder(sweepingAt:horizon:)``).
+    mutating func removeIdle(
+        longerThan timeout: Double, disorder: Double, idleTime: (Value) -> Double
+    ) -> [Value] {
+        // A millisecond covers rounding between time representations.
+        let stop = timeout - disorder - 0.001
+        var removed: [Value] = []
+        var cur = tail
+        while let idx = cur {
+            let idle = idleTime(nodes[idx].value!)
+            if idle <= stop { break }
+            cur = nodes[idx].prev
+            if idle > timeout {
+                indexByKey.removeValue(forKey: nodes[idx].key!)
+                removed.append(unlinkAndFree(idx)!)
+            }
+        }
+        return removed
+    }
+
     mutating func removeAll() {
         nodes.removeAll()
         freeList.removeAll()

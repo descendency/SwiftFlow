@@ -155,8 +155,8 @@ public struct DNSTransactionTracker: Sendable {
         /// Hard upper bound on concurrently pending DNS queries; when reached,
         /// the oldest pending query is evicted as `.unanswered`.
         public var maxPendingQueries: Int
-        /// Minimum capture-time interval between timeout sweeps, avoiding
-        /// O(N) scans on every DNS packet while still respecting short timeouts.
+        /// Minimum capture-time interval between timeout sweeps. A sweep takes
+        /// time in proportion to the queries it expires.
         public var sweepInterval: Duration
 
         public init(
@@ -272,8 +272,11 @@ public struct DNSTransactionTracker: Sendable {
     }
 
     private mutating func sweepExpired(at now: Duration) -> [Transaction] {
-        let timeout = configuration.timeout
-        return pending.removeAll { now - $0.requestTime > timeout }
+        let timeout = configuration.timeout.secondsDouble
+        let disorder = sweepClock.disorder(sweepingAt: now.secondsDouble, horizon: timeout)
+        return pending.removeIdle(longerThan: timeout, disorder: disorder) {
+            (now - $0.requestTime).secondsDouble
+        }
             .map(unansweredEvent(request:))
             .sorted { $0.start < $1.start }
     }

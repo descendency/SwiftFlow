@@ -23,6 +23,7 @@ public struct FileObject: Codable, Sendable, Equatable {
     /// Total body bytes seen — the whole body, even past any detection
     /// inspect limit; the hashes cover all of it.
     public var totalBytes: Int
+    /// Empty when MD5 was turned off (``AnalyzerRegistry/computesMD5``).
     public var md5: String
     public var sha256: String
 
@@ -40,8 +41,14 @@ public struct FileObject: Codable, Sendable, Equatable {
     }
 }
 
-/// Streams a message body through SHA-256 and MD5, tracks its size, and
-/// keeps a short prefix for MIME sniffing — so a file is hashed **in full
+/// An analyzer that carves files, so ``AnalyzerRegistry`` can tell it whether
+/// to compute their MD5.
+protocol FileCarvingAnalyzer: ProtocolAnalyzer {
+    init(connection: TCPConnectionID, computesMD5: Bool)
+}
+
+/// Streams a message body through SHA-256 and optionally MD5, tracks its size,
+/// and keeps a short prefix for MIME sniffing — so a file is hashed **in full
 /// without ever buffering the whole thing**. This
 /// hash-past-the-inspect-cap property is the carver's key correctness
 /// point: detection buffers stay bounded while hashes stay exact.
@@ -52,10 +59,15 @@ public struct FileObject: Codable, Sendable, Equatable {
 /// and every `FileHasher` copy owns its own.
 struct FileHasher: @unchecked Sendable {
     private var sha256 = SHA256()
-    private var md5 = Insecure.MD5()
+    /// `nil` when MD5 is turned off.
+    private var md5: Insecure.MD5?
     private(set) var totalBytes = 0
     private var prefix: [UInt8] = []
     private let prefixLimit = 512
+
+    init(computesMD5: Bool) {
+        md5 = computesMD5 ? Insecure.MD5() : nil
+    }
 
     /// Feeds `bytes` (a body chunk) into the running hashes.
     mutating func update(_ bytes: Data) {
@@ -70,7 +82,7 @@ struct FileHasher: @unchecked Sendable {
     private mutating func update(_ raw: UnsafeRawBufferPointer) {
         guard !raw.isEmpty else { return }
         sha256.update(bufferPointer: raw)
-        md5.update(bufferPointer: raw)
+        md5?.update(bufferPointer: raw)
         totalBytes += raw.count
         if prefix.count < prefixLimit {
             prefix.append(contentsOf: raw.prefix(prefixLimit - prefix.count))
@@ -86,7 +98,7 @@ struct FileHasher: @unchecked Sendable {
             fromClient: fromClient,
             mimeType: MIMESniffer.sniff(prefix),
             totalBytes: totalBytes,
-            md5: Self.hex(md5.finalize()),
+            md5: md5.map { Self.hex($0.finalize()) } ?? "",
             sha256: Self.hex(sha256.finalize())
         )
     }
