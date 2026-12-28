@@ -85,6 +85,7 @@ public struct FlowTable {
 
     private struct ClosedFlow {
         let uid: String
+        let initiator: FlowEndpoint
         var closedAt: Date
         /// `nil` when the flow's packets carried no sequence numbers.
         let sequence: TCPSequenceTracker?
@@ -167,7 +168,7 @@ public struct FlowTable {
         }
         if case .terminated? = outcome, let entry = flows.remove(packet.key) {
             recordClosed(
-                key: packet.key, uid: entry.uid,
+                key: packet.key, uid: entry.uid, initiator: entry.initiator,
                 sequence: packet.sequence == nil ? nil : entry.sequence, at: packet.timestamp)
             emitted.append(record(for: entry))
         }
@@ -178,12 +179,20 @@ public struct FlowTable {
     /// open.
     private mutating func account(_ packet: FlowPacket, fromA isFromA: Bool) -> Outcome? {
         flows.update(packet.key) { entry in
+            var isFIN = packet.fin
             if packet.transport == .tcp, let sequence = packet.sequence {
                 if entry.sequence.startsNewConnection(
                     fromA: isFromA, sequence: sequence,
                     syn: packet.syn, ack: packet.ack, rst: packet.rst)
                 {
                     return .superseded
+                }
+                if isFIN,
+                    entry.sequence.isStaleFIN(
+                        fromA: isFromA, sequence: sequence,
+                        payloadCount: packet.payloadBytes, syn: packet.syn)
+                {
+                    isFIN = false
                 }
                 if !packet.rst {
                     entry.sequence.note(
@@ -206,7 +215,8 @@ public struct FlowTable {
                 entry.lastSeen = packet.timestamp
             }
             if packet.transport == .tcp {
-                Self.updateTCPState(&entry, packet: packet, fromOriginator: fromOriginator)
+                Self.updateTCPState(
+                    &entry, packet: packet, fin: isFIN, fromOriginator: fromOriginator)
             }
             Self.appendHistory(&entry, packet: packet, fromOriginator: fromOriginator)
             return packet.transport == .tcp && Self.isTerminated(entry) ? .terminated : .open
@@ -216,13 +226,23 @@ public struct FlowTable {
     /// Creates the flow for a packet that has none, returning the flow
     /// evicted to make room, if any.
     private mutating func open(_ packet: FlowPacket) -> Entry? {
-        recentlyClosed.remove(packet.key)
+        let previous = recentlyClosed.remove(packet.key)
         let evicted = flows.count >= configuration.maxActiveFlows ? flows.popLRU()?.value : nil
         flowsCreated += 1
-        let (initiator, responder): (FlowEndpoint, FlowEndpoint) =
-            (packet.transport == .tcp && packet.syn && packet.ack)
-            ? (packet.destination, packet.source)
-            : (packet.source, packet.destination)
+        let isReply: Bool
+        if packet.transport == .tcp, packet.syn {
+            isReply = packet.ack
+        } else if let previous,
+            packet.timestamp.timeIntervalSince(previous.closedAt) <= closeLinger
+        {
+            // More data after a close that did not end the connection (a
+            // forged RST, say): the same two sides keep their roles.
+            isReply = packet.source != previous.initiator
+        } else {
+            isReply = false
+        }
+        let (initiator, responder) =
+            isReply ? (packet.destination, packet.source) : (packet.source, packet.destination)
         flows.upsert(
             packet.key,
             value: Entry(
@@ -330,7 +350,9 @@ public struct FlowTable {
 
     // MARK: - State transitions
 
-    private static func updateTCPState(_ entry: inout Entry, packet: FlowPacket, fromOriginator: Bool) {
+    private static func updateTCPState(
+        _ entry: inout Entry, packet: FlowPacket, fin: Bool, fromOriginator: Bool
+    ) {
         if packet.syn && !packet.ack && fromOriginator {
             entry.origSyn = true
             if entry.ja4t == nil, let fp = packet.ja4t { entry.ja4t = fp }
@@ -339,7 +361,7 @@ public struct FlowTable {
             entry.respSynAck = true
             if entry.ja4ts == nil, let fp = packet.ja4ts { entry.ja4ts = fp }
         }
-        if packet.fin { if fromOriginator { entry.origFin = true } else { entry.respFin = true } }
+        if fin { if fromOriginator { entry.origFin = true } else { entry.respFin = true } }
         if packet.rst { if fromOriginator { entry.origRst = true } else { entry.respRst = true } }
     }
 
@@ -392,15 +414,17 @@ public struct FlowTable {
             // UDP/ICMP/other: a reply seen means the exchange completed.
             return entry.respPackets > 0 ? .finished : .attempted
         }
-        let established = entry.origSyn && entry.respSynAck
         if !entry.origSyn && !entry.respSynAck { return .other }  // midstream
-        if entry.origSyn && !entry.respSynAck {
+        // Data or a FIN from the responder shows the handshake completed even
+        // when the capture missed the SYN-ACK.
+        let answered = entry.respSynAck || entry.respBytes > 0 || entry.respFin
+        if !answered {
             if entry.respRst { return .rejected }
             if entry.origRst { return .resetBeforeEstablished }
             if entry.origFin { return .halfOpenClose }
             return .attempted
         }
-        if established && entry.origFin && entry.respFin { return .finished }
+        if entry.origFin && entry.respFin { return .finished }
         if entry.origRst { return .resetByOriginator }
         if entry.respRst { return .resetByResponder }
         return .established  // established, not cleanly closed
@@ -436,13 +460,16 @@ public struct FlowTable {
     }
 
     private mutating func recordClosed(
-        key: FlowKey, uid: String, sequence: TCPSequenceTracker?, at now: Date
+        key: FlowKey, uid: String, initiator: FlowEndpoint, sequence: TCPSequenceTracker?,
+        at now: Date
     ) {
         guard closeLinger > 0 else { return }
         if recentlyClosed.count >= configuration.maxActiveFlows {
             _ = recentlyClosed.popLRU()
         }
-        recentlyClosed.upsert(key, value: ClosedFlow(uid: uid, closedAt: now, sequence: sequence))
+        recentlyClosed.upsert(
+            key,
+            value: ClosedFlow(uid: uid, initiator: initiator, closedAt: now, sequence: sequence))
     }
 
     private func record(for entry: Entry) -> Flow {

@@ -23,14 +23,14 @@ let package = Package(
         // event types (zero SwiftPacket / zero libpcap dependencies).
         .library(name: "SwiftFlowZeek", targets: ["SwiftFlowZeek"]),
         .library(name: "SwiftFlowEVE", targets: ["SwiftFlowEVE"]),
-        // Throughput evidence for the decode-once claim (F1): DecodedSession
-        // vs. per-consumer Packet.decode on in-memory fixture frames.
+        // Times each pipeline stage alone (`stages`), and DecodedSession
+        // against per-consumer Packet.decode (`decode`).
         .executable(name: "swiftflow-bench", targets: ["swiftflow-bench"]),
     ],
     dependencies: [
-        // SwiftPacket 0.4.3: modular SwiftPacketCore (C-free),
+        // SwiftPacket 0.5.0: modular SwiftPacketCore (C-free),
         // SwiftPacketReassembly, and SwiftPacketCapture (libpcap/BPF).
-        .package(url: "https://github.com/descendency/SwiftPacket.git", from: "0.4.3"),
+        .package(url: "https://github.com/descendency/SwiftPacket.git", from: "0.5.0"),
         // Hashing/crypto on Linux (Apple platforms use CryptoKit).
         .package(url: "https://github.com/apple/swift-crypto.git", from: "3.0.0"),
     ],
@@ -68,6 +68,9 @@ let package = Package(
             name: "swiftflow-bench",
             dependencies: [
                 "SwiftFlowCore",
+                "SwiftFlowCapture",
+                "SwiftFlowZeek",
+                "SwiftFlowEVE",
                 .product(name: "SwiftPacketCore", package: "SwiftPacket"),
             ]
         ),

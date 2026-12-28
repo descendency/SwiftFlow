@@ -63,6 +63,8 @@ public struct DecodedSession {
     /// ``decode(_:)-borrowed`` borrow.
     public private(set) var captured: CapturedPacket?
     private var currentByteCount = 0
+    /// Bytes of the packet the capture's snapshot length cut off.
+    private var truncatedByteCount = 0
     /// True while `stack` aliases a ``BorrowedPacketView`` buffer; escaping
     /// payload slices are copied when materialized.
     private var isBorrowed = false
@@ -85,6 +87,7 @@ public struct DecodedSession {
     public mutating func decode(_ captured: CapturedPacket) {
         self.captured = captured
         self.currentByteCount = max(captured.data.count, captured.info.originalLength)
+        self.truncatedByteCount = currentByteCount - captured.data.count
         self.isBorrowed = false
         decoder.decode(captured, into: &stack)
     }
@@ -100,6 +103,7 @@ public struct DecodedSession {
     public mutating func decode(_ view: borrowing BorrowedPacketView) {
         self.captured = nil
         self.currentByteCount = max(view.count, view.info.originalLength)
+        self.truncatedByteCount = currentByteCount - view.count
         self.isBorrowed = true
         decoder.decode(view, into: &stack)
     }
@@ -109,6 +113,7 @@ public struct DecodedSession {
     public mutating func reset() {
         captured = nil
         currentByteCount = 0
+        truncatedByteCount = 0
         isBorrowed = false
         stack.reset()
     }
@@ -117,6 +122,30 @@ public struct DecodedSession {
     /// so returned value types never retain dangling slices.
     internal func ownedData(_ data: Data) -> Data {
         isBorrowed && !data.isEmpty ? Data(data) : data
+    }
+
+    /// Payload bytes the IP header declares that a snapshot length kept out of
+    /// the capture. Zero for complete packets, whatever their header claims.
+    private var truncatedPayloadBytes: Int {
+        guard truncatedByteCount > 0 else { return 0 }
+        let declared: Int
+        if let ip = stack.ipv4 {
+            // Offloaded segments can carry a zero length.
+            guard ip.totalLength > 0 else { return truncatedByteCount }
+            declared = ip.totalLength - ip.headerLength - ip.payload.count
+        } else if let ip = stack.ipv6 {
+            guard ip.payloadLength > 0 else { return truncatedByteCount }
+            declared = ip.payloadLength - ip.payload.count
+        } else {
+            return 0
+        }
+        return min(max(0, declared), truncatedByteCount)
+    }
+
+    /// Whether the packet is one fragment of a larger IP datagram.
+    private var isFragment: Bool {
+        if let ip = stack.ipv4 { return ip.moreFragments || ip.fragmentOffset > 0 }
+        return stack.ipv6 != nil && stack.contains(.ipv6Fragment)
     }
 
     // MARK: - Capture metadata
@@ -394,7 +423,10 @@ public struct DecodedSession {
         let ports = self.transport
         let source = FlowEndpoint(address: sourceIP, port: ports?.sourcePort ?? 0)
         let destination = FlowEndpoint(address: destinationIP, port: ports?.destinationPort ?? 0)
-        let transport = TransportProtocol(rawValue: ipProtocol.rawValue)
+        // IPv4 names an authentication header here, not the transport in it.
+        let transport: TransportProtocol =
+            stack.tcp != nil ? .tcp
+            : stack.udp != nil ? .udp : TransportProtocol(rawValue: ipProtocol.rawValue)
         return Identity(
             transport: transport, source: source, destination: destination,
             key: FlowKey(transport: transport, between: source, and: destination))
@@ -415,7 +447,7 @@ public struct DecodedSession {
             destination: identity.destination,
             transport: identity.transport,
             ipBytes: byteCount,
-            payloadBytes: transportPayload?.count ?? 0,
+            payloadBytes: transportPayload.map { $0.count + truncatedPayloadBytes } ?? 0,
             syn: flags.contains(.syn),
             ack: flags.contains(.ack),
             fin: flags.contains(.fin),
@@ -468,6 +500,7 @@ public struct DecodedSession {
             fin: tcp.fin,
             rst: tcp.rst,
             payload: ownedData(tcp.payload),
+            truncatedBytes: truncatedPayloadBytes,
             bytes: byteCount)
     }
 
@@ -512,7 +545,8 @@ public struct DecodedSession {
         // Transport checksums, paired with the innermost enclosing IP header.
         // (UDP-over-IPv4's zero "not computed" checksum is treated as valid
         // by SwiftPacket per RFC 768; UDP-over-IPv6 rejects zero per RFC 8200.)
-        if isTransportChecksumValid == false {
+        // It covers the whole datagram, so it cannot be checked from a part.
+        if truncatedPayloadBytes == 0, !isFragment, isTransportChecksumValid == false {
             if let tcp = stack.tcp {
                 note(Weird.Name.badTCPChecksum, String(format: "0x%04x", tcp.checksum))
             } else if let udp = stack.udp {

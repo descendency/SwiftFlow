@@ -76,6 +76,7 @@ public struct TCPReassembler: Sendable {
     }
 
     private struct ClosedConnection: Sendable {
+        let id: TCPConnectionID
         let sequence: TCPSequenceTracker
         var closedAt: Date
     }
@@ -83,7 +84,7 @@ public struct TCPReassembler: Sendable {
     private enum Outcome {
         case open
         /// The connection ended; its sequence facts identify stragglers.
-        case closed(TCPSequenceTracker)
+        case closed(TCPConnectionID, TCPSequenceTracker)
         /// The segment is the SYN of a new connection on the same 4-tuple.
         case superseded
     }
@@ -135,9 +136,9 @@ public struct TCPReassembler: Sendable {
             open(segment, at: now, into: &events)
             outcome = receive(segment, at: now, into: &events)
         }
-        if case .closed(let sequence)? = outcome {
+        if case .closed(let id, let sequence)? = outcome {
             connections.remove(segment.key)
-            recordClosed(segment.key, sequence, at: now)
+            recordClosed(segment.key, id, sequence, at: now)
         }
         return events
     }
@@ -163,23 +164,23 @@ public struct TCPReassembler: Sendable {
 
             if segment.rst {
                 connection.close(.reset, into: &events)
-                return .closed(connection.sequence)
+                return .closed(connection.id, connection.sequence)
             }
             connection.sequence.note(
                 fromA: isFromA, sequence: segment.sequence,
-                payloadCount: segment.payload.count, syn: segment.syn)
+                payloadCount: segment.wireCount, syn: segment.syn)
 
             let id = connection.id
             if segment.source == id.client {
                 connection.clientStream.process(
                     seq: segment.sequence, syn: segment.syn, fin: segment.fin,
-                    payload: segment.payload,
+                    payload: segment.payload, truncatedBytes: segment.truncatedBytes,
                     maxBuffer: maxBuffer, overlapPolicy: overlapPolicy
                 ) { Connection.append($0, id, .clientToServer, to: &events) }
             } else {
                 connection.serverStream.process(
                     seq: segment.sequence, syn: segment.syn, fin: segment.fin,
-                    payload: segment.payload,
+                    payload: segment.payload, truncatedBytes: segment.truncatedBytes,
                     maxBuffer: maxBuffer, overlapPolicy: overlapPolicy
                 ) { Connection.append($0, id, .serverToClient, to: &events) }
             }
@@ -187,21 +188,28 @@ public struct TCPReassembler: Sendable {
                 return .open
             }
             connection.close(.finished, into: &events)
-            return .closed(connection.sequence)
+            return .closed(connection.id, connection.sequence)
         }
     }
 
     private mutating func open(
         _ segment: TCPSegmentView, at now: Date, into events: inout [TCPStreamEvent]
     ) {
-        recentlyClosed.remove(segment.key)
+        let previous = recentlyClosed.remove(segment.key)
         if connections.count >= configuration.maxActiveConnections,
             var evicted = connections.popLRU()?.value
         {
             evicted.close(.timedOut, into: &events)
         }
-        let (client, server) = endpoints(for: segment)
-        let id = TCPConnectionID(client: client, server: server)
+        let id: TCPConnectionID
+        if let previous, !segment.syn, now.timeIntervalSince(previous.closedAt) <= closeLinger {
+            // More data after a close that did not end the connection (a
+            // forged RST, say): the same two sides keep their roles.
+            id = previous.id
+        } else {
+            let (client, server) = endpoints(for: segment)
+            id = TCPConnectionID(client: client, server: server)
+        }
         connections.upsert(segment.key, value: Connection(id: id, lastActivity: now))
         connectionsOpened += 1
         events.append(.opened(id))
@@ -215,7 +223,7 @@ public struct TCPReassembler: Sendable {
         else { return false }
         return closed.sequence.isStraggler(
             fromA: segment.source == segment.key.a, sequence: segment.sequence,
-            payloadCount: segment.payload.count,
+            payloadCount: segment.wireCount,
             syn: segment.syn, ack: segment.ack, rst: segment.rst)
     }
 
@@ -271,13 +279,13 @@ public struct TCPReassembler: Sendable {
     }
 
     private mutating func recordClosed(
-        _ key: FlowKey, _ sequence: TCPSequenceTracker, at now: Date
+        _ key: FlowKey, _ id: TCPConnectionID, _ sequence: TCPSequenceTracker, at now: Date
     ) {
         guard closeLinger > 0 else { return }
         if recentlyClosed.count >= configuration.maxActiveConnections {
             _ = recentlyClosed.popLRU()
         }
-        recentlyClosed.upsert(key, value: ClosedConnection(sequence: sequence, closedAt: now))
+        recentlyClosed.upsert(key, value: ClosedConnection(id: id, sequence: sequence, closedAt: now))
     }
 
     /// Assigns client/server from the handshake: the SYN (without ACK) sender

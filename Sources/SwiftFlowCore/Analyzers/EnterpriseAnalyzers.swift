@@ -451,7 +451,7 @@ public struct KerberosConnectionAnalyzer: ProtocolAnalyzer {
                 return []
             }
             while let (frame, consumed) = Self.popTCPFrame(&clientBuffer) {
-                if let msg = KerberosMessage.parse(frame), pending.count < 128 {
+                if let msg = KerberosMessage.parseChecked(frame), pending.count < 128 {
                     pending.append(PendingReq(message: msg, start: now, bytesOut: consumed))
                 }
             }
@@ -465,7 +465,7 @@ public struct KerberosConnectionAnalyzer: ProtocolAnalyzer {
             }
             var out: [Transaction] = []
             while let (frame, consumed) = Self.popTCPFrame(&serverBuffer) {
-                guard let msg = KerberosMessage.parse(frame) else { continue }
+                guard let msg = KerberosMessage.parseChecked(frame) else { continue }
                 let req = pending.isEmpty ? nil : pending.removeFirst()
                 out.append(
                     Self.buildTransaction(
@@ -610,7 +610,7 @@ extension DecodedSession {
             let key = flowKey,
             let src = sourceEndpoint,
             let dst = destinationEndpoint,
-            let msg = KerberosMessage.parse(udp.payload)
+            let msg = KerberosMessage.parseChecked(udp.payload)
         else { return nil }
         return KerberosUDPSample(
             flowKey: key,
@@ -776,7 +776,7 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer {
             // Whatever follows StartTLS is left for the TLS analyzer until the
             // server answers.
             while !clientBuffer.isEmpty, !pendingByID.values.contains(where: \.isStartTLS) {
-                guard let msg = LDAPMessage.parse(clientBuffer.unread) else {
+                guard let msg = LDAPMessage.parseChecked(clientBuffer.unread) else {
                     if Self.skipUnparsedElement(in: &clientBuffer) { continue }
                     break
                 }
@@ -805,7 +805,7 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer {
             }
             var out: [Transaction] = []
             while !serverBuffer.isEmpty {
-                guard let msg = LDAPMessage.parse(serverBuffer.unread) else {
+                guard let msg = LDAPMessage.parseChecked(serverBuffer.unread) else {
                     if Self.skipUnparsedElement(in: &serverBuffer) { continue }
                     break
                 }

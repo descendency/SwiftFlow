@@ -168,7 +168,7 @@ public struct SMTPConnectionAnalyzer: ProtocolAnalyzer {
                 mailFrom = nil
                 rcptTo.removeAll()
             case "BDAT":
-                chunkBytesRemaining = arg.split(separator: " ").first.flatMap { Int($0) } ?? 0
+                chunkBytesRemaining = arg.split(separator: " ").first.flatMap { Int($0) }.map { max(0, $0) } ?? 0
             default:
                 break
             }

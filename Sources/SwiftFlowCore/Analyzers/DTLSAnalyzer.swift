@@ -83,19 +83,24 @@ public struct DTLSSample: Sendable {
     public let destinationEndpoint: FlowEndpoint
     public let message: DTLSMessageView
     public let bytes: Int
+    /// The UID of the flow the packet belongs to, when known. A transaction can
+    /// outlive its flow record, so the UID is taken when the packet arrives.
+    public var uid: String?
 
     public init(
         flowKey: FlowKey,
         sourceEndpoint: FlowEndpoint,
         destinationEndpoint: FlowEndpoint,
         message: DTLSMessageView,
-        bytes: Int
+        bytes: Int,
+        uid: String? = nil
     ) {
         self.flowKey = flowKey
         self.sourceEndpoint = sourceEndpoint
         self.destinationEndpoint = destinationEndpoint
         self.message = message
         self.bytes = bytes
+        self.uid = uid
     }
 }
 
@@ -292,6 +297,7 @@ public struct DTLSConnectionTracker: Sendable {
     private struct FlowState: Sendable {
         let client: FlowEndpoint
         let server: FlowEndpoint
+        let uid: String?
         var start: Duration
         var lastSeen: Duration
         var bytesOut: Int
@@ -361,6 +367,7 @@ public struct DTLSConnectionTracker: Sendable {
         var state = FlowState(
             client: sample.sourceEndpoint,
             server: sample.destinationEndpoint,
+            uid: sample.uid,
             start: now,
             lastSeen: now,
             bytesOut: sample.bytes,
@@ -576,6 +583,7 @@ public struct DTLSConnectionTracker: Sendable {
             response: response,
             bytesOut: state.bytesOut,
             bytesIn: state.bytesIn,
+            uid: state.uid,
             buffers: buffers
         )
         tx.certificates = state.certificates

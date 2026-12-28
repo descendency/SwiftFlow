@@ -43,17 +43,22 @@ public struct DNSSample: Sendable {
     public let sourceEndpoint: FlowEndpoint
     public let message: DNSMessageView
     public let bytes: Int
+    /// The UID of the flow the packet belongs to, when known. A transaction can
+    /// outlive its flow record, so the UID is taken when the packet arrives.
+    public var uid: String?
 
     public init(
         flowKey: FlowKey,
         sourceEndpoint: FlowEndpoint,
         message: DNSMessageView,
-        bytes: Int
+        bytes: Int,
+        uid: String? = nil
     ) {
         self.flowKey = flowKey
         self.sourceEndpoint = sourceEndpoint
         self.message = message
         self.bytes = bytes
+        self.uid = uid
     }
 }
 
@@ -181,6 +186,7 @@ public struct DNSTransactionTracker: Sendable {
         let transport: TransportProtocol
         let query: String?
         let queryName: String?
+        let uid: String?
         var bytesOut: Int
         var requestTime: Duration
     }
@@ -234,6 +240,7 @@ public struct DNSTransactionTracker: Sendable {
                         transport: sample.flowKey.transport,
                         query: sample.message.questionSummary,
                         queryName: sample.message.queryName,
+                        uid: sample.uid,
                         bytesOut: sample.bytes,
                         requestTime: now
                     ))
@@ -304,6 +311,7 @@ public struct DNSTransactionTracker: Sendable {
             response: response.message.responseSummary,
             bytesOut: request.bytesOut,
             bytesIn: response.bytes,
+            uid: request.uid,
             buffers: queryBuffer(request.queryName)
         )
         event.dnsAnswers = response.message.answers
@@ -323,6 +331,7 @@ public struct DNSTransactionTracker: Sendable {
             response: nil,
             bytesOut: request.bytesOut,
             bytesIn: 0,
+            uid: request.uid,
             buffers: queryBuffer(request.queryName)
         )
     }
@@ -348,6 +357,7 @@ public struct DNSTransactionTracker: Sendable {
             response: response.message.responseSummary,
             bytesOut: 0,
             bytesIn: response.bytes,
+            uid: response.uid,
             buffers: queryBuffer(response.message.queryName)
         )
         event.dnsAnswers = response.message.answers
