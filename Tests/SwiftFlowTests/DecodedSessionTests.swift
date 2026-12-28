@@ -21,6 +21,20 @@ struct SeededRNG: RandomNumberGenerator {
 /// with `Packet.decode`.
 @Suite("DecodedSession")
 struct DecodedSessionTests {
+    @Test("A copy of a session keeps its packet when the original moves on")
+    func copiesAreIndependent() throws {
+        var session = DecodedSession()
+        session.decode(PcapFixture.captured(PcapFixture.dnsQueryFrame()))
+        let dns = session
+        session.decode(PcapFixture.captured(PcapFixture.tcpFrame(fromClient: true, seq: 7, flags: .init(syn: true))))
+        #expect(session.tcp?.sequenceNumber == 7 && session.dnsSample == nil)
+        #expect(dns.tcp == nil && dns.dnsSample != nil)
+        let tcp = session
+        session.reset()
+        #expect(session.tcp == nil && session.flowKey == nil && session.timestamp == nil)
+        #expect(tcp.tcp?.sequenceNumber == 7 && tcp.flowKey?.transport == .tcp)
+    }
+
     @Test("A TCP frame exposes the transport and flow views")
     func tcpViews() {
         let frame = PcapFixture.tcpFrame(

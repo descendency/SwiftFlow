@@ -57,7 +57,12 @@ public struct TransportView: Sendable {
 /// single-serial-task discipline SwiftBeat's collectors follow.
 public struct DecodedSession {
     private let decoder: StackDecoder
-    private var stack = DecodedStack()
+    private var storage = StackStorage()
+    /// The decoded layers of the current packet. The stack is over a kilobyte,
+    /// and calling a method of it, or of a struct that contains it, copies all
+    /// of it. So it is kept outside this struct, and what runs for every packet
+    /// reads its stored properties only.
+    private var stack: UnsafeMutablePointer<DecodedStack> { storage.stack }
     /// The packet the current views describe when decoded from an owned
     /// ``CapturedPacket``; `nil` before the first decode or during a zero-copy
     /// ``decode(_:)-borrowed`` borrow.
@@ -89,7 +94,8 @@ public struct DecodedSession {
         self.currentByteCount = max(captured.data.count, captured.info.originalLength)
         self.truncatedByteCount = currentByteCount - captured.data.count
         self.isBorrowed = false
-        decoder.decode(captured, into: &stack)
+        makeUnique()
+        decoder.decode(captured, into: &stack.pointee)
     }
 
     /// Zero-copy decode of a borrowed ``BorrowedPacketView`` (from
@@ -105,7 +111,8 @@ public struct DecodedSession {
         self.currentByteCount = max(view.count, view.info.originalLength)
         self.truncatedByteCount = currentByteCount - view.count
         self.isBorrowed = true
-        decoder.decode(view, into: &stack)
+        makeUnique()
+        decoder.decode(view, into: &stack.pointee)
     }
 
     /// Clears the underlying stack so no borrowed buffer slices remain
@@ -115,7 +122,14 @@ public struct DecodedSession {
         currentByteCount = 0
         truncatedByteCount = 0
         isBorrowed = false
-        stack.reset()
+        makeUnique()
+        stack.pointee.reset()
+    }
+
+    /// Leaves the current packet to any copy of this session, which still
+    /// describes it.
+    private mutating func makeUnique() {
+        if !isKnownUniquelyReferenced(&storage) { storage = StackStorage() }
     }
 
     /// Copies `data` when the current stack aliases a borrowed receive buffer
@@ -129,11 +143,11 @@ public struct DecodedSession {
     private var truncatedPayloadBytes: Int {
         guard truncatedByteCount > 0 else { return 0 }
         let declared: Int
-        if let ip = stack.ipv4 {
+        if let ip = stack.pointee.ipv4 {
             // Offloaded segments can carry a zero length.
             guard ip.totalLength > 0 else { return truncatedByteCount }
             declared = ip.totalLength - ip.headerLength - ip.payload.count
-        } else if let ip = stack.ipv6 {
+        } else if let ip = stack.pointee.ipv6 {
             guard ip.payloadLength > 0 else { return truncatedByteCount }
             declared = ip.payloadLength - ip.payload.count
         } else {
@@ -144,8 +158,8 @@ public struct DecodedSession {
 
     /// Whether the packet is one fragment of a larger IP datagram.
     private var isFragment: Bool {
-        if let ip = stack.ipv4 { return ip.moreFragments || ip.fragmentOffset > 0 }
-        return stack.ipv6 != nil && stack.contains(.ipv6Fragment)
+        if let ip = stack.pointee.ipv4 { return ip.moreFragments || ip.fragmentOffset > 0 }
+        return stack.pointee.ipv6 != nil && stack.pointee.layerTypes.contains(.ipv6Fragment)
     }
 
     // MARK: - Capture metadata
@@ -153,12 +167,12 @@ public struct DecodedSession {
     /// Exact capture timestamp in nanoseconds since the Unix epoch
     /// (SwiftPacket 0.4's lossless `CaptureInfo.timestampNanoseconds`).
     public var timestampNanoseconds: Int64? {
-        stack.timestampNanoseconds ?? captured?.info.timestampNanoseconds
+        stack.pointee.captureInfo?.timestampNanoseconds ?? captured?.info.timestampNanoseconds
     }
 
     /// The packet's capture timestamp as a Foundation `Date`.
     public var timestamp: Date? {
-        stack.timestamp ?? captured?.info.timestamp
+        stack.pointee.captureInfo?.timestamp ?? captured?.info.timestamp
     }
 
     /// On-wire byte count of the packet, which exceeds the captured bytes when
@@ -167,55 +181,69 @@ public struct DecodedSession {
 
     // MARK: - Layer views (typed slots, no boxing)
 
-    public var ethernet: Ethernet? { stack.ethernet }
+    public var ethernet: Ethernet? { stack.pointee.ethernet }
     /// Outermost 802.1Q / 802.1ad VLAN tag (non-boxing fast slot).
-    public var vlan: Dot1Q? { stack.vlan }
+    public var vlan: Dot1Q? { stack.pointee.vlan }
     /// Inner 802.1Q VLAN tag for Q-in-Q frames (non-boxing fast slot).
-    public var innerVLAN: Dot1Q? { stack.innerVLAN }
+    public var innerVLAN: Dot1Q? { stack.pointee.innerVLAN }
     /// All decoded 802.1Q / 802.1ad VLAN tags, outermost first.
-    public var vlans: [Dot1Q] { stack.vlans }
+    public var vlans: [Dot1Q] { stack.pointee.vlans }
     /// Linux cooked capture v1 (`DLT_LINUX_SLL`) fast slot.
-    public var linuxSLL: LinuxSLL? { stack.linuxSLL }
+    public var linuxSLL: LinuxSLL? { stack.pointee.linuxSLL }
     /// Linux cooked capture v2 (`DLT_LINUX_SLL2`) fast slot.
-    public var linuxSLL2: LinuxSLL2? { stack.linuxSLL2 }
+    public var linuxSLL2: LinuxSLL2? { stack.pointee.linuxSLL2 }
     /// The IPv4 layer (populated directly into its typed slot, including for
     /// `LinkType.raw` defragmented datagrams and tunneled inner headers).
-    public var ipv4: IPv4? { stack.ipv4 }
+    public var ipv4: IPv4? { stack.pointee.ipv4 }
     /// The IPv6 layer (see ``ipv4``).
-    public var ipv6: IPv6? { stack.ipv6 }
+    public var ipv6: IPv6? { stack.pointee.ipv6 }
     /// Outermost tunnel IPv4 header when an encapsulated inner IP packet was
     /// decoded (GRE, VXLAN, Geneve, L2TP, GTPv1, IP-in-IP, 6in4, etc.).
-    public var outerIPv4: IPv4? { stack.outerIPv4 }
+    public var outerIPv4: IPv4? { stack.pointee.outerIPv4 }
     /// Outermost tunnel IPv6 header when an encapsulated inner IP packet was
     /// decoded.
-    public var outerIPv6: IPv6? { stack.outerIPv6 }
+    public var outerIPv6: IPv6? { stack.pointee.outerIPv6 }
     /// Whether an outer tunnel IP header was decoded alongside an inner IP packet.
-    public var isTunneled: Bool { stack.isTunneled }
-    public var tcp: TCP? { stack.tcp }
-    public var udp: UDP? { stack.udp }
-    public var icmpv4: ICMPv4? { stack.icmpv4 }
-    public var icmpv6: ICMPv6? { stack.icmpv6 }
-    public var arp: ARP? { stack.arp }
+    public var isTunneled: Bool {
+        stack.pointee.outerIPv4 != nil || stack.pointee.outerIPv6 != nil
+    }
+    public var tcp: TCP? { stack.pointee.tcp }
+    public var udp: UDP? { stack.pointee.udp }
+    public var icmpv4: ICMPv4? { stack.pointee.icmpv4 }
+    public var icmpv6: ICMPv6? { stack.pointee.icmpv6 }
+    public var arp: ARP? { stack.pointee.arp }
     /// The trailing opaque payload, if the packet ended in undecoded bytes.
-    public var payload: Payload? { stack.payload }
+    public var payload: Payload? { stack.pointee.payload }
     /// A decode failure, if one stopped the chain.
-    public var decodeFailure: DecodeFailure? { stack.decodeFailure }
+    public var decodeFailure: DecodeFailure? { stack.pointee.decodeFailure }
     /// The layer type whose decoder failed, if a failure stopped the chain.
-    public var failedLayerType: LayerType? { stack.failedLayerType }
+    public var failedLayerType: LayerType? { stack.pointee.failedLayerType }
     /// The innermost (highest) decoded layer type, if any.
-    public var topLayerType: LayerType? { stack.topLayerType }
+    public var topLayerType: LayerType? { stack.pointee.layerTypes.last }
     /// Layers without a fast slot (DNS, QUIC, DTLS, tunnels, …), decoded
     /// through the registry fallback, outermost first.
-    public var overflow: [any Layer] { stack.overflow }
+    public var overflow: [any Layer] { stack.pointee.overflow }
     /// The layer types decoded, outermost first.
-    public var layerTypes: [LayerType] { stack.layerTypes }
+    public var layerTypes: [LayerType] { stack.pointee.layerTypes }
     /// A compact one-line summary, e.g. `"Ethernet | IPv4 | TCP"`.
-    public var summary: String { stack.summary }
+    public var summary: String { stack.pointee.summary }
 
     /// A layer of the requested type from wherever it decoded: the fast slots
     /// first, then the boxed overflow (e.g. `session.layer(DNS.self)`).
     public func layer<L: Layer>(_ type: L.Type) -> L? {
-        stack.layer(L.self)
+        stack.pointee.layer(L.self)
+    }
+
+    /// Whether the packet has any layer without a slot. Most have none, and
+    /// need not look for one.
+    var hasOverflowLayers: Bool { !stack.pointee.overflow.isEmpty }
+
+    /// ``layer(_:)`` for a type that has no slot.
+    func overflowLayer<L: Layer>(_ type: L.Type) -> L? {
+        for candidate in stack.pointee.overflow where Swift.type(of: candidate) == L.self {
+            return candidate as? L
+        }
+        return nil
     }
 
     // MARK: - Network views
@@ -223,14 +251,14 @@ public struct DecodedSession {
     /// The IP protocol number from whichever IP layer is present — walking
     /// past IPv6 extension headers and preferring the innermost IP header in
     /// tunneled packets (e.g. 6in4, IP-in-IP).
-    public var ipProtocol: IPProtocol? { stack.ipProtocol }
+    public var ipProtocol: IPProtocol? { stack.pointee.ipProtocol }
 
     /// IPv4 TTL or IPv6 hop limit (matching the innermost IP layer when
     /// tunneled).
-    public var ttl: UInt8? { stack.ipTTL }
+    public var ttl: UInt8? { stack.pointee.ipTTL }
 
     /// IPv4 TTL or IPv6 hop limit of the outer tunnel IP header, if tunneled.
-    public var outerTTL: UInt8? { stack.outerIPTTL }
+    public var outerTTL: UInt8? { stack.pointee.outerIPTTL }
 
     /// The packet's source IP as SwiftFlow's neutral address type (preferring
     /// the innermost IP layer in tunnels).
@@ -243,10 +271,10 @@ public struct DecodedSession {
     /// Both addresses of the innermost IP layer. The stack keeps only that one
     /// in its two slots; an outer header moves to its own.
     private var addresses: (source: IPAddress, destination: IPAddress)? {
-        if let source = stack.ipv4?.sourceAddress, let destination = stack.ipv4?.destinationAddress {
+        if let source = stack.pointee.ipv4?.sourceAddress, let destination = stack.pointee.ipv4?.destinationAddress {
             return (IPAddress(source), IPAddress(destination))
         }
-        if let source = stack.ipv6?.sourceAddress, let destination = stack.ipv6?.destinationAddress {
+        if let source = stack.pointee.ipv6?.sourceAddress, let destination = stack.pointee.ipv6?.destinationAddress {
             return (IPAddress(source), IPAddress(destination))
         }
         return nil
@@ -254,14 +282,14 @@ public struct DecodedSession {
 
     /// The outer tunnel source IP address, if the packet is tunneled.
     public var outerSourceAddress: IPAddress? {
-        (stack.outerIPv4?.sourceAddress).map { IPAddress($0) }
-            ?? (stack.outerIPv6?.sourceAddress).map { IPAddress($0) }
+        (stack.pointee.outerIPv4?.sourceAddress).map { IPAddress($0) }
+            ?? (stack.pointee.outerIPv6?.sourceAddress).map { IPAddress($0) }
     }
 
     /// The outer tunnel destination IP address, if the packet is tunneled.
     public var outerDestinationAddress: IPAddress? {
-        (stack.outerIPv4?.destinationAddress).map { IPAddress($0) }
-            ?? (stack.outerIPv6?.destinationAddress).map { IPAddress($0) }
+        (stack.pointee.outerIPv4?.destinationAddress).map { IPAddress($0) }
+            ?? (stack.pointee.outerIPv6?.destinationAddress).map { IPAddress($0) }
     }
 
     /// Outer tunnel encapsulation metadata (`VXLAN`, `GRE`, `Geneve`, `GTPv1`,
@@ -274,19 +302,19 @@ public struct DecodedSession {
         else { return nil }
 
         let encapsulation: String
-        if stack.contains(.vxlan) {
+        if stack.pointee.layerTypes.contains(.vxlan) {
             encapsulation = "VXLAN"
-        } else if stack.contains(.gre) {
+        } else if stack.pointee.layerTypes.contains(.gre) {
             encapsulation = "GRE"
-        } else if stack.contains(.geneve) {
+        } else if stack.pointee.layerTypes.contains(.geneve) {
             encapsulation = "Geneve"
-        } else if stack.contains(.gtpv1) {
+        } else if stack.pointee.layerTypes.contains(.gtpv1) {
             encapsulation = "GTPv1"
-        } else if stack.contains(.l2tp) {
+        } else if stack.pointee.layerTypes.contains(.l2tp) {
             encapsulation = "L2TP"
-        } else if stack.contains(.etherIP) {
+        } else if stack.pointee.layerTypes.contains(.etherIP) {
             encapsulation = "EtherIP"
-        } else if stack.contains(.erspan) {
+        } else if stack.pointee.layerTypes.contains(.erspan) {
             encapsulation = "ERSPAN"
         } else if outerIPv4 != nil && ipv6 != nil {
             encapsulation = "6in4"
@@ -310,28 +338,28 @@ public struct DecodedSession {
     /// Ports, flags, and payload of the TCP, UDP, SCTP, or UDP-Lite layer;
     /// `nil` otherwise.
     public var transport: TransportView? {
-        if let tcp = stack.tcp {
+        if let tcp = stack.pointee.tcp {
             return TransportView(
                 sourcePort: tcp.sourcePort,
                 destinationPort: tcp.destinationPort,
                 flags: tcpFlags,
                 payload: tcp.payload)
         }
-        if let udp = stack.udp {
+        if let udp = stack.pointee.udp {
             return TransportView(
                 sourcePort: udp.sourcePort,
                 destinationPort: udp.destinationPort,
                 flags: nil,
                 payload: udp.payload)
         }
-        if let sctp = stack.layer(SCTP.self) {
+        if let sctp = stack.pointee.layer(SCTP.self) {
             return TransportView(
                 sourcePort: sctp.sourcePort,
                 destinationPort: sctp.destinationPort,
                 flags: nil,
                 payload: sctp.layerContents)
         }
-        if let udpLite = stack.layer(UDPLite.self) {
+        if let udpLite = stack.pointee.layer(UDPLite.self) {
             return TransportView(
                 sourcePort: udpLite.sourcePort,
                 destinationPort: udpLite.destinationPort,
@@ -343,24 +371,28 @@ public struct DecodedSession {
 
     /// ``transport``'s ports alone; zero without a transport that has them.
     private var transportPorts: (source: UInt16, destination: UInt16) {
-        if let source = stack.tcp?.sourcePort, let destination = stack.tcp?.destinationPort {
+        if let source = stack.pointee.tcp?.sourcePort, let destination = stack.pointee.tcp?.destinationPort {
             return (source, destination)
         }
-        if let source = stack.udp?.sourcePort, let destination = stack.udp?.destinationPort {
+        if let source = stack.pointee.udp?.sourcePort, let destination = stack.pointee.udp?.destinationPort {
             return (source, destination)
         }
         // SCTP and UDP-Lite have no slot of their own.
-        guard !stack.overflow.isEmpty, let transport else { return (0, 0) }
+        guard !stack.pointee.overflow.isEmpty, let transport else { return (0, 0) }
         return (transport.sourcePort, transport.destinationPort)
     }
 
     /// The L4 payload: TCP/UDP/UDP-Lite segment data, an ICMP message body,
     /// or SCTP payload.
-    public var transportPayload: Data? { stack.transportPayload }
+    public var transportPayload: Data? {
+        if let payload = stack.pointee.tcp?.payload { return payload }
+        if let payload = stack.pointee.udp?.payload { return payload }
+        return stack.pointee.transportPayload
+    }
 
     /// The TCP flag bits, or `nil` without a TCP layer.
     public var tcpFlags: TCPFlagSet? {
-        guard let tcp = stack.tcp else { return nil }
+        guard let tcp = stack.pointee.tcp else { return nil }
         var flags: TCPFlagSet = []
         if tcp.fin { flags.insert(.fin) }
         if tcp.syn { flags.insert(.syn) }
@@ -377,14 +409,14 @@ public struct DecodedSession {
     /// FoxIO JA4T TCP client fingerprint when this packet is a TCP SYN
     /// (SYN set, ACK clear); `nil` otherwise.
     public var ja4t: String? {
-        guard let tcp = stack.tcp, tcp.syn, !tcp.ack else { return nil }
+        guard let tcp = stack.pointee.tcp, tcp.syn, !tcp.ack else { return nil }
         return tcp.ja4t
     }
 
     /// FoxIO JA4TS TCP server fingerprint when this packet is a TCP SYN-ACK
     /// (both SYN and ACK set); `nil` otherwise.
     public var ja4ts: String? {
-        guard let tcp = stack.tcp, tcp.syn, tcp.ack else { return nil }
+        guard let tcp = stack.pointee.tcp, tcp.syn, tcp.ack else { return nil }
         return tcp.ja4ts
     }
 
@@ -418,14 +450,21 @@ public struct DecodedSession {
 
     /// The current packet's ``Identity``, or `nil` for non-IP traffic.
     var identity: Identity? {
-        guard let ipProtocol, let addresses else { return nil }
+        guard let addresses else { return nil }
         let ports = transportPorts
         let source = FlowEndpoint(address: addresses.source, port: ports.source)
         let destination = FlowEndpoint(address: addresses.destination, port: ports.destination)
         // IPv4 names an authentication header here, not the transport in it.
-        let transport: TransportProtocol =
-            stack.tcp != nil ? .tcp
-            : stack.udp != nil ? .udp : TransportProtocol(rawValue: ipProtocol.rawValue)
+        let transport: TransportProtocol
+        if stack.pointee.tcp != nil {
+            transport = .tcp
+        } else if stack.pointee.udp != nil {
+            transport = .udp
+        } else if let ipProtocol {
+            transport = TransportProtocol(rawValue: ipProtocol.rawValue)
+        } else {
+            return nil
+        }
         return Identity(
             transport: transport, source: source, destination: destination,
             key: FlowKey(transport: transport, between: source, and: destination))
@@ -438,8 +477,8 @@ public struct DecodedSession {
     func flowPacket(for identity: Identity) -> FlowPacket? {
         guard let timestamp else { return nil }
         let flags = tcpFlags ?? []
-        let icmp = stack.icmpv4.map { (type: $0.type, code: $0.code) }
-            ?? stack.icmpv6.map { (type: $0.type, code: $0.code) }
+        let icmp = stack.pointee.icmpv4.map { (type: $0.type, code: $0.code) }
+            ?? stack.pointee.icmpv6.map { (type: $0.type, code: $0.code) }
         return FlowPacket(
             key: identity.key,
             source: identity.source,
@@ -456,9 +495,9 @@ public struct DecodedSession {
             icmpCode: icmp?.code,
             ja4t: ja4t,
             ja4ts: ja4ts,
-            vlanIDs: stack.vlan == nil ? [] : vlans.map(\.vlanID),
-            tunnel: stack.isTunneled ? tunnelInfo : nil,
-            sequence: stack.tcp?.sequenceNumber)
+            vlanIDs: stack.pointee.vlan == nil ? [] : vlans.map(\.vlanID),
+            tunnel: isTunneled ? tunnelInfo : nil,
+            sequence: stack.pointee.tcp?.sequenceNumber)
     }
 
     /// The per-packet header summary published on the event bus, or `nil`
@@ -468,8 +507,8 @@ public struct DecodedSession {
     }
 
     func packetSummary(for identity: Identity, at time: CaptureTime) -> PacketSummary {
-        let icmp = stack.icmpv4.map { (type: $0.type, code: $0.code) }
-            ?? stack.icmpv6.map { (type: $0.type, code: $0.code) }
+        let icmp = stack.pointee.icmpv4.map { (type: $0.type, code: $0.code) }
+            ?? stack.pointee.icmpv6.map { (type: $0.type, code: $0.code) }
         return PacketSummary(
             time: time,
             source: identity.source,
@@ -488,7 +527,7 @@ public struct DecodedSession {
     public var tcpSegment: TCPSegmentView? { identity.flatMap(tcpSegment(for:)) }
 
     func tcpSegment(for identity: Identity) -> TCPSegmentView? {
-        guard let tcp = stack.tcp else { return nil }
+        guard let tcp = stack.pointee.tcp else { return nil }
         return TCPSegmentView(
             key: identity.key,
             source: identity.source,
@@ -523,7 +562,7 @@ public struct DecodedSession {
         }
 
         // A layer the decoder gave up on — malformed or truncated bytes.
-        if let failure = stack.decodeFailure {
+        if let failure = stack.pointee.decodeFailure {
             let detail: String
             if let failedLayer = failure.failedLayerType {
                 detail = "\(failedLayer.name): \(failure.reason)"
@@ -533,7 +572,7 @@ public struct DecodedSession {
             note(Weird.Name.decodeFailure, detail)
         }
 
-        if let outer = stack.outerIPv4, !outer.isChecksumValid {
+        if let outer = stack.pointee.outerIPv4, !outer.isChecksumValid {
             note(Weird.Name.badIPChecksum, String(format: "outer 0x%04x", outer.headerChecksum))
         }
 
@@ -546,19 +585,19 @@ public struct DecodedSession {
         // by SwiftPacket per RFC 768; UDP-over-IPv6 rejects zero per RFC 8200.)
         // It covers the whole datagram, so it cannot be checked from a part.
         if truncatedPayloadBytes == 0, !isFragment, isTransportChecksumValid == false {
-            if let tcp = stack.tcp {
+            if let tcp = stack.pointee.tcp {
                 note(Weird.Name.badTCPChecksum, String(format: "0x%04x", tcp.checksum))
-            } else if let udp = stack.udp {
+            } else if let udp = stack.pointee.udp {
                 note(Weird.Name.badUDPChecksum, String(format: "0x%04x", udp.checksum))
-            } else if let icmp = stack.icmpv4 {
+            } else if let icmp = stack.pointee.icmpv4 {
                 note(Weird.Name.badICMPChecksum, String(format: "0x%04x", icmp.checksum))
-            } else if let icmp6 = stack.icmpv6 {
+            } else if let icmp6 = stack.pointee.icmpv6 {
                 note(Weird.Name.badICMPChecksum, String(format: "0x%04x", icmp6.checksum))
-            } else if let sctp = stack.layer(SCTP.self) {
+            } else if let sctp = stack.pointee.layer(SCTP.self) {
                 note(Weird.Name.badSCTPChecksum, String(format: "0x%08x", sctp.checksum))
-            } else if let udpLite = stack.layer(UDPLite.self) {
+            } else if let udpLite = stack.pointee.layer(UDPLite.self) {
                 note(Weird.Name.badUDPChecksum, String(format: "0x%04x", udpLite.checksum))
-            } else if let vrrp = stack.layer(VRRP.self) {
+            } else if let vrrp = stack.pointee.layer(VRRP.self) {
                 note(Weird.Name.badVRRPChecksum, String(format: "0x%04x", vrrp.checksum))
             }
         }
@@ -571,7 +610,22 @@ public struct DecodedSession {
     /// its innermost enclosing IP addresses; `nil` when there is no checksummed
     /// transport over a recognized IP layer.
     public var isTransportChecksumValid: Bool? {
-        stack.isTransportChecksumValid
+        stack.pointee.isTransportChecksumValid
+    }
+}
+
+/// A `DecodedStack` with an address of its own.
+private final class StackStorage {
+    let stack: UnsafeMutablePointer<DecodedStack>
+
+    init() {
+        stack = .allocate(capacity: 1)
+        stack.initialize(to: DecodedStack())
+    }
+
+    deinit {
+        stack.deinitialize(count: 1)
+        stack.deallocate()
     }
 }
 

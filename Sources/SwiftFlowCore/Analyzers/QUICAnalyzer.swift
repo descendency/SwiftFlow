@@ -116,7 +116,7 @@ extension DecodedSession {
 
     /// ``quicSample`` reusing an already computed identity.
     func quicSample(for known: Identity?) -> QUICSample? {
-        guard !overflow.isEmpty, let quic = layer(QUIC.self),
+        guard hasOverflowLayers, let quic = overflowLayer(QUIC.self),
             quic.packetType == .initial,
             quic.version == QUICDecoder.version1 || quic.version == QUICDecoder.version2,
             let identity = known ?? identity

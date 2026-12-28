@@ -44,7 +44,7 @@ struct LRUMap<Key: Hashable & Sendable, Value: Sendable>: Sendable {
 
     /// Inserts or updates `key`, moving it to the most recently used place in
     /// O(1).
-    mutating func upsert(_ key: Key, hash: UInt32? = nil, value: Value) {
+    mutating func upsert(_ key: Key, hash: UInt32? = nil, value: consuming Value) {
         let hash = hash ?? Self.hash(key)
         if let index = find(key, hash) {
             let storage = unique()
@@ -271,7 +271,7 @@ private final class LRUStorage<Key: Hashable, Value>: @unchecked Sendable {
     }
 
     /// Adds a key that is not there yet. There must be room.
-    func insert(_ key: Key, _ hash: UInt32, _ value: Value) {
+    func insert(_ key: consuming Key, _ hash: UInt32, _ value: consuming Value) {
         let index: Int
         if firstFree >= 0 {
             index = Int(firstFree)

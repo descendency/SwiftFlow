@@ -118,7 +118,7 @@ extension DecodedSession {
 
     /// ``dtlsSample`` reusing an already computed identity.
     func dtlsSample(for known: Identity?) -> DTLSSample? {
-        guard !overflow.isEmpty, let dtls = layer(DTLS.self), let identity = known ?? identity else { return nil }
+        guard hasOverflowLayers, let dtls = overflowLayer(DTLS.self), let identity = known ?? identity else { return nil }
 
         let ch = dtls.clientHello
         let sh = dtls.serverHello

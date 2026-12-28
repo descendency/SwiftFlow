@@ -109,7 +109,7 @@ extension DecodedSession {
 
     /// ``dnsSample`` reusing an already computed identity.
     func dnsSample(for known: Identity?) -> DNSSample? {
-        guard !overflow.isEmpty, let dns = layer(DNS.self), let identity = known ?? identity else { return nil }
+        guard hasOverflowLayers, let dns = overflowLayer(DNS.self), let identity = known ?? identity else { return nil }
 
         return DNSSample(
             flowKey: identity.key,

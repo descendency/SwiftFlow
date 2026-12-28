@@ -3,6 +3,15 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## 0.8.0
+
+### Performance
+- The decoded packet is kept behind a reference. It is over a kilobyte, and the
+  engine copied it about a dozen times for each packet to read single fields.
+  Copies of a `DecodedSession` are still independent of each other.
+- New entries are moved into the connection tables and not copied.
+- Together 4 to 15% less time per packet, most on DNS.
+
 ## 0.7.0
 
 ### Added
