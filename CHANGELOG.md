@@ -3,6 +3,19 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## 0.7.0
+
+### Added
+- `swiftflow-bench engine` times whole-engine runs in a few seconds, to compare
+  two builds.
+
+### Performance
+- The reassembler numbers each open connection, and the engine keeps a
+  connection's analyzer, flow UID, and key together under that number. They
+  were in separate dictionaries that hashed the connection for every event.
+  18 to 19% less time where new connections dominate, 4 to 9% on other TCP
+  traffic.
+
 ## 0.6.0
 
 ### Changed

@@ -1,5 +1,14 @@
 import Foundation
 
+/// A stream event and the slot of its connection: a small number that is the
+/// connection's own from its `opened` event through its `closed` event, for
+/// a consumer to keep what it knows about the connection in an array. The next
+/// connection to open can get the same one.
+struct SlottedStreamEvent: Sendable {
+    let slot: Int
+    let event: TCPStreamEvent
+}
+
 /// The stateful TCP stream layer: tracks connections by canonical 5-tuple,
 /// identifies the client (SYN sender), reassembles both directions into
 /// ordered byte streams, and emits ``TCPStreamEvent`` lifecycle + data
@@ -49,6 +58,7 @@ public struct TCPReassembler: Sendable {
 
     private struct Connection: Sendable {
         let id: TCPConnectionID
+        let slot: Int
         var clientStream = TCPStream()
         var serverStream = TCPStream()
         var sequence = TCPSequenceTracker()
@@ -56,22 +66,41 @@ public struct TCPReassembler: Sendable {
 
         /// Delivers whatever is still held behind gaps, then ends the
         /// connection.
-        mutating func close(_ reason: StreamCloseReason, into events: inout [TCPStreamEvent]) {
+        mutating func close(_ reason: StreamCloseReason, into output: inout Output) {
             let id = id
-            clientStream.drain { Self.append($0, id, .clientToServer, to: &events) }
-            serverStream.drain { Self.append($0, id, .serverToClient, to: &events) }
-            events.append(.closed(id, reason))
+            let slot = slot
+            clientStream.drain { Self.append($0, id, slot, .clientToServer, to: &output) }
+            serverStream.drain { Self.append($0, id, slot, .serverToClient, to: &output) }
+            output.events.append(SlottedStreamEvent(slot: slot, event: .closed(id, reason)))
+            output.freeSlots.append(slot)
         }
 
         static func append(
-            _ output: StreamOutput, _ id: TCPConnectionID, _ direction: StreamDirection,
-            to events: inout [TCPStreamEvent]
+            _ produced: StreamOutput, _ id: TCPConnectionID, _ slot: Int,
+            _ direction: StreamDirection, to output: inout Output
         ) {
-            switch output {
-            case .data(let data): events.append(.data(id, direction, data))
-            case .gap(let length): events.append(.gap(id, direction, length))
-            case .finished: break  // the connection closes once both sides end
+            let event: TCPStreamEvent
+            switch produced {
+            case .data(let data): event = .data(id, direction, data)
+            case .gap(let length): event = .gap(id, direction, length)
+            case .finished: return  // the connection closes once both sides end
             }
+            output.events.append(SlottedStreamEvent(slot: slot, event: event))
+        }
+    }
+
+    /// Where events go.
+    private struct Output: Sendable {
+        var events: [SlottedStreamEvent] = []
+        /// Slots that no open connection has.
+        var freeSlots: [Int] = []
+        /// The slots given out so far are all below this.
+        var firstUnusedSlot = 0
+
+        mutating func takeSlot() -> Int {
+            if let slot = freeSlots.popLast() { return slot }
+            defer { firstUnusedSlot += 1 }
+            return firstUnusedSlot
         }
     }
 
@@ -93,6 +122,7 @@ public struct TCPReassembler: Sendable {
     private var connections = LRUMap<FlowKey, Connection>()
     private var recentlyClosed = LRUMap<FlowKey, ClosedConnection>()
     private var sweepClock = SweepClock()
+    private var output = Output()
     private let idleTimeout: Double
     private let closeLinger: Double
     private let sweepCadence: Double
@@ -123,39 +153,52 @@ public struct TCPReassembler: Sendable {
         at now: Date
     ) -> [TCPStreamEvent] {
         observe(segment, hash: LRUMap<FlowKey, Connection>.hash(segment.key), at: now)
+        return takeEvents().map(\.event)
     }
 
-    /// ``observe(_:at:)`` for a caller that has the key's hash already.
-    mutating func observe(
-        _ segment: TCPSegmentView, hash: UInt32, at now: Date
-    ) -> [TCPStreamEvent] {
-        var events: [TCPStreamEvent] = []
-        sweepIfDue(at: now, into: &events)
+    /// The events of the calls since the last one of this, in order.
+    mutating func takeEvents() -> [SlottedStreamEvent] {
+        guard !output.events.isEmpty else { return [] }
+        var events: [SlottedStreamEvent] = []
+        swap(&events, &output.events)
+        return events
+    }
 
-        var outcome = receive(segment, hash, at: now, into: &events)
+    /// Returns the memory of an array from ``takeEvents()`` once it has been
+    /// read, so that the next packet need not allocate its own.
+    mutating func recycle(_ events: consuming [SlottedStreamEvent]) {
+        guard output.events.isEmpty, events.count <= 64 else { return }
+        events.removeAll(keepingCapacity: true)
+        output.events = events
+    }
+
+    /// ``observe(_:at:)`` for a caller that has the key's hash already, and
+    /// gets the events with ``takeEvents()``.
+    mutating func observe(_ segment: TCPSegmentView, hash: UInt32, at now: Date) {
+        sweepIfDue(at: now)
+
+        var outcome = receive(segment, hash, at: now)
         if case .superseded? = outcome {
             connections.remove(segment.key, hash: hash)
             outcome = nil
         } else if outcome == nil, isStraggler(segment, hash, at: now) {
-            return events
+            return
         }
         if outcome == nil {
-            open(segment, hash, at: now, into: &events)
-            outcome = receive(segment, hash, at: now, into: &events)
+            open(segment, hash, at: now)
+            outcome = receive(segment, hash, at: now)
         }
         if case .closed(let id, let sequence)? = outcome {
             connections.remove(segment.key, hash: hash)
             recordClosed(segment.key, hash, id, sequence, at: now)
         }
-        return events
     }
 
     /// Feeds a segment to its tracked connection, or returns `nil` when there
     /// is none. The connection is mutated in place so its out-of-order
     /// buffers are never copied.
     private mutating func receive(
-        _ segment: TCPSegmentView, _ hash: UInt32, at now: Date,
-        into events: inout [TCPStreamEvent]
+        _ segment: TCPSegmentView, _ hash: UInt32, at now: Date
     ) -> Outcome? {
         let maxBuffer = configuration.maxBufferedBytesPerStream
         let overlapPolicy = configuration.overlapPolicy
@@ -165,13 +208,13 @@ public struct TCPReassembler: Sendable {
                 fromA: isFromA, sequence: segment.sequence,
                 syn: segment.syn, ack: segment.ack, rst: segment.rst)
             {
-                connection.close(.timedOut, into: &events)
+                connection.close(.timedOut, into: &output)
                 return .superseded
             }
             if now > connection.lastActivity { connection.lastActivity = now }
 
             if segment.rst {
-                connection.close(.reset, into: &events)
+                connection.close(.reset, into: &output)
                 return .closed(connection.id, connection.sequence)
             }
             connection.sequence.note(
@@ -179,36 +222,34 @@ public struct TCPReassembler: Sendable {
                 payloadCount: segment.wireCount, syn: segment.syn)
 
             let id = connection.id
+            let slot = connection.slot
             if segment.source == id.client {
                 connection.clientStream.process(
                     seq: segment.sequence, syn: segment.syn, fin: segment.fin,
                     payload: segment.payload, truncatedBytes: segment.truncatedBytes,
                     maxBuffer: maxBuffer, overlapPolicy: overlapPolicy
-                ) { Connection.append($0, id, .clientToServer, to: &events) }
+                ) { Connection.append($0, id, slot, .clientToServer, to: &output) }
             } else {
                 connection.serverStream.process(
                     seq: segment.sequence, syn: segment.syn, fin: segment.fin,
                     payload: segment.payload, truncatedBytes: segment.truncatedBytes,
                     maxBuffer: maxBuffer, overlapPolicy: overlapPolicy
-                ) { Connection.append($0, id, .serverToClient, to: &events) }
+                ) { Connection.append($0, id, slot, .serverToClient, to: &output) }
             }
             guard connection.clientStream.finished && connection.serverStream.finished else {
                 return .open
             }
-            connection.close(.finished, into: &events)
+            connection.close(.finished, into: &output)
             return .closed(connection.id, connection.sequence)
         }
     }
 
-    private mutating func open(
-        _ segment: TCPSegmentView, _ hash: UInt32, at now: Date,
-        into events: inout [TCPStreamEvent]
-    ) {
+    private mutating func open(_ segment: TCPSegmentView, _ hash: UInt32, at now: Date) {
         let previous = recentlyClosed.remove(segment.key, hash: hash)
         if connections.count >= configuration.maxActiveConnections,
             var evicted = connections.popLRU()?.value
         {
-            evicted.close(.timedOut, into: &events)
+            evicted.close(.timedOut, into: &output)
         }
         let id: TCPConnectionID
         if let previous, !segment.syn, now.timeIntervalSince(previous.closedAt) <= closeLinger {
@@ -219,9 +260,11 @@ public struct TCPReassembler: Sendable {
             let (client, server) = endpoints(for: segment)
             id = TCPConnectionID(client: client, server: server)
         }
-        connections.upsert(segment.key, hash: hash, value: Connection(id: id, lastActivity: now))
+        let slot = output.takeSlot()
+        connections.upsert(
+            segment.key, hash: hash, value: Connection(id: id, slot: slot, lastActivity: now))
         connectionsOpened += 1
-        events.append(.opened(id))
+        output.events.append(SlottedStreamEvent(slot: slot, event: .opened(id)))
     }
 
     /// Whether a segment with no tracked connection belongs to one that just
@@ -240,24 +283,27 @@ public struct TCPReassembler: Sendable {
     /// of `now`. Useful for driving timeout sweeps on quiet live captures.
     public mutating func expireIdle(at now: Date) -> [TCPStreamEvent] {
         sweepClock.noteSweep(at: now.timeIntervalSinceReferenceDate)
-        var events: [TCPStreamEvent] = []
-        expire(at: now, into: &events)
-        return events
+        expire(at: now)
+        return takeEvents().map(\.event)
     }
 
     /// Closes every remaining connection (end of capture), first delivering
     /// any bytes still held behind a gap.
     public mutating func flush(at now: Date) -> [TCPStreamEvent] {
-        var events: [TCPStreamEvent] = []
+        closeAll()
+        return takeEvents().map(\.event)
+    }
+
+    /// ``flush(at:)`` for a caller that gets the events with ``takeEvents()``.
+    mutating func closeAll() {
         for var connection in connections.values {
-            connection.close(.captureEnded, into: &events)
+            connection.close(.captureEnded, into: &output)
         }
         connections.removeAll()
         recentlyClosed.removeAll()
-        return events
     }
 
-    private mutating func sweepIfDue(at now: Date, into events: inout [TCPStreamEvent]) {
+    private mutating func sweepIfDue(at now: Date) {
         switch sweepClock.tick(
             at: now.timeIntervalSinceReferenceDate, interval: sweepCadence, timeout: idleTimeout)
         {
@@ -269,10 +315,10 @@ public struct TCPReassembler: Sendable {
             connections.updateAll { $0.lastActivity = min($0.lastActivity, now) }
             recentlyClosed.updateAll { $0.closedAt = min($0.closedAt, now) }
         }
-        expire(at: now, into: &events)
+        expire(at: now)
     }
 
-    private mutating func expire(at now: Date, into events: inout [TCPStreamEvent]) {
+    private mutating func expire(at now: Date) {
         let disorder = sweepClock.disorder(
             sweepingAt: now.timeIntervalSinceReferenceDate,
             horizon: max(idleTimeout, closeLinger))
@@ -280,7 +326,7 @@ public struct TCPReassembler: Sendable {
             now.timeIntervalSince($0.lastActivity)
         }
         for var connection in idle {
-            connection.close(.timedOut, into: &events)
+            connection.close(.timedOut, into: &output)
         }
         _ = recentlyClosed.removeIdle(longerThan: closeLinger, disorder: disorder) {
             now.timeIntervalSince($0.closedAt)

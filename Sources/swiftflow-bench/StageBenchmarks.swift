@@ -311,6 +311,26 @@ func loopEngine(_ name: String, seconds: Double) async throws {
     }
 }
 
+/// Prints the fastest whole-engine run of each workload in nanoseconds per
+/// packet, taking `seconds` for each. Quick enough to alternate two builds.
+func timeEngine(only name: String?, seconds: Double) async throws {
+    for workload in Workload.allCases where name == nil || workload.rawValue == name {
+        let packets = workload.packets
+        let source = PacketArray(packets)
+        let clock = ContinuousClock()
+        let end = clock.now + .seconds(seconds)
+        var best = Duration.seconds(1_000_000)
+        repeat {
+            let engine = FlowEngine(analyzers: registry(), configuration: configuration())
+            let start = clock.now
+            _ = try await engine.run(source, bus: FlowEventBus())
+            best = min(best, clock.now - start)
+        } while clock.now < end
+        let nanoseconds = best / .nanoseconds(1) / Double(packets.count)
+        print(workload.rawValue + "\t" + String(format: "%.1f", nanoseconds))
+    }
+}
+
 /// Prints a hash of everything the pipeline reports for each workload, as Zeek
 /// and EVE lines. Two builds that print the same hashes report the same.
 func fingerprintOutput() async throws {

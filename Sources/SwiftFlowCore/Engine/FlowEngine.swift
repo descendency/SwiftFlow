@@ -125,13 +125,26 @@ public struct FlowEngine: Sendable {
         var dtlsTracker: DTLSConnectionTracker
         var analyzers: AnalyzerRegistry
         var summary = Summary()
-        /// The flow UID of each open TCP connection. A connection's last
-        /// transactions can arrive after its flow has expired, or once a new
-        /// flow has taken over its key, when looking the UID up by key would
-        /// find nothing or the wrong flow.
-        var connectionUIDs: [TCPConnectionID: String] = [:]
+        /// What is known about each open TCP connection, by the slot that the
+        /// reassembler gave it.
+        var connections: [Connection] = []
         let configuration: Configuration
         let bus: FlowEventBus
+
+        struct Connection {
+            var analysis = ConnectionAnalysis()
+            var flow: FlowReference?
+        }
+
+        /// The flow that something belongs to.
+        struct FlowReference {
+            let key: FlowKey
+            let hash: UInt32
+            /// A connection's last transactions can arrive after its flow has
+            /// expired, or once a new flow has taken over its key, when looking
+            /// the UID up by key would find nothing or the wrong flow.
+            let uid: String?
+        }
 
         init(analyzers: AnalyzerRegistry, configuration: Configuration, bus: FlowEventBus) {
             var decoders = configuration.decoders
@@ -212,9 +225,12 @@ public struct FlowEngine: Sendable {
             }
 
             if let identity, let segment = session.tcpSegment(for: identity) {
-                for streamEvent in reassembler.observe(segment, hash: hash, at: time.wallClock) {
-                    process(streamEvent, at: time, pendingClosedFlows: &closedFlows)
+                reassembler.observe(segment, hash: hash, at: time.wallClock)
+                let events = reassembler.takeEvents()
+                for event in events {
+                    process(event, at: time, pendingClosedFlows: &closedFlows)
                 }
+                reassembler.recycle(events)
             }
 
             for flow in closedFlows.flows {
@@ -230,8 +246,9 @@ public struct FlowEngine: Sendable {
         mutating func flush() -> Summary {
             let end = clock.end
             var noPendingClosed = ClosedFlows()
-            for streamEvent in reassembler.flush(at: end.wallClock) {
-                process(streamEvent, at: end, pendingClosedFlows: &noPendingClosed)
+            reassembler.closeAll()
+            for event in reassembler.takeEvents() {
+                process(event, at: end, pendingClosedFlows: &noPendingClosed)
             }
             for transaction in dnsTracker.flush(at: end.offset) {
                 publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
@@ -254,48 +271,56 @@ public struct FlowEngine: Sendable {
         /// Publishes one reassembler event and whatever the connection's
         /// analyzer makes of it.
         private mutating func process(
-            _ event: TCPStreamEvent,
+            _ slotted: SlottedStreamEvent,
             at time: CaptureTime,
             pendingClosedFlows: inout ClosedFlows
         ) {
+            let slot = slotted.slot
+            let event = slotted.event
             if configuration.streamEvents {
                 bus.publish(.stream(event, time))
             }
-            let id: TCPConnectionID
-            switch event {
-            case .opened(let opened):
-                id = opened
-                connectionUIDs[id] = flows.uid(
-                    for: FlowKey(transport: .tcp, between: id.client, and: id.server))
-            case .data(let connection, _, _), .closed(let connection, _):
-                id = connection
-            case .gap(let connection, _, let length):
-                id = connection
-                if configuration.weirdDetection {
-                    summary.weirds += 1
-                    bus.publish(
-                        .weird(
-                            FlowEngine.gapWeird(id, length, uid: connectionUIDs[id], at: time)))
+            let id = event.connection
+            guard let streamEvent = event.streamEvent else {
+                let key = FlowKey(transport: .tcp, between: id.client, and: id.server)
+                let hash = LRUMap<FlowKey, Bool>.hash(key)
+                let connection = Connection(
+                    analysis: analyzers.analysis(of: id),
+                    flow: FlowReference(key: key, hash: hash, uid: flows.uid(for: key, hash: hash)))
+                if slot == connections.count {
+                    connections.append(connection)
+                } else {
+                    connections[slot] = connection
                 }
+                return
             }
-            for transaction in analyzers.observe(event, at: time.offset) {
+            if case .gap(_, let length) = streamEvent, configuration.weirdDetection {
+                summary.weirds += 1
+                bus.publish(
+                    .weird(
+                        FlowEngine.gapWeird(id, length, uid: connections[slot].flow?.uid, at: time)))
+            }
+            // In place: copying the analyzer out would copy its buffers.
+            let transactions = analyzers.advance(
+                &connections[slot].analysis, of: id, with: streamEvent, at: time.offset)
+            for transaction in transactions {
                 publishTransaction(
-                    transaction, uid: connectionUIDs[id], at: time,
+                    transaction, of: connections[slot].flow, at: time,
                     pendingClosedFlows: &pendingClosedFlows)
             }
-            if case .closed = event { connectionUIDs.removeValue(forKey: id) }
+            if case .closed = streamEvent { connections[slot] = Connection() }
         }
 
-        /// - Parameter uid: the owning flow's UID when the caller knows it;
-        ///   otherwise the transaction's own, or the one of its 5-tuple.
+        /// - Parameter flow: the owning flow when the caller knows it;
+        ///   otherwise it is found by the transaction's UID or 5-tuple.
         private mutating func publishTransaction(
             _ transaction: Transaction,
-            uid: String? = nil,
+            of flow: FlowReference? = nil,
             at time: CaptureTime,
             pendingClosedFlows: inout ClosedFlows
         ) {
             let stamped = stampAndNote(
-                transaction, uid: uid, pendingClosedFlows: &pendingClosedFlows)
+                transaction, of: flow, pendingClosedFlows: &pendingClosedFlows)
             summary.transactions += 1
             bus.publish(.transaction(stamped, time))
 
@@ -332,15 +357,21 @@ public struct FlowEngine: Sendable {
 
         private mutating func stampAndNote(
             _ transaction: Transaction,
-            uid: String?,
+            of flow: FlowReference?,
             pendingClosedFlows: inout ClosedFlows
         ) -> Transaction {
-            let key = FlowKey(
-                transport: transaction.transport,
-                between: transaction.client, and: transaction.server)
-            let hash = LRUMap<FlowKey, Bool>.hash(key)
+            let key: FlowKey
+            let hash: UInt32
+            if let flow {
+                (key, hash) = (flow.key, flow.hash)
+            } else {
+                key = FlowKey(
+                    transport: transaction.transport,
+                    between: transaction.client, and: transaction.server)
+                hash = LRUMap<FlowKey, Bool>.hash(key)
+            }
             var stamped = transaction
-            stamped.uid = uid ?? transaction.uid ?? flows.uid(for: key, hash: hash)
+            stamped.uid = flow?.uid ?? transaction.uid ?? flows.uid(for: key, hash: hash)
             let service = FlowEngine.serviceName(for: transaction.type)
             if let uid = stamped.uid {
                 stamped.communityID =
