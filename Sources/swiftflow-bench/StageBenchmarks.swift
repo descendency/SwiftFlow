@@ -317,17 +317,16 @@ func timeEngine(only name: String?, seconds: Double) async throws {
     for workload in Workload.allCases where name == nil || workload.rawValue == name {
         let packets = workload.packets
         let source = PacketArray(packets)
-        let clock = ContinuousClock()
-        let end = clock.now + .seconds(seconds)
-        var best = Duration.seconds(1_000_000)
+        let end = ContinuousClock.now + .seconds(seconds)
+        var best = Double.infinity
         repeat {
             let engine = FlowEngine(analyzers: registry(), configuration: configuration())
-            let start = clock.now
-            _ = try await engine.run(source, bus: FlowEventBus())
-            best = min(best, clock.now - start)
-        } while clock.now < end
-        let nanoseconds = best / Duration.nanoseconds(1) / Double(packets.count)
-        print(workload.rawValue + "\t" + String(format: "%.1f", nanoseconds))
+            let elapsed = try await nanoseconds {
+                _ = try await engine.run(source, bus: FlowEventBus())
+            }
+            best = min(best, elapsed)
+        } while ContinuousClock.now < end
+        print(workload.rawValue + "\t" + String(format: "%.1f", best / Double(packets.count)))
     }
 }
 
