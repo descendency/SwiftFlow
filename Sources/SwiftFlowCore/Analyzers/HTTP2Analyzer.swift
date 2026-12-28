@@ -7,6 +7,8 @@ struct HTTP2DirectionParser: Sendable {
         case headers(streamID: UInt32, headers: [HTTPHeader], endStream: Bool, wireBytes: Int)
         case data(streamID: UInt32, payload: Data, endStream: Bool, wireBytes: Int)
         case rstStream(streamID: UInt32, errorCode: UInt32)
+        /// A request the server makes on the client's behalf.
+        case pushPromise(streamID: UInt32, headers: [HTTPHeader])
         /// Limits this side announced. They bind what the *peer* sends, so
         /// they apply to the opposite direction's parser.
         case settings(headerTableSize: Int?, maxFrameSize: Int?)
@@ -15,6 +17,8 @@ struct HTTP2DirectionParser: Sendable {
     private struct PendingHeaderBlock: Sendable {
         let streamID: UInt32
         let endStream: Bool
+        /// Set when the block belongs to a PUSH_PROMISE.
+        let promisedStreamID: UInt32?
         var block: Data
         var wireBytes: Int
     }
@@ -88,16 +92,20 @@ struct HTTP2DirectionParser: Sendable {
     /// Decodes a complete header block, or gives the direction up: a block
     /// that was not decoded leaves the dynamic table out of step.
     private mutating func appendHeaders(
-        _ block: Data, streamID: UInt32, endStream: Bool, wireBytes: Int,
-        to events: inout [Event]
+        _ header: PendingHeaderBlock, to events: inout [Event]
     ) {
-        guard let decoded = try? HPACKDecoder.decode(block, dynamicTable: &dynamicTable) else {
+        guard let decoded = try? HPACKDecoder.decode(header.block, dynamicTable: &dynamicTable) else {
             fail()
             return
         }
-        events.append(
-            .headers(
-                streamID: streamID, headers: decoded, endStream: endStream, wireBytes: wireBytes))
+        if let promised = header.promisedStreamID {
+            events.append(.pushPromise(streamID: promised, headers: decoded))
+        } else {
+            events.append(
+                .headers(
+                    streamID: header.streamID, headers: decoded, endStream: header.endStream,
+                    wireBytes: header.wireBytes))
+        }
     }
 
     private mutating func processFrame(
@@ -120,7 +128,7 @@ struct HTTP2DirectionParser: Sendable {
                         | UInt32(p[base + off + 4]) << 8 | UInt32(p[base + off + 5])
                     off += 6
                     if id == 0x0001 {  // SETTINGS_HEADER_TABLE_SIZE
-                        headerTableSize = Int(min(val, 65_536))
+                        headerTableSize = Int(min(val, 262_144))
                     } else if id == 0x0005, val >= 16_384, val <= 16_777_215 {  // SETTINGS_MAX_FRAME_SIZE
                         frameSize = Int(val)
                     }
@@ -131,19 +139,18 @@ struct HTTP2DirectionParser: Sendable {
                 }
             }
 
-        case .headers:
+        case .headers, .pushPromise:
             guard header.streamID != 0, let fragment = frame.headerBlockFragment else { return }
-            let endStream = header.flags.contains(.endStream)
+            let block = PendingHeaderBlock(
+                streamID: header.streamID,
+                endStream: header.type == .headers && header.flags.contains(.endStream),
+                promisedStreamID: frame.promisedStreamID,
+                block: fragment,
+                wireBytes: wireBytes)
             if header.flags.contains(.endHeaders) {
-                appendHeaders(
-                    fragment, streamID: header.streamID, endStream: endStream,
-                    wireBytes: wireBytes, to: &events)
+                appendHeaders(block, to: &events)
             } else if fragment.count <= maxHeaderBlockBytes {
-                pendingHeaders = PendingHeaderBlock(
-                    streamID: header.streamID,
-                    endStream: endStream,
-                    block: Data(fragment),
-                    wireBytes: wireBytes)
+                pendingHeaders = block
             } else {
                 fail()
             }
@@ -160,9 +167,7 @@ struct HTTP2DirectionParser: Sendable {
             pending.wireBytes += wireBytes
             if header.flags.contains(.endHeaders) {
                 pendingHeaders = nil
-                appendHeaders(
-                    pending.block, streamID: pending.streamID, endStream: pending.endStream,
-                    wireBytes: pending.wireBytes, to: &events)
+                appendHeaders(pending, to: &events)
             } else {
                 pendingHeaders = pending
             }
@@ -206,7 +211,7 @@ public struct HTTP2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
 
     /// Matches the 24-byte HTTP/2 connection preface (`"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"`).
     public static func matchesContent(_ data: Data) -> Bool {
-        HTTP2Framer.looksLikeHTTP2Preface(data)
+        data.hasPrefix("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
     }
 
     private struct StreamState: Sendable {
@@ -215,32 +220,86 @@ public struct HTTP2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         var path: String?
         var authority: String?
         var userAgent: String?
-        var cookies: [String] = []
+        var cookie: String?
         var requestHeaderBlock: [UInt8] = []
-        var requestBody: [UInt8] = []
-        var requestHasher: FileHasher
+        var request = BodyCapture()
         var statusCode: Int?
-        var responseBody: [UInt8] = []
-        var responseHasher: FileHasher
+        var response = BodyCapture()
         var bytesOut = 0
         var bytesIn = 0
         var clientEnded = false
         var serverEnded = false
 
-        init(start: Duration, computesMD5: Bool) {
-            self.start = start
-            requestHasher = FileHasher(computesMD5: computesMD5)
-            responseHasher = FileHasher(computesMD5: computesMD5)
+        /// Applies the header fields of a request, from the client or promised
+        /// by the server. A block can name one large table entry hundreds of
+        /// times, so what is kept of it has a limit.
+        mutating func apply(requestHeaders headers: [HTTPHeader]) {
+            let keepsBlock = requestHeaderBlock.isEmpty
+            for header in headers {
+                // HTTP/2 field names are lowercase (RFC 9113 §8.2.1).
+                switch header.name {
+                case ":method": method = header.value
+                case ":path": path = header.value
+                case ":authority": authority = header.value
+                case "host": if authority == nil { authority = header.value }
+                case "user-agent": userAgent = header.value
+                case "cookie":
+                    let length = cookie?.utf8.count ?? 0
+                    if length + header.value.utf8.count <= HTTP2ConnectionAnalyzer.maxHeaderBytes {
+                        cookie = cookie.map { "\($0); \(header.value)" } ?? header.value
+                    }
+                default: break
+                }
+                if keepsBlock, !header.name.hasPrefix(":"),
+                    requestHeaderBlock.count + header.name.utf8.count + header.value.utf8.count
+                        <= HTTP2ConnectionAnalyzer.maxHeaderBytes
+                {
+                    requestHeaderBlock.append(contentsOf: header.name.utf8)
+                    requestHeaderBlock.append(contentsOf: ": ".utf8)
+                    requestHeaderBlock.append(contentsOf: header.value.utf8)
+                    requestHeaderBlock.append(contentsOf: "\r\n".utf8)
+                }
+            }
         }
     }
 
+    /// One message body: its start for detection, and a hash of all of it.
+    private struct BodyCapture: Sendable {
+        private(set) var inspected: [UInt8] = []
+        /// Created with the first byte, since most requests have no body.
+        private var hasher: FileHasher?
+
+        mutating func append(_ payload: Data, computesMD5: Bool) {
+            guard !payload.isEmpty else { return }
+            if inspected.count < HTTP2ConnectionAnalyzer.bodyInspectLimit {
+                inspected.append(
+                    contentsOf: payload.prefix(
+                        HTTP2ConnectionAnalyzer.bodyInspectLimit - inspected.count))
+            }
+            if hasher == nil { hasher = FileHasher(computesMD5: computesMD5) }
+            hasher?.update(payload)
+        }
+
+        func file(fromClient: Bool) -> FileObject? {
+            hasher?.finalize(source: "HTTP2", fromClient: fromClient)
+        }
+    }
+
+    /// Cap on the header text, and on the cookies, kept per request.
+    private static let maxHeaderBytes = 65_536
+    private static let bodyInspectLimit = 4096
+
     private let computesMD5: Bool
     private let id: TCPConnectionID
-    private let bodyInspectLimit: Int
-    private let maxConcurrentStreams: Int
+    private let maxConcurrentStreams = 1024
     private var clientParser = HTTP2DirectionParser(isClient: true)
     private var serverParser = HTTP2DirectionParser(isClient: false)
     private var streams: [UInt32: StreamState] = [:]
+    /// The highest stream each side has opened. Stream IDs only grow, so a
+    /// lower one that is not in `streams` has ended, and what still arrives on
+    /// it was in flight when it did.
+    private var lastClientStream: UInt32 = 0
+    private var lastServerStream: UInt32 = 0
 
     public init(connection: TCPConnectionID) {
         self.init(connection: connection, computesMD5: true)
@@ -251,8 +310,6 @@ public struct HTTP2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     public init(connection: TCPConnectionID, computesMD5: Bool) {
         self.id = connection
         self.computesMD5 = computesMD5
-        self.bodyInspectLimit = 4096
-        self.maxConcurrentStreams = 1024
     }
 
     public mutating func handle(
@@ -263,14 +320,14 @@ public struct HTTP2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         case .data(.clientToServer, let data):
             var out: [Transaction] = []
             for frameEvent in clientParser.consume(data) {
-                if let tx = applyClient(frameEvent, at: now) { out.append(tx) }
+                applyClient(frameEvent, at: now, into: &out)
             }
             return out
 
         case .data(.serverToClient, let data):
             var out: [Transaction] = []
             for frameEvent in serverParser.consume(data) {
-                if let tx = applyServer(frameEvent, at: now) { out.append(tx) }
+                applyServer(frameEvent, at: now, into: &out)
             }
             return out
 
@@ -288,85 +345,83 @@ public struct HTTP2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     }
 
     /// Takes a stream's state out for mutation (so its buffers are not
-    /// copied), creating it if new. The oldest stream is dropped to stay
-    /// within `maxConcurrentStreams`.
-    private mutating func takeOrOpenStream(_ streamID: UInt32, at now: Duration) -> StreamState {
+    /// copied), creating it if new; `nil` if the stream has already ended. The
+    /// oldest stream is reported as it stands to stay within
+    /// `maxConcurrentStreams`.
+    private mutating func takeOrOpenStream(
+        _ streamID: UInt32, at now: Duration, into transactions: inout [Transaction]
+    ) -> StreamState? {
         if let state = streams.removeValue(forKey: streamID) { return state }
+        if streamID % 2 == 1 {
+            guard streamID > lastClientStream else { return nil }
+            lastClientStream = streamID
+        } else {
+            guard streamID > lastServerStream else { return nil }
+            lastServerStream = streamID
+        }
         if streams.count >= maxConcurrentStreams,
             let oldest = streams.min(by: { $0.value.start < $1.value.start })
         {
             streams.removeValue(forKey: oldest.key)
+            if let transaction = cutShort(oldest.value, at: now) { transactions.append(transaction) }
         }
-        return StreamState(start: now, computesMD5: computesMD5)
+        return StreamState(start: now)
+    }
+
+    /// Reports `state` if both sides are done with it, or else keeps it.
+    private mutating func putBack(
+        _ state: StreamState, for streamID: UInt32, at now: Duration,
+        into transactions: inout [Transaction]
+    ) {
+        if state.serverEnded {
+            transactions.append(makeTransaction(state, statusOverride: nil, at: now))
+        } else {
+            streams[streamID] = state
+        }
     }
 
     private mutating func applyClient(
-        _ event: HTTP2DirectionParser.Event, at now: Duration
-    ) -> Transaction? {
+        _ event: HTTP2DirectionParser.Event, at now: Duration,
+        into transactions: inout [Transaction]
+    ) {
         switch event {
         case let .headers(streamID, headers, endStream, wireBytes):
-            var state = takeOrOpenStream(streamID, at: now)
+            guard var state = takeOrOpenStream(streamID, at: now, into: &transactions) else {
+                return
+            }
             state.bytesOut += wireBytes
-            var rawHeaderLines = ""
-            for h in headers {
-                let lower = h.name.lowercased()
-                switch lower {
-                case ":method": state.method = h.value
-                case ":path": state.path = h.value
-                case ":authority": state.authority = h.value
-                case "host": if state.authority == nil { state.authority = h.value }
-                case "user-agent": state.userAgent = h.value
-                case "cookie": state.cookies.append(h.value)
-                default: break
-                }
-                if !lower.hasPrefix(":") {
-                    rawHeaderLines += "\(h.name): \(h.value)\r\n"
-                }
-            }
-            if state.requestHeaderBlock.isEmpty && !rawHeaderLines.isEmpty {
-                state.requestHeaderBlock = Array(rawHeaderLines.utf8)
-            }
+            state.apply(requestHeaders: headers)
             if endStream { state.clientEnded = true }
-            if state.serverEnded {
-                return finalizeTransaction(state, statusOverride: nil, at: now)
-            }
-            streams[streamID] = state
-            return nil
+            putBack(state, for: streamID, at: now, into: &transactions)
 
         case let .data(streamID, payload, endStream, wireBytes):
-            guard var state = streams.removeValue(forKey: streamID) else { return nil }
+            guard var state = streams.removeValue(forKey: streamID) else { return }
             state.bytesOut += wireBytes
-            if !payload.isEmpty {
-                if state.requestBody.count < bodyInspectLimit {
-                    let room = bodyInspectLimit - state.requestBody.count
-                    state.requestBody.append(contentsOf: payload.prefix(room))
-                }
-                state.requestHasher.update(payload)
-            }
+            state.request.append(payload, computesMD5: computesMD5)
             if endStream { state.clientEnded = true }
-            if state.serverEnded {
-                return finalizeTransaction(state, statusOverride: nil, at: now)
-            }
-            streams[streamID] = state
-            return nil
+            putBack(state, for: streamID, at: now, into: &transactions)
 
         case let .rstStream(streamID, _):
-            guard let state = streams.removeValue(forKey: streamID) else { return nil }
-            return finalizeTransaction(state, statusOverride: .error, at: now)
+            reset(streamID, at: now, into: &transactions)
+
+        case .pushPromise:
+            break  // clients cannot push
 
         case let .settings(headerTableSize, maxFrameSize):
             serverParser.applyPeerSettings(
                 headerTableSize: headerTableSize, maxFrameSize: maxFrameSize)
-            return nil
         }
     }
 
     private mutating func applyServer(
-        _ event: HTTP2DirectionParser.Event, at now: Duration
-    ) -> Transaction? {
+        _ event: HTTP2DirectionParser.Event, at now: Duration,
+        into transactions: inout [Transaction]
+    ) {
         switch event {
         case let .headers(streamID, headers, endStream, wireBytes):
-            var state = takeOrOpenStream(streamID, at: now)
+            guard var state = takeOrOpenStream(streamID, at: now, into: &transactions) else {
+                return
+            }
             state.bytesIn += wireBytes
             if let statusText = headers.first(where: { $0.name == ":status" })?.value,
                 let code = Int(statusText)
@@ -377,55 +432,55 @@ public struct HTTP2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
                 }
             }
             if endStream { state.serverEnded = true }
-            if state.serverEnded {
-                return finalizeTransaction(state, statusOverride: nil, at: now)
-            }
-            streams[streamID] = state
-            return nil
+            putBack(state, for: streamID, at: now, into: &transactions)
 
         case let .data(streamID, payload, endStream, wireBytes):
-            guard var state = streams.removeValue(forKey: streamID) else { return nil }
+            guard var state = streams.removeValue(forKey: streamID) else { return }
             state.bytesIn += wireBytes
-            if !payload.isEmpty {
-                if state.responseBody.count < bodyInspectLimit {
-                    let room = bodyInspectLimit - state.responseBody.count
-                    state.responseBody.append(contentsOf: payload.prefix(room))
-                }
-                state.responseHasher.update(payload)
-            }
+            state.response.append(payload, computesMD5: computesMD5)
             if endStream { state.serverEnded = true }
-            if state.serverEnded {
-                return finalizeTransaction(state, statusOverride: nil, at: now)
-            }
-            streams[streamID] = state
-            return nil
+            putBack(state, for: streamID, at: now, into: &transactions)
 
         case let .rstStream(streamID, _):
-            guard let state = streams.removeValue(forKey: streamID) else { return nil }
-            return finalizeTransaction(state, statusOverride: .error, at: now)
+            reset(streamID, at: now, into: &transactions)
+
+        case let .pushPromise(streamID, headers):
+            guard streamID % 2 == 0,
+                var state = takeOrOpenStream(streamID, at: now, into: &transactions)
+            else { return }
+            state.apply(requestHeaders: headers)
+            state.clientEnded = true
+            streams[streamID] = state
 
         case let .settings(headerTableSize, maxFrameSize):
             clientParser.applyPeerSettings(
                 headerTableSize: headerTableSize, maxFrameSize: maxFrameSize)
-            return nil
         }
+    }
+
+    private mutating func reset(
+        _ streamID: UInt32, at now: Duration, into transactions: inout [Transaction]
+    ) {
+        guard let state = streams.removeValue(forKey: streamID) else { return }
+        transactions.append(makeTransaction(state, statusOverride: .error, at: now))
+    }
+
+    /// The transaction of a stream that will not be followed to its end.
+    private func cutShort(_ state: StreamState, at now: Duration) -> Transaction? {
+        if state.statusCode != nil { return makeTransaction(state, statusOverride: nil, at: now) }
+        if state.method != nil {
+            return makeTransaction(state, statusOverride: .unanswered, at: now)
+        }
+        return nil
     }
 
     private mutating func finish(at now: Duration) -> [Transaction] {
         let remaining = streams.values.sorted { $0.start < $1.start }
         streams.removeAll()
-        return remaining.compactMap { state in
-            if state.statusCode != nil {
-                return finalizeTransaction(state, statusOverride: nil, at: now)
-            }
-            if state.method != nil {
-                return finalizeTransaction(state, statusOverride: .unanswered, at: now)
-            }
-            return nil
-        }
+        return remaining.compactMap { cutShort($0, at: now) }
     }
 
-    private func finalizeTransaction(
+    private func makeTransaction(
         _ state: StreamState,
         statusOverride: Transaction.Status?,
         at now: Duration
@@ -435,12 +490,14 @@ public struct HTTP2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         if let path = state.path { buffers[.httpUri] = Array(path.utf8) }
         if let host = state.authority { buffers[.httpHost] = Array(host.utf8) }
         if let ua = state.userAgent { buffers[.httpUserAgent] = Array(ua.utf8) }
-        if !state.cookies.isEmpty {
-            buffers[.httpCookie] = Array(state.cookies.joined(separator: "; ").utf8)
-        }
+        if let cookie = state.cookie { buffers[.httpCookie] = Array(cookie.utf8) }
         if !state.requestHeaderBlock.isEmpty { buffers[.httpHeader] = state.requestHeaderBlock }
-        if !state.requestBody.isEmpty { buffers[.httpRequestBody] = state.requestBody }
-        if !state.responseBody.isEmpty { buffers[.httpResponseBody] = state.responseBody }
+        if !state.request.inspected.isEmpty {
+            buffers[.httpRequestBody] = state.request.inspected
+        }
+        if !state.response.inspected.isEmpty {
+            buffers[.httpResponseBody] = state.response.inspected
+        }
         if let code = state.statusCode { buffers[.httpStatus] = Array("\(code)".utf8) }
 
         let query: String? =
@@ -475,18 +532,11 @@ public struct HTTP2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             bytesIn: state.bytesIn,
             buffers: buffers)
 
-        var files: [FileObject] = []
-        if let reqFile = state.requestHasher.finalize(
-            source: "HTTP2", fromClient: true)
-        {
-            files.append(reqFile)
-        }
-        if let respFile = state.responseHasher.finalize(
-            source: "HTTP2", fromClient: false)
-        {
-            files.append(respFile)
-        }
-        tx.files = files
+        // A body that did not reach its end has no meaningful hash.
+        tx.files = [
+            state.clientEnded ? state.request.file(fromClient: true) : nil,
+            state.serverEnded ? state.response.file(fromClient: false) : nil,
+        ].compactMap { $0 }
         return tx
     }
 }

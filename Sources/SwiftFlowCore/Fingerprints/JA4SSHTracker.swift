@@ -79,9 +79,11 @@ public struct JA4SSHTracker: Sendable {
         if !states.contains(key) {
             guard autoTrackPort22, packet.source.port == 22 || packet.destination.port == 22
             else { return nil }
-            track(
-                key: key,
-                originator: (packet.syn && packet.ack) ? packet.destination : packet.source)
+            // Joining midway, only the port tells which side is the server.
+            let isFromServer =
+                packet.syn
+                ? packet.ack : packet.source.port == 22 && packet.destination.port != 22
+            track(key: key, originator: isFromServer ? packet.destination : packet.source)
         }
 
         // Updated in place: the state's arrays grow with every packet, and

@@ -7,8 +7,8 @@ import SwiftPacketCore
 // `TLS13TrafficKeys`, and `TLS12KeyBlock`.
 // ─────────────────────────────────────────────────────────────────────
 
-/// Accumulates one direction of a connection and re-parses it as TLS on
-/// each delivery.
+/// Accumulates one direction of a connection and parses it as TLS each time
+/// another record is complete.
 struct TLSDirectionParser: Sendable {
     enum Outcome {
         case needMore
@@ -20,6 +20,11 @@ struct TLSDirectionParser: Sendable {
 
     private var buffer = Data()
     private var rejected = false
+    /// Length of the complete records at the front of `buffer`.
+    private var completeLength = 0
+    /// `completeLength` at the last parse.
+    private var parsedLength = 0
+    private var parseCount = 0
 
     /// Guards against unbounded buffering on non-TLS or malformed input.
     private let maxBuffer = 1 << 16
@@ -36,6 +41,26 @@ struct TLSDirectionParser: Sendable {
             release()
             return .notTLS
         }
+        measureCompleteRecords()
+        // Every parse starts over, so a handshake chopped into tiny records is
+        // parsed in growing steps instead of once for each.
+        guard completeLength > parsedLength,
+            parseCount < 32 || completeLength - parsedLength >= parsedLength / 8
+        else { return .needMore }
+        return parse()
+    }
+
+    /// Parses whatever arrived since the last parse, once no more will.
+    mutating func finish() -> TLS? {
+        guard !rejected, buffer.count >= 5, buffer.count > parsedLength,
+            case .parsed(let tls) = parse()
+        else { return nil }
+        return tls
+    }
+
+    private mutating func parse() -> Outcome {
+        parsedLength = completeLength
+        parseCount += 1
         guard let tls = try? TLSDecoder.parse(buffer) else {
             release()
             return .notTLS
@@ -52,16 +77,24 @@ struct TLSDirectionParser: Sendable {
             }
             if consumed > 0 && consumed <= buffer.count {
                 buffer = Data(buffer.dropFirst(consumed))
-                if buffer.count >= 5,
-                    TLSDecoder.looksLikeTLSRecord(buffer),
-                    let next = try? TLSDecoder.parse(buffer)
-                {
-                    return .parsed(next)
-                }
-                return .needMore
+                completeLength = 0
+                parsedLength = 0
+                return buffer.isEmpty ? .needMore : consume(Data())
             }
         }
         return .parsed(tls)
+    }
+
+    private mutating func measureCompleteRecords() {
+        completeLength = buffer.withUnsafeBytes { bytes in
+            var end = completeLength
+            while end + 5 <= bytes.count {
+                let next = end + 5 + (Int(bytes[end + 3]) << 8 | Int(bytes[end + 4]))
+                guard next <= bytes.count else { break }
+                end = next
+            }
+            return end
+        }
     }
 
     /// Releases buffered handshake bytes once parsing is finished or abandoned.
@@ -75,11 +108,13 @@ struct TLSDirectionParser: Sendable {
 /// decryption using `SSLKeyLog`.
 private struct TLSDecryptDirection: Sendable {
     enum Mode: Sendable {
-        case tls13(appKeys: TLS13TrafficKeys, handshakeKeys: TLS13TrafficKeys?)
+        case tls13(
+            secret: Data, cipherSuite: UInt16, appKeys: TLS13TrafficKeys,
+            handshakeKeys: TLS13TrafficKeys?)
         case tls12(keyBlock: TLS12KeyBlock, isClient: Bool)
     }
 
-    private let mode: Mode
+    private var mode: Mode
     private var buffer = ByteQueue()
     private var inAppPhase = false
     private var appSeq: UInt64 = 0
@@ -121,7 +156,7 @@ private struct TLSDecryptDirection: Sendable {
             buffer.removeFirst(wireLen)
 
             switch mode {
-            case let .tls13(appKeys, handshakeKeys):
+            case let .tls13(secret, cipherSuite, appKeys, handshakeKeys):
                 // Plaintext ClientHello/ServerHello (22) or middlebox CCS (20)
                 // do not consume encrypted record sequence numbers.
                 guard contentType == 23 else { continue }
@@ -159,9 +194,26 @@ private struct TLSDecryptDirection: Sendable {
                         appSeq += 1
                         if dec.contentType == 23 && !dec.plaintext.isEmpty {
                             plaintextChunks.append(dec.plaintext)
+                        } else if dec.contentType == 22, Self.endsWithKeyUpdate(dec.plaintext) {
+                            // The sender's next record uses new keys, counted
+                            // from zero (RFC 8446 §7.2).
+                            let next = TLS13TrafficKeys.hkdfExpandLabel(
+                                prk: secret, label: "traffic upd", length: secret.count,
+                                useSHA384: secret.count == 48)
+                            guard
+                                let keys = TLS13TrafficKeys(
+                                    trafficSecret: next, cipherSuite: cipherSuite)
+                            else {
+                                fail()
+                                return plaintextChunks
+                            }
+                            mode = .tls13(
+                                secret: next, cipherSuite: cipherSuite, appKeys: keys,
+                                handshakeKeys: handshakeKeys)
+                            appSeq = 0
                         }
                     } else {
-                        // Sequence desync or post-handshake KeyUpdate without updated secret.
+                        // Records are missing, so the sequence number is unknown.
                         fail()
                         return plaintextChunks
                     }
@@ -193,6 +245,19 @@ private struct TLSDecryptDirection: Sendable {
             }
         }
         return plaintextChunks
+    }
+
+    /// Whether the last message in a decrypted handshake record is a KeyUpdate.
+    private static func endsWithKeyUpdate(_ plaintext: Data) -> Bool {
+        var rest = plaintext
+        while rest.count >= 4 {
+            let start = rest.startIndex
+            let length =
+                Int(rest[start + 1]) << 16 | Int(rest[start + 2]) << 8 | Int(rest[start + 3])
+            if rest.count == 4 + length { return rest[start] == 24 && length == 1 }
+            rest = rest.dropFirst(4 + length)
+        }
+        return false
     }
 
     /// Stops decrypting this direction: record sequence numbers cannot be
@@ -238,7 +303,12 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     private var serverSettled = false
     private var alerted = false
     private var alertDescription: String?
+    /// A warning the server sent. It fails the handshake only if no ServerHello
+    /// follows: servers send `unrecognized_name` and then carry on.
+    private var warningDescription: String?
     private var emitted = false
+    /// When the server's part of the handshake last grew.
+    private var lastServerTime: Duration?
     private var clientBytes = 0
     private var serverBytes = 0
 
@@ -305,6 +375,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             var out: [Transaction] = []
             if !serverSettled, !emitted {
                 serverBytes += data.count
+                lastServerTime = now
                 switch serverParser.consume(data) {
                 case .parsed(let tls):
                     absorbServerParse(tls)
@@ -333,25 +404,32 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             return innerAnalyzer?.handle(.gap(.clientToServer, length), at: now) ?? []
 
         case .gap(.serverToClient, let length):
-            if !serverSettled { serverParser.release() }
+            var out: [Transaction] = []
+            if !serverSettled, !emitted { out += settle(at: now) }
             serverDecryptor?.fail()
             if !decryptionInitialized { serverRawBroken = true }
-            return innerAnalyzer?.handle(.gap(.serverToClient, length), at: now) ?? []
+            out += innerAnalyzer?.handle(.gap(.serverToClient, length), at: now) ?? []
+            return out
 
         case .closed(let reason):
+            var out: [Transaction] = []
+            if !emitted {
+                out += settle(at: now)
+                if !emitted, clientHello != nil {
+                    if warningDescription != nil {
+                        alerted = true
+                        alertDescription = warningDescription
+                        out += complete(at: now)
+                    } else {
+                        emitted = true
+                        out.append(unansweredEvent())
+                    }
+                }
+            }
             clientParser.release()
             serverParser.release()
             pendingClientRaw.removeAll(keepingCapacity: false)
             pendingServerRaw.removeAll(keepingCapacity: false)
-            var out: [Transaction] = []
-            // Whatever the server flight still owed us isn't coming.
-            if !emitted, clientHello != nil, serverHello != nil {
-                serverSettled = true
-                out += complete(at: now)
-            } else if !emitted, clientHello != nil, serverHello == nil, !alerted {
-                emitted = true
-                out.append(unansweredEvent())
-            }
             out += innerAnalyzer?.handle(.closed(reason), at: now) ?? []
             return out
         }
@@ -384,7 +462,9 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
                     forClientRandom: ch.random, label: .clientHandshakeTrafficSecret
                 ).flatMap { TLS13TrafficKeys(trafficSecret: $0, cipherSuite: sh.cipherSuite) }
                 clientDecryptor = TLSDecryptDirection(
-                    mode: .tls13(appKeys: cApp, handshakeKeys: cHS))
+                    mode: .tls13(
+                        secret: cSecret, cipherSuite: sh.cipherSuite, appKeys: cApp,
+                        handshakeKeys: cHS))
             }
             if let sSecret = keyLog.secret(forClientRandom: ch.random, label: .serverTrafficSecret0),
                 let sApp = TLS13TrafficKeys(trafficSecret: sSecret, cipherSuite: sh.cipherSuite)
@@ -393,7 +473,9 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
                     forClientRandom: ch.random, label: .serverHandshakeTrafficSecret
                 ).flatMap { TLS13TrafficKeys(trafficSecret: $0, cipherSuite: sh.cipherSuite) }
                 serverDecryptor = TLSDecryptDirection(
-                    mode: .tls13(appKeys: sApp, handshakeKeys: sHS))
+                    mode: .tls13(
+                        secret: sSecret, cipherSuite: sh.cipherSuite, appKeys: sApp,
+                        handshakeKeys: sHS))
             }
         } else if sh.negotiatedVersion == 0x0303 {
             if let master = keyLog.secret(forClientRandom: ch.random, label: .clientRandom),
@@ -499,14 +581,27 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         if !tls.certificates.isEmpty {
             certificates = tls.certificates
         }
-        if let fatal = tls.alerts.first(where: { $0.isFatal }) {
-            alerted = true
-            alertDescription = fatal.descriptionName
-        } else if let nonCloseNotify = tls.alerts.first(where: { $0.descriptionCode != 0 }) {
-            alerted = true
-            alertDescription = nonCloseNotify.descriptionName
-        } else if tls.alerts.isEmpty && tls.records.contains(where: { $0.isAlert }) {
-            alerted = true
+        for record in tls.records {
+            // Records after ChangeCipherSpec are encrypted: an alert there is
+            // most often the close_notify of a session that worked.
+            if record.isChangeCipherSpec { break }
+            guard record.isAlert, record.isComplete else { continue }
+            let body = record.fragment
+            guard body.count == 2,
+                let alert = tls.alerts.first(where: {
+                    $0.level == body.first && $0.descriptionCode == body.last
+                })
+            else {
+                alerted = true
+                break
+            }
+            if alert.isFatal {
+                alerted = true
+                alertDescription = alert.descriptionName
+                break
+            } else if alert.descriptionCode != 0 {
+                warningDescription = alert.descriptionName
+            }
         }
         if let hello = serverHello {
             let negotiatedTLS13 = hello.negotiatedVersion >= 0x0304
@@ -515,6 +610,15 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             }
             serverSettled = negotiatedTLS13 || !certificates.isEmpty || flightMovedOn
         }
+    }
+
+    /// Reports the handshake from what the server sent so far, because the rest
+    /// was lost or will not come.
+    private mutating func settle(at now: Duration) -> [Transaction] {
+        if let tls = serverParser.finish() { absorbServerParse(tls) }
+        serverParser.release()
+        if serverHello != nil { serverSettled = true }
+        return complete(at: lastServerTime ?? now)
     }
 
     /// Emits the handshake event once the picture is complete: an alert,

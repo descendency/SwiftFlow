@@ -20,13 +20,30 @@ struct TLSDecryptionTests {
 
     /// Seals application data for one direction, counting records.
     private struct Sealer {
-        let keys: TLS13TrafficKeys
+        var secret: Data
+        var keys: TLS13TrafficKeys
         var sequence: UInt64 = 0
 
-        init(secret: Data) { keys = TLS13TrafficKeys(trafficSecret: secret, cipherSuite: 0x1301)! }
+        init(secret: Data) {
+            self.secret = secret
+            keys = TLS13TrafficKeys(trafficSecret: secret, cipherSuite: 0x1301)!
+        }
+
+        /// A KeyUpdate record, after which this side uses new keys.
+        mutating func updateKeys() throws -> Data {
+            let record = try seal(Data([24, 0, 0, 1, 0]), contentType: 22)
+            self = Sealer(
+                secret: TLS13TrafficKeys.hkdfExpandLabel(
+                    prk: secret, label: "traffic upd", length: 32))
+            return record
+        }
 
         mutating func seal(_ text: String) throws -> Data {
-            let plaintext = Data(text.utf8) + [23]  // inner content type
+            try seal(Data(text.utf8), contentType: 23)
+        }
+
+        private mutating func seal(_ content: Data, contentType: UInt8) throws -> Data {
+            let plaintext = content + [contentType]
             let length = plaintext.count + 16
             let header = Data([23, 3, 3, UInt8(length >> 8), UInt8(length & 0xFF)])
             var nonce = [UInt8](keys.iv)
@@ -76,6 +93,24 @@ struct TLSDecryptionTests {
         }
         #expect(out.map(\.type) == ["tls", "http", "http"])
         #expect(out.map(\.query) == ["secret.example", "GET /a", "GET /b"])
+    }
+
+    @Test("Decryption continues after a KeyUpdate")
+    func keyUpdate() throws {
+        var client = Sealer(secret: clientSecret), server = Sealer(secret: serverSecret)
+        var analyzer = TLSConnectionAnalyzer(connection: id, keyLog: keyLog)
+        var out = analyzer.handle(.data(.clientToServer, clientHello), at: .zero)
+        out += analyzer.handle(.data(.serverToClient, serverHello), at: .zero)
+        for path in ["/a", "/b", "/c"] {
+            out += analyzer.handle(.data(.clientToServer, try client.seal(request(path))), at: .zero)
+            out += analyzer.handle(.data(.serverToClient, try server.seal(response)), at: .zero)
+            out += analyzer.handle(.data(.clientToServer, try client.updateKeys()), at: .zero)
+            if path == "/b" {
+                out += analyzer.handle(.data(.serverToClient, try server.updateKeys()), at: .zero)
+            }
+        }
+        #expect(out.map(\.query) == ["secret.example", "GET /a", "GET /b", "GET /c"])
+        #expect(out.map(\.status) == [.ok, .ok, .ok, .ok])
     }
 
     @Test("Early records wait for the keys; a gap among them stops only that direction")

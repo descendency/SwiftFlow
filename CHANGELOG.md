@@ -3,6 +3,42 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## 0.4.0
+
+### Changed
+- A QUIC ClientHello that nobody answered is `.unanswered`; it was `.ok`.
+- QUIC and DTLS report every connection made on the same ports, not only the
+  first.
+- `DTLSMessageView` has a `clientHelloRandom`, and its
+  `fatalAlertDescription` no longer includes warnings.
+
+### Performance
+- TLS handshakes: about 10% less time per packet. The engine no longer parses
+  each TLS segment on its own as well as in the reassembled stream.
+- Finding the protocol of a connection on an unknown port takes about half the
+  time.
+- A TLS handshake or DTLS/QUIC message split into many small pieces no longer
+  costs time or memory far beyond its size.
+
+### Fixed
+- DNS: the second answer to a retransmitted query is part of the same
+  transaction, not an `.unmatched` one.
+- DNS: queries that share a transaction ID, as in mDNS, are told apart by their
+  question.
+- DNS over TCP: a message that does not parse no longer loses the ones after it,
+  and a zone transfer is one transaction.
+- TLS: a warning alert no longer fails a handshake that goes on.
+- TLS: decryption continues after a KeyUpdate.
+- TLS: a gap after the ServerHello no longer turns the connection's lifetime
+  into the handshake latency.
+- DTLS: the encrypted alert that ends every session is not a failure.
+- HTTP/2: pushed requests are decoded; skipping them corrupted every later
+  header.
+- HTTP/2: a cancelled stream no longer produces a second transaction, a stream
+  over the limit is still reported, unfinished bodies are not reported as files,
+  and one header block cannot expand without limit.
+- JA4SSH keeps client and server apart when the capture starts midway.
+
 ## 0.3.0
 
 ### Changed

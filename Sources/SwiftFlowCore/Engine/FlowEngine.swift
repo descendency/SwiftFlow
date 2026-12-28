@@ -131,7 +131,14 @@ public struct FlowEngine: Sendable {
         let bus: FlowEventBus
 
         init(analyzers: AnalyzerRegistry, configuration: Configuration, bus: FlowEventBus) {
-            self.session = DecodedSession(registry: configuration.decoders)
+            var decoders = configuration.decoders
+            // TLS is parsed from the reassembled stream. Parsing each segment
+            // as well would be work nobody sees, unless the caller has a
+            // decoder of their own there.
+            if decoders.decoder(for: .tls) is TLSDecoder {
+                decoders.tcpSniffers.removeAll { $0.name == "tls" && $0.layerType == .tls }
+            }
+            self.session = DecodedSession(registry: decoders)
             self.flows = FlowTable(configuration: configuration.flowTable)
             self.reassembler = TCPReassembler(configuration: configuration.reassembler)
             self.dnsTracker = DNSTransactionTracker(configuration: configuration.dns)

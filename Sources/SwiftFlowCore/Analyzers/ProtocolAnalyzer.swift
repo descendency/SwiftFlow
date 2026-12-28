@@ -175,13 +175,17 @@ public struct AnalyzerRegistry: Sendable {
             // probe in each direction (handling both fragmented client opening
             // segments and server-speaks-first protocols like SSH), match by
             // content, and replay every buffered delivery once matched.
-            if var probe = pending[id] {
+            if !pending.isEmpty, var probe = pending.removeValue(forKey: id) {
                 if direction == .clientToServer {
-                    if probe.clientProbe.count < maxDPDBytes {
+                    if probe.clientProbe.isEmpty {
+                        probe.clientProbe = data.prefix(maxDPDBytes)
+                    } else if probe.clientProbe.count < maxDPDBytes {
                         probe.clientProbe.append(data.prefix(maxDPDBytes - probe.clientProbe.count))
                     }
                 } else {
-                    if probe.serverProbe.count < maxDPDBytes {
+                    if probe.serverProbe.isEmpty {
+                        probe.serverProbe = data.prefix(maxDPDBytes)
+                    } else if probe.serverProbe.count < maxDPDBytes {
                         probe.serverProbe.append(data.prefix(maxDPDBytes - probe.serverProbe.count))
                     }
                 }
@@ -190,7 +194,6 @@ public struct AnalyzerRegistry: Sendable {
 
                 let sample = direction == .clientToServer ? probe.clientProbe : probe.serverProbe
                 if let make = detectors.first(where: { $0.matches(sample) })?.make {
-                    pending.removeValue(forKey: id)
                     var analyzer = make(id)
                     var emitted: [Transaction] = []
                     for (bufferedEvent, at) in probe.events {
@@ -202,10 +205,7 @@ public struct AnalyzerRegistry: Sendable {
 
                 // Abandon DPD once we have seen enough bytes without a match
                 // so unrecognized off-port traffic doesn't hold probe buffers.
-                if probe.clientProbe.count >= maxDPDBytes || probe.bufferedBytes >= maxDPDBytes * 4
-                {
-                    pending.removeValue(forKey: id)
-                } else {
+                if probe.clientProbe.count < maxDPDBytes, probe.bufferedBytes < maxDPDBytes * 4 {
                     pending[id] = probe
                 }
                 return []
@@ -214,13 +214,13 @@ public struct AnalyzerRegistry: Sendable {
             return active[id]?.handle(.data(direction, data), at: now) ?? []
 
         case .gap(let id, let direction, let length):
-            if pending.removeValue(forKey: id) != nil {
+            if !pending.isEmpty, pending.removeValue(forKey: id) != nil {
                 return []  // opening bytes lost; cannot safely fingerprint
             }
             return active[id]?.handle(.gap(direction, length), at: now) ?? []
 
         case .closed(let id, let reason):
-            pending.removeValue(forKey: id)
+            if !pending.isEmpty { pending.removeValue(forKey: id) }
             guard var analyzer = active.removeValue(forKey: id) else { return [] }
             return analyzer.handle(.closed(reason), at: now)
         }

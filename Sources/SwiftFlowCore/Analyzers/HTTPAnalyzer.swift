@@ -162,7 +162,7 @@ struct HTTPDirectionParser: Sendable {
     private mutating func resync(deliveryStart: Int) {
         func startsMessage(at index: Int) -> Bool {
             let window = bytes[index...].prefix(16)
-            guard role == .response else { return HTTPFramer.looksLikeHTTPRequest(Data(window)) }
+            guard role == .response else { return HTTPConnectionAnalyzer.matchesContent(Data(window)) }
             // "HTTP/1.1 200"
             let start = window.startIndex
             return window.count >= 12 && window.starts(with: "HTTP/1.".utf8)
@@ -463,6 +463,17 @@ struct HTTPDirectionParser: Sendable {
     }
 }
 
+extension HTTPHeader {
+    /// Whether the field is called `name`, which must be lowercase ASCII.
+    fileprivate func isNamed(_ name: StaticString) -> Bool {
+        self.name.utf8.elementsEqual(
+            UnsafeBufferPointer(start: name.utf8Start, count: name.utf8CodeUnitCount)
+        ) { byte, expected in
+            (byte >= 0x41 && byte <= 0x5A ? byte | 0x20 : byte) == expected
+        }
+    }
+}
+
 extension HTTPMessage {
     /// Whether this response ends HTTP on its connection: a protocol switch,
     /// or the success of a CONNECT (which has no body, RFC 9110 §9.3.6).
@@ -486,7 +497,17 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     /// The opening bytes start with an HTTP method token followed by a
     /// space (a request line).
     public static func matchesContent(_ data: Data) -> Bool {
-        HTTPFramer.looksLikeHTTPRequest(data)
+        switch data.first {
+        case UInt8(ascii: "G"): data.hasPrefix("GET ")
+        case UInt8(ascii: "P"):
+            data.hasPrefix("POST ") || data.hasPrefix("PUT ") || data.hasPrefix("PATCH ")
+        case UInt8(ascii: "H"): data.hasPrefix("HEAD ")
+        case UInt8(ascii: "D"): data.hasPrefix("DELETE ")
+        case UInt8(ascii: "O"): data.hasPrefix("OPTIONS ")
+        case UInt8(ascii: "C"): data.hasPrefix("CONNECT ")
+        case UInt8(ascii: "T"): data.hasPrefix("TRACE ")
+        default: false
+        }
     }
 
     private struct PendingRequest {
@@ -589,7 +610,7 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         // 100-continue`) goes on to its next request.
         if requestInProgressIsAnswered, requestParser.capturedBody.isEmpty,
             requestParser.pendingHead?.header("Expect") != nil,
-            HTTPFramer.looksLikeHTTPRequest(data)
+            Self.matchesContent(data)
         {
             requestParser.abandonBody()
             requestInProgressIsAnswered = false
@@ -640,13 +661,27 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         at time: Duration
     ) -> PendingRequest? {
         guard case let .request(method, target, _) = head.kind else { return nil }
-        let cookies = head.headers(named: "Cookie")
+        // One pass, looking only at names of the right length: comparing every
+        // name with each of these costs more than the rest of the request.
+        var host: String?
+        var userAgent: String?
+        var cookie: String?
+        for header in head.headers {
+            switch header.name.utf8.count {
+            case 4 where host == nil && header.isNamed("host"): host = header.value
+            case 6 where header.isNamed("cookie"):
+                cookie = cookie.map { "\($0); \(header.value)" } ?? header.value
+            case 10 where userAgent == nil && header.isNamed("user-agent"):
+                userAgent = header.value
+            default: break
+            }
+        }
         return PendingRequest(
             method: method,
             target: target,
-            host: head.header("Host"),
-            userAgent: head.header("User-Agent"),
-            cookie: cookies.isEmpty ? nil : cookies.joined(separator: "; "),
+            host: host,
+            userAgent: userAgent,
+            cookie: cookie,
             ja4h: head.ja4h,
             anomalies: Self.anomalyLabels(head.anomalies),
             headerBlock: headerBlock,

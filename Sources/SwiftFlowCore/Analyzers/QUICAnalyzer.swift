@@ -160,34 +160,16 @@ extension DecodedSession {
 /// QUIC `CRYPTO` frames across multiple UDP Initial datagrams.
 private struct QUICCryptoReassembler: Sendable {
     private let maxBytes: Int
-    private var bytes: [UInt8] = []
-    private var received: [Bool] = []
-    private var contiguousEnd = 0
+    private var received = SparseBuffer()
 
     init(maxBytes: Int = 16_384) {
         self.maxBytes = maxBytes
     }
 
     mutating func add(_ fragments: [QUICCryptoSlice]) {
-        for fragment in fragments {
-            guard fragment.offset >= 0, !fragment.data.isEmpty else { continue }
-            let end = fragment.offset + fragment.data.count
-            guard end <= maxBytes else { continue }
-            if end > bytes.count {
-                bytes.append(contentsOf: repeatElement(0, count: end - bytes.count))
-                received.append(contentsOf: repeatElement(false, count: end - received.count))
-            }
-            let base = fragment.data.startIndex
-            for i in 0..<fragment.data.count {
-                let pos = fragment.offset + i
-                if !received[pos] {
-                    bytes[pos] = fragment.data[base + i]
-                    received[pos] = true
-                }
-            }
-        }
-        while contiguousEnd < received.count && received[contiguousEnd] {
-            contiguousEnd += 1
+        for fragment in fragments
+        where fragment.offset >= 0 && fragment.offset <= maxBytes - fragment.data.count {
+            received.insert(fragment.data, at: fragment.offset)
         }
     }
 
@@ -195,6 +177,8 @@ private struct QUICCryptoReassembler: Sendable {
     /// `expectedType` (`1` = ClientHello, `2` = ServerHello) once its full
     /// contiguous range has arrived.
     func extractHandshakeBody(messageType expectedType: UInt8) -> Data? {
+        let bytes = received.prefix
+        let contiguousEnd = bytes.count
         var cursor = 0
         while cursor + 4 <= contiguousEnd {
             let msgType = bytes[cursor]
@@ -211,9 +195,7 @@ private struct QUICCryptoReassembler: Sendable {
     }
 
     mutating func release() {
-        bytes.removeAll(keepingCapacity: false)
-        received.removeAll(keepingCapacity: false)
-        contiguousEnd = 0
+        received.removeAll()
     }
 }
 
@@ -230,8 +212,8 @@ private struct QUICCryptoReassembler: Sendable {
 /// - **CYU & JA4 fingerprinting**: exposes `tlsSni`, `tlsAlpn`, `tlsVersion`,
 ///   `tlsCipher`, `tlsJa3`, `tlsJa3s`, `tlsJa4` (`q13d...`), `tlsJa4s`
 ///   (`q13...`), and `quicCyu`.
-/// - **Retransmission deduplication & bounded state**: emits at most one
-///   `quic` ``Transaction`` per 5-tuple (immediately once Server Initial
+/// - **Retransmission deduplication & bounded state**: emits one `quic`
+///   ``Transaction`` per connection (immediately once Server Initial
 ///   completes, or after `handshakeTimeout` / `flush(at:)` for client-only
 ///   captures), capped by `maxActiveConnections`.
 public struct QUICConnectionTracker: Sendable {
@@ -282,8 +264,10 @@ public struct QUICConnectionTracker: Sendable {
         let client: FlowEndpoint
         let server: FlowEndpoint
         let uid: String?
-        let version: UInt32
-        let versionName: String
+        /// The version of the client's latest Initial. After a Version
+        /// Negotiation packet the client starts over with another.
+        var version: UInt32
+        var versionName: String
         /// The connection ID the Initial keys derive from. A Retry makes the
         /// client start over with one chosen by the server.
         var clientDCID: Data
@@ -320,9 +304,19 @@ public struct QUICConnectionTracker: Sendable {
         var emitted = sweepIfDue(at: now)
         let key = sample.flowKey
 
+        let configuration = configuration
         let tracked: Transaction?? = flows.update(key) { state in
             state.lastSeen = now
-            if state.emitted { return nil }
+            if state.emitted {
+                // Client Initials that answer the server do not decrypt on
+                // their own; one that does, under a new connection ID, opens
+                // another connection on the same ports.
+                guard sample.sourceEndpoint == state.client, state.serverHello != nil,
+                    !sample.message.cryptoFragments.isEmpty,
+                    sample.message.destinationConnectionIDBytes != state.clientDCID
+                else { return nil }
+                state = Self.makeState(for: sample, at: now, configuration)
+            }
             if sample.sourceEndpoint == state.client {
                 state.bytesOut += sample.bytes
                 Self.absorbClientSample(sample, into: &state)
@@ -351,7 +345,20 @@ public struct QUICConnectionTracker: Sendable {
             emitted.append(tx)
         }
 
-        var state = FlowState(
+        var state = Self.makeState(for: sample, at: now, configuration)
+        state.bytesOut = sample.bytes
+        Self.absorbClientSample(sample, into: &state)
+        flows.upsert(key, value: state)
+        return emitted
+    }
+
+    /// The state of a connection whose first client Initial is `sample`, before
+    /// its CRYPTO data is read.
+    private static func makeState(
+        for sample: QUICSample, at now: Duration, _ configuration: Configuration
+    ) -> FlowState {
+        let msg = sample.message
+        return FlowState(
             client: sample.sourceEndpoint,
             server: sample.destinationEndpoint,
             uid: sample.uid,
@@ -360,7 +367,7 @@ public struct QUICConnectionTracker: Sendable {
             clientDCID: msg.destinationConnectionIDBytes,
             start: now,
             lastSeen: now,
-            bytesOut: sample.bytes,
+            bytesOut: 0,
             bytesIn: 0,
             clientCrypto: QUICCryptoReassembler(maxBytes: configuration.maxCryptoBufferBytes),
             serverCrypto: QUICCryptoReassembler(maxBytes: configuration.maxCryptoBufferBytes),
@@ -368,9 +375,6 @@ public struct QUICConnectionTracker: Sendable {
             serverHello: nil,
             emitted: false
         )
-        Self.absorbClientSample(sample, into: &state)
-        flows.upsert(key, value: state)
-        return emitted
     }
 
     /// Expires idle tracked flows and promotes any client-only handshakes
@@ -405,6 +409,10 @@ public struct QUICConnectionTracker: Sendable {
         {
             state.clientDCID = msg.destinationConnectionIDBytes
         }
+        if !msg.cryptoFragments.isEmpty {
+            state.version = msg.version
+            state.versionName = msg.versionName
+        }
         guard state.clientHello == nil else { return }
         if msg.serverName != nil || msg.ja4 != nil || msg.ja3 != nil {
             state.clientHello = ClientHandshake(
@@ -437,7 +445,7 @@ public struct QUICConnectionTracker: Sendable {
             !state.clientDCID.isEmpty,
             let raw = sample.message.rawInitialPayload,
             let decrypted = QUICDecoder.decryptServerInitial(
-                packet: raw, clientDCID: state.clientDCID, version: state.version)
+                packet: raw, clientDCID: state.clientDCID, version: sample.message.version)
         else { return }
 
         if let sh = decrypted.serverHello, !sh.isHelloRetryRequest {
@@ -511,7 +519,7 @@ public struct QUICConnectionTracker: Sendable {
             server: state.server,
             start: state.start,
             latency: latency,
-            status: .ok,
+            status: state.serverHello == nil && state.bytesIn == 0 ? .unanswered : .ok,
             query: client.serverName ?? state.versionName,
             response: responseParts.joined(separator: ", "),
             bytesOut: state.bytesOut,

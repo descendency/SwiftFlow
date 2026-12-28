@@ -276,7 +276,7 @@ public struct IMAPConnectionAnalyzer: ProtocolAnalyzer {
     public static let defaultPorts: [UInt16] = [143]
 
     public static func matchesContent(_ data: Data) -> Bool {
-        IMAPFramer.looksLikeIMAPGreeting(data)
+        data.hasPrefix("* OK") || data.hasPrefix("* PREAUTH")
     }
 
     /// Where one direction stands in a line that embeds literals: `{n}` at
@@ -465,7 +465,7 @@ public struct POP3ConnectionAnalyzer: ProtocolAnalyzer {
     public static let defaultPorts: [UInt16] = [110]
 
     public static func matchesContent(_ data: Data) -> Bool {
-        POP3Framer.looksLikePOP3Greeting(data)
+        data.hasPrefix("+OK")
     }
 
     private struct PendingCommand: Sendable {

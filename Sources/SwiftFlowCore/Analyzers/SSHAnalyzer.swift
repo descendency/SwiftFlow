@@ -133,7 +133,7 @@ public struct SSHConnectionAnalyzer: ProtocolAnalyzer {
     public static let defaultPorts: [UInt16] = [22]
 
     public static func matchesContent(_ data: Data) -> Bool {
-        SSHIdentification.looksLikeSSH(data)
+        data.hasPrefix("SSH-")
     }
 
     private let id: TCPConnectionID
