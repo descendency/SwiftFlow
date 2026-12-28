@@ -311,8 +311,10 @@ struct SessionRobustnessTests {
             5, 4, 1,
             Data([0, 0, 0, 2])
                 + block([(":method", "GET"), (":path", "/pushed"), ("x-a", "1")], indexed: true))
-        // Refers to the newest entry of the table that the promise filled.
-        let answer = frame(1, 5, 1, block([(":status", "200")]) + Data([0x80 | 62]))
+        // Refers to entry 62, the newest of the table that the promise filled.
+        // (0x80 | 62, which Swift 6.1 takes for an Int.)
+        let newest: [UInt8] = [0xBE]
+        let answer = frame(1, 5, 1, block([(":status", "200")]) + newest)
         let out = play(
             h2(),
             [.client(preface + request(1, "/a")), .server(promise), .server(answer), .server(response(2)), .close])
