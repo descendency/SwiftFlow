@@ -80,6 +80,33 @@ struct TLSAnalyzerTests {
                 == leaf.colonSeparatedSHA1)
     }
 
+    @Test("A certificate with an absurd version number is skipped, not a crash")
+    func oversizedCertificateVersion() throws {
+        // [0] { INTEGER 2 } becomes [0] { INTEGER 0xFFFFFFFFFFFFFFFF }.
+        var der = [UInt8](TLSFixture.testCertificateDER)
+        try #require(der[0..<2] == [0x30, 0x82] && der[4..<6] == [0x30, 0x82])
+        try #require(der[8..<13] == [0xA0, 3, 2, 1, 2])
+        der.replaceSubrange(8..<13, with: [0xA0, 10, 2, 8] + [UInt8](repeating: 0xFF, count: 8))
+        for offset in [2, 6] {  // the two lengths around it
+            let length = Int(der[offset]) << 8 + Int(der[offset + 1]) + 7
+            der[offset] = UInt8(length >> 8)
+            der[offset + 1] = UInt8(length & 0xFF)
+        }
+
+        var analyzer = TLSConnectionAnalyzer(connection: id)
+        let hello = Data(TLSFixture.clientHello(serverName: "example.com"))
+        let flight = Data(
+            TLSFixture.serverHello(cipher: 0xC02F, negotiatedVersion: 0x0303)
+                + TLSFixture.certificateRecord(ders: [Data(der)]))
+        var events = analyzer.handle(.data(.clientToServer, hello), at: .zero)
+        events += analyzer.handle(.data(.serverToClient, flight), at: .zero)
+        events += analyzer.handle(.closed(.finished), at: .zero)
+        let transaction = try #require(events.first)
+        #expect(events.count == 1)
+        #expect(transaction.bufferText(.tlsSni) == "example.com")
+        #expect(transaction.certificates.isEmpty)
+    }
+
     @Test("A TLS 1.2 handshake with only a ServerHello settles at close")
     func settlesAtClose() {
         let events = run([

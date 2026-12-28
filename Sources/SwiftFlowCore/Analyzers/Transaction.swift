@@ -39,6 +39,12 @@ public enum TransactionField: String, Sendable, Hashable, Codable {
     case ldapBindDN, ldapBaseDN, ldapOperation, ldapResultCode
     /// Database & cache protocol metadata (PostgreSQL, MySQL, Redis RESP).
     case dbUser, dbName, dbServerVersion, dbQuery, dbError
+
+    // An enum with a raw value hashes and compares by it unless told otherwise.
+    // Here that would mean a string for each of a transaction's buffers.
+    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.ordinal == rhs.ordinal }
+    public func hash(into hasher: inout Hasher) { hasher.combine(ordinal) }
+    private var ordinal: UInt8 { unsafeBitCast(self, to: UInt8.self) }
 }
 
 /// One structured DNS answer record, carried on a `dns` transaction.

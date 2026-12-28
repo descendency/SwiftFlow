@@ -43,17 +43,22 @@ public struct DNSSample: Sendable {
     public let sourceEndpoint: FlowEndpoint
     public let message: DNSMessageView
     public let bytes: Int
+    /// The UID of the flow the packet belongs to, when known. A transaction can
+    /// outlive its flow record, so the UID is taken when the packet arrives.
+    public var uid: String?
 
     public init(
         flowKey: FlowKey,
         sourceEndpoint: FlowEndpoint,
         message: DNSMessageView,
-        bytes: Int
+        bytes: Int,
+        uid: String? = nil
     ) {
         self.flowKey = flowKey
         self.sourceEndpoint = sourceEndpoint
         self.message = message
         self.bytes = bytes
+        self.uid = uid
     }
 }
 
@@ -62,8 +67,10 @@ extension DNSMessageView {
     /// `DNSMessageView`, using `extendedResponseCode` so EDNS0 errors (like
     /// `BADVERS`, RCODE 16) are classified accurately.
     init(dns: DNS) {
+        // The root has no labels, and is written as a dot.
+        let queryName = dns.questions.first.map { $0.name.isEmpty ? "." : $0.name }
         let questionSummary = dns.questions.first.map { question in
-            "\(question.typeName) \(question.name)"
+            "\(question.typeName) \(queryName ?? "")"
         }
         var responseSummary: String?
         var isError = false
@@ -73,7 +80,7 @@ extension DNSMessageView {
             isError = dns.extendedResponseCode != 0
             answers = dns.answers.map {
                 DNSAnswer(
-                    name: $0.name,
+                    name: $0.name.isEmpty ? "." : $0.name,
                     typeName: $0.typeName,
                     rdata: $0.rdataDescription,
                     ttl: $0.ttl
@@ -84,7 +91,7 @@ extension DNSMessageView {
             transactionID: dns.id,
             isResponse: dns.isResponse,
             questionSummary: questionSummary,
-            queryName: dns.questions.first?.name,
+            queryName: queryName,
             responseSummary: responseSummary,
             isError: isError,
             answers: answers
@@ -102,7 +109,7 @@ extension DecodedSession {
 
     /// ``dnsSample`` reusing an already computed identity.
     func dnsSample(for known: Identity?) -> DNSSample? {
-        guard let dns = layer(DNS.self), let identity = known ?? identity else { return nil }
+        guard hasOverflowLayers, let dns = overflowLayer(DNS.self), let identity = known ?? identity else { return nil }
 
         return DNSSample(
             flowKey: identity.key,
@@ -147,7 +154,10 @@ public enum DNSSummaryFields {
 ///   later traffic arrives, or at flush).
 /// - Response with no pending query → `.unmatched`.
 /// - A retransmitted query adds to `bytesOut` but keeps the original request
-///   time, so latency measures from the first attempt.
+///   time, so latency measures from the first attempt. The answers to its
+///   other copies are part of the same transaction and emit nothing.
+/// - Queries that share a transaction ID but ask different questions are
+///   different queries, and a response answers the one it repeats.
 public struct DNSTransactionTracker: Sendable {
     public struct Configuration: Sendable {
         /// A query unanswered for this long is emitted as `.unanswered`.
@@ -173,6 +183,9 @@ public struct DNSTransactionTracker: Sendable {
     private struct Key: Hashable, Sendable {
         let flow: FlowKey
         let id: UInt16
+        /// Zero, or for a query sent while another with the same ID was
+        /// pending, a hash of its question.
+        var question: UInt32 = 0
     }
 
     private struct Pending: Sendable {
@@ -181,13 +194,30 @@ public struct DNSTransactionTracker: Sendable {
         let transport: TransportProtocol
         let query: String?
         let queryName: String?
+        let uid: String?
         var bytesOut: Int
+        /// When the query was first sent or, once answered, the last answer.
         var requestTime: Duration
+        /// Responses still expected: one per copy sent.
+        var expectedResponses = 1
+        /// Whether the transaction was already emitted.
+        var isAnswered = false
+        /// Whether this entry's key has a question hash.
+        var isHashed = false
+
+        func asks(_ question: String?) -> Bool {
+            guard let query, let question else { return true }
+            return query == question || query.lowercased() == question.lowercased()
+        }
     }
 
     private let configuration: Configuration
     /// Queries awaiting a response, newest first.
     private var pending = LRUMap<Key, Pending>()
+    /// Entries of `pending` that were answered and only await more responses.
+    private var answeredCount = 0
+    /// Entries of `pending` whose key has a question hash.
+    private var hashedCount = 0
     private var sweepClock = SweepClock()
 
     public init(configuration: Configuration = Configuration()) {
@@ -196,7 +226,7 @@ public struct DNSTransactionTracker: Sendable {
 
     /// Queries currently awaiting a response.
     public var pendingCount: Int {
-        pending.count
+        pending.count - answeredCount
     }
 
     public mutating func observe(
@@ -204,42 +234,109 @@ public struct DNSTransactionTracker: Sendable {
         at now: Duration
     ) -> [Transaction] {
         var events = sweepExpiredIfDue(at: now)
-        let key = Key(flow: sample.flowKey, id: sample.message.transactionID)
+        let question = sample.message.questionSummary
+        let key = findKey(for: sample)
 
         if sample.message.isResponse {
-            if let request = pending.remove(key) {
-                events.append(completedEvent(request: request, response: sample, at: now))
-            } else {
+            guard let key, var request = remove(key) else {
                 events.append(unmatchedEvent(response: sample, at: now))
+                return events
             }
-        } else {
-            if pending.contains(key) {
-                // Retransmission: accumulate bytes, keep first timestamp.
-                pending.modify(key) { $0.bytesOut += sample.bytes }
-            } else {
-                if pending.count >= configuration.maxPendingQueries,
-                    let oldest = pending.popLRU()
-                {
-                    events.append(unansweredEvent(request: oldest.value))
-                }
-                let responder =
-                    sample.flowKey.a == sample.sourceEndpoint
-                    ? sample.flowKey.b
-                    : sample.flowKey.a
-                pending.upsert(
-                    key,
-                    value: Pending(
-                        client: sample.sourceEndpoint,
-                        server: responder,
-                        transport: sample.flowKey.transport,
-                        query: sample.message.questionSummary,
-                        queryName: sample.message.queryName,
-                        bytesOut: sample.bytes,
-                        requestTime: now
-                    ))
+            if !request.isAnswered {
+                events.append(completedEvent(request: request, response: sample, at: now))
             }
+            // A zone transfer is one answer in any number of messages.
+            let isTransfer =
+                request.transport == .tcp
+                && (request.query?.hasPrefix("AXFR ") == true
+                    || request.query?.hasPrefix("IXFR ") == true)
+            if !isTransfer { request.expectedResponses -= 1 }
+            if request.expectedResponses > 0 {
+                request.isAnswered = true
+                request.requestTime = now
+                insert(request, for: key)
+            }
+            return events
         }
+
+        if let key, pending[key]?.isAnswered == false {
+            // Retransmission: accumulate bytes, keep first timestamp.
+            pending.modify(key) {
+                $0.bytesOut += sample.bytes
+                $0.expectedResponses += 1
+            }
+            return events
+        }
+        if let key { _ = remove(key) }
+        while pending.count >= configuration.maxPendingQueries, let oldest = pending.popLRU() {
+            events += unanswered(removed: [oldest.value])
+        }
+        var newKey = Key(flow: sample.flowKey, id: sample.message.transactionID)
+        if pending.contains(newKey) { newKey.question = Self.hash(question) }
+        let responder =
+            sample.flowKey.a == sample.sourceEndpoint ? sample.flowKey.b : sample.flowKey.a
+        insert(
+            Pending(
+                client: sample.sourceEndpoint,
+                server: responder,
+                transport: sample.flowKey.transport,
+                query: question,
+                queryName: sample.message.queryName,
+                uid: sample.uid,
+                bytesOut: sample.bytes,
+                requestTime: now),
+            for: newKey)
         return events
+    }
+
+    /// The key of the pending query that `sample` repeats or answers.
+    private func findKey(for sample: DNSSample) -> Key? {
+        var key = Key(flow: sample.flowKey, id: sample.message.transactionID)
+        let question = sample.message.questionSummary
+        if let candidate = pending[key], candidate.asks(question) { return key }
+        guard hashedCount > 0, question != nil else { return nil }
+        key.question = Self.hash(question)
+        return pending.contains(key) ? key : nil
+    }
+
+    private mutating func insert(_ request: Pending, for key: Key) {
+        var request = request
+        request.isHashed = key.question != 0
+        pending.upsert(key, value: request)
+        if request.isAnswered { answeredCount += 1 }
+        if request.isHashed { hashedCount += 1 }
+    }
+
+    private mutating func remove(_ key: Key) -> Pending? {
+        guard let request = pending.remove(key) else { return nil }
+        noteRemoval(request)
+        return request
+    }
+
+    private mutating func noteRemoval(_ request: Pending) {
+        if request.isAnswered { answeredCount -= 1 }
+        if request.isHashed { hashedCount -= 1 }
+    }
+
+    /// Reports the entries among `removed` that got no response.
+    private mutating func unanswered(removed: [Pending]) -> [Transaction] {
+        var events: [Transaction] = []
+        for request in removed {
+            noteRemoval(request)
+            if !request.isAnswered { events.append(unansweredEvent(request: request)) }
+        }
+        return events.sorted { $0.start < $1.start }
+    }
+
+    /// Case-insensitive, since resolvers vary the case of names they send.
+    /// Never zero.
+    private static func hash(_ question: String?) -> UInt32 {
+        var hash: UInt32 = 0x811C_9DC5
+        for byte in (question ?? "").utf8 {
+            let isUppercase = byte >= 0x41 && byte <= 0x5A
+            hash = (hash ^ UInt32(isUppercase ? byte | 0x20 : byte)) &* 0x0100_0193
+        }
+        return hash | 1
     }
 
     /// Expires queries unanswered longer than `timeout` as of `now`. Useful
@@ -251,11 +348,9 @@ public struct DNSTransactionTracker: Sendable {
 
     /// Emits `.unanswered` for everything still pending (end of capture).
     public mutating func flush(at now: Duration) -> [Transaction] {
-        let events = pending.values
-            .map(unansweredEvent(request:))
-            .sorted { $0.start < $1.start }
+        let remaining = pending.values
         pending.removeAll()
-        return events
+        return unanswered(removed: remaining)
     }
 
     private mutating func sweepExpiredIfDue(at now: Duration) -> [Transaction] {
@@ -274,11 +369,10 @@ public struct DNSTransactionTracker: Sendable {
     private mutating func sweepExpired(at now: Duration) -> [Transaction] {
         let timeout = configuration.timeout.secondsDouble
         let disorder = sweepClock.disorder(sweepingAt: now.secondsDouble, horizon: timeout)
-        return pending.removeIdle(longerThan: timeout, disorder: disorder) {
+        let expired = pending.removeIdle(longerThan: timeout, disorder: disorder) {
             (now - $0.requestTime).secondsDouble
         }
-            .map(unansweredEvent(request:))
-            .sorted { $0.start < $1.start }
+        return unanswered(removed: expired)
     }
 
     /// The `.dnsQuery` detection buffer for an emitted event.
@@ -298,12 +392,13 @@ public struct DNSTransactionTracker: Sendable {
             client: request.client,
             server: request.server,
             start: request.requestTime,
-            latency: now - request.requestTime,
+            latency: max(.zero, now - request.requestTime),
             status: response.message.isError ? .error : .ok,
             query: request.query,
             response: response.message.responseSummary,
             bytesOut: request.bytesOut,
             bytesIn: response.bytes,
+            uid: request.uid,
             buffers: queryBuffer(request.queryName)
         )
         event.dnsAnswers = response.message.answers
@@ -323,6 +418,7 @@ public struct DNSTransactionTracker: Sendable {
             response: nil,
             bytesOut: request.bytesOut,
             bytesIn: 0,
+            uid: request.uid,
             buffers: queryBuffer(request.queryName)
         )
     }
@@ -348,6 +444,7 @@ public struct DNSTransactionTracker: Sendable {
             response: response.message.responseSummary,
             bytesOut: 0,
             bytesIn: response.bytes,
+            uid: response.uid,
             buffers: queryBuffer(response.message.queryName)
         )
         event.dnsAnswers = response.message.answers
@@ -384,9 +481,10 @@ public struct DNSTCPConnectionAnalyzer: ProtocolAnalyzer {
                         messages.append((dns, consumed))
                     }
                 } catch {
-                    // Malformed DNS frame: drop stream state for this direction.
-                    reset()
-                    return messages
+                    // Skip a message that does not parse: its length is known.
+                    let unread = bytes.unread
+                    let start = unread.startIndex
+                    bytes.removeFirst(2 + (Int(unread[start]) << 8 | Int(unread[start + 1])))
                 }
             }
             return messages

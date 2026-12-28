@@ -14,8 +14,14 @@ public struct TCPSegmentView: Sendable {
     public let fin: Bool
     public let rst: Bool
     public let payload: Data
+    /// Payload bytes the segment carried on the wire that a snapshot length
+    /// kept out of ``payload``.
+    public let truncatedBytes: Int
     /// On-wire size, for accounting.
     public let bytes: Int
+
+    /// The payload length on the wire, which is what sequence numbers count.
+    var wireCount: Int { payload.count + truncatedBytes }
 
     public init(
         key: FlowKey,
@@ -27,6 +33,7 @@ public struct TCPSegmentView: Sendable {
         fin: Bool = false,
         rst: Bool = false,
         payload: Data = Data(),
+        truncatedBytes: Int = 0,
         bytes: Int = 0
     ) {
         self.key = key
@@ -38,6 +45,7 @@ public struct TCPSegmentView: Sendable {
         self.fin = fin
         self.rst = rst
         self.payload = payload
+        self.truncatedBytes = truncatedBytes
         self.bytes = bytes
     }
 }
@@ -52,6 +60,18 @@ public struct TCPConnectionID: Hashable, Sendable, CustomStringConvertible {
     public init(client: FlowEndpoint, server: FlowEndpoint) {
         self.client = client
         self.server = server
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        if client.address.isIPv6 || server.address.isIPv6 {
+            hasher.combine(client.address.high)
+            hasher.combine(client.address.low)
+            hasher.combine(server.address.high)
+            hasher.combine(server.address.low)
+        } else {
+            hasher.combine(client.address.low << 32 | server.address.low)
+        }
+        hasher.combine(UInt32(client.port) << 16 | UInt32(server.port))
     }
 
     public var description: String {

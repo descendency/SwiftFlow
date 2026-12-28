@@ -29,13 +29,15 @@ public struct CaptureTime: Sendable, Equatable, Codable {
 public struct CaptureClock: Sendable {
     /// The wall-clock time of the first packet, once one has been observed.
     public private(set) var origin: Date?
-    /// The wall-clock time of the most recent packet.
+    /// The latest wall-clock time seen. One packet stamped far in the future
+    /// does not pin it: it moves back once a run of packets is far behind.
     public private(set) var latest: Date?
     /// Exact integer nanosecond timestamp of the first packet (when driven via
     /// ``note(nanoseconds:)``).
     public private(set) var originNanoseconds: Int64?
     /// Exact integer nanosecond timestamp of the most recent packet.
     public private(set) var latestNanoseconds: Int64?
+    private var timesBehind = 0
 
     public init() {}
 
@@ -44,9 +46,7 @@ public struct CaptureClock: Sendable {
     public mutating func note(_ timestamp: Date) -> CaptureTime {
         let anchor = origin ?? timestamp
         origin = anchor
-        if let latest = latest, timestamp > latest {
-            self.latest = timestamp
-        } else if latest == nil {
+        if advances(behindBy: latest.map { $0.timeIntervalSince(timestamp) }) {
             latest = timestamp
         }
         return CaptureTime(
@@ -62,18 +62,27 @@ public struct CaptureClock: Sendable {
         let anchor = originNanoseconds ?? nanoseconds
         originNanoseconds = anchor
         if origin == nil { origin = wall }
-        if let latestNs = latestNanoseconds {
-            if nanoseconds > latestNs {
-                latestNanoseconds = nanoseconds
-                latest = wall
-            }
-        } else {
+        if advances(
+            behindBy: latestNanoseconds.map { Double($0 &- nanoseconds) / 1e9 })
+        {
             latestNanoseconds = nanoseconds
             latest = wall
         }
         return CaptureTime(
             wallClock: wall,
             offset: .nanoseconds(nanoseconds &- anchor))
+    }
+
+    /// Whether a timestamp this many seconds behind the latest one replaces it.
+    private mutating func advances(behindBy seconds: Double?) -> Bool {
+        guard let seconds, seconds > 60 else {
+            timesBehind = 0
+            return (seconds ?? -1) < 0
+        }
+        timesBehind += 1
+        guard timesBehind >= SweepClock.rewindThreshold else { return false }
+        timesBehind = 0
+        return true
     }
 
     /// The capture time of the most recent packet — the natural stamp for

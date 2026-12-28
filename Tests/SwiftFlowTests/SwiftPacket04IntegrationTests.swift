@@ -414,8 +414,8 @@ struct SwiftPacket04IntegrationTests {
         #expect(tx.bufferText(.tlsSni) == "dtls.example.org")
         #expect(tx.bufferText(.tlsVersion) == "DTLS 1.2")
         #expect(tx.bufferText(.tlsCipher) == "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256")
-        #expect(tx.bufferText(.tlsJa4)?.hasPrefix("d12d") == true)
-        #expect(tx.bufferText(.tlsJa4s)?.hasPrefix("d12") == true)
+        #expect(tx.bufferText(.tlsJa4)?.hasPrefix("dd2d") == true)
+        #expect(tx.bufferText(.tlsJa4s)?.hasPrefix("dd2") == true)
         let leaf = try #require(tx.certificates.first)
         #expect(leaf.subject.contains("test.swiftpacket.example"))
         #expect(leaf.ja4x?.split(separator: "_").count == 3)
@@ -624,7 +624,7 @@ struct SwiftPacket04IntegrationTests {
                     sourcePort: 50000, destinationPort: 80, sequenceNumber: 1000,
                     window: 65535,
                     options: Data([2, 4, 0x05, 0xB4, 3, 3, 6, 0]),
-                    syn: true),  // MSS 1460, WScale 6
+                    syn: true),  // MSS 1460, WScale 6, end of options
             ],
             options: .init(fixLengths: true, computeChecksums: true)))
         let synAckWire = Array(try serializeLayers(
@@ -638,7 +638,7 @@ struct SwiftPacket04IntegrationTests {
                     sourcePort: 80, destinationPort: 50000, sequenceNumber: 5000,
                     acknowledgmentNumber: 1001, window: 29200,
                     options: Data([2, 4, 0x05, 0xB4, 3, 3, 7, 0]),
-                    ack: true, syn: true),  // MSS 1460, WScale 7
+                    ack: true, syn: true),  // MSS 1460, WScale 7, end of options
             ],
             options: .init(fixLengths: true, computeChecksums: true)))
 
@@ -650,13 +650,13 @@ struct SwiftPacket04IntegrationTests {
         let engine = FlowEngine(analyzers: AnalyzerRegistry())
         _ = try await engine.run(replay([synWire, synAckWire]), bus: bus)
         let flow = try #require(sink.flows.first)
-        #expect(flow.ja4t == "65535_2-3_1460_6")
-        #expect(flow.ja4ts == "29200_2-3_1460_7")
+        #expect(flow.ja4t == "65535_2-3-0_1460_6")
+        #expect(flow.ja4ts == "29200_2-3-0_1460_7")
 
         let eve = EveEventRenderer()
         let line = try eve.jsonLine(for: EveRecord(flow: flow))
-        #expect(line.contains("\"ja4t\":\"65535_2-3_1460_6\""))
-        #expect(line.contains("\"ja4ts\":\"29200_2-3_1460_7\""))
+        #expect(line.contains("\"ja4t\":\"65535_2-3-0_1460_6\""))
+        #expect(line.contains("\"ja4ts\":\"29200_2-3-0_1460_7\""))
     }
 
     // MARK: - 6. Lossless nanosecond CaptureClock + zero-copy FlowEngine.run(source:)

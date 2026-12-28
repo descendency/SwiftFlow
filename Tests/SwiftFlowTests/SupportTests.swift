@@ -124,6 +124,58 @@ struct SupportTests {
         #expect(clock.disorder(sweepingAt: 30, horizon: 5) == 0)
     }
 
+    /// A key that collides with every eighth other one.
+    private struct Colliding: Hashable, Sendable {
+        let value: Int
+        func hash(into hasher: inout Hasher) { hasher.combine(value % 8) }
+    }
+
+    @Test("LRUMap behaves like a list searched from the front")
+    func lruModel() {
+        var rng = SeededRNG(seed: 11)
+        var map = LRUMap<Colliding, [Int]>()
+        var model: [(key: Colliding, value: [Int])] = []  // most recent first
+        var copies: [(map: LRUMap<Colliding, [Int]>, values: [[Int]])] = []
+        for step in 0..<20_000 {
+            let key = Colliding(value: .random(in: 0..<120, using: &rng))
+            let hash = Bool.random(using: &rng) ? LRUMap<Colliding, [Int]>.hash(key) : nil
+            let index = model.firstIndex { $0.key == key }
+            switch Int.random(in: 0..<10, using: &rng) {
+            case 0..<4:
+                map.upsert(key, hash: hash, value: [step])
+                if let index { model.remove(at: index) }
+                model.insert((key, [step]), at: 0)
+            case 4..<6:
+                let found = map.update(key, hash: hash) { $0.append(step) } != nil
+                #expect(found == (index != nil))
+                if let index {
+                    var entry = model.remove(at: index)
+                    entry.value.append(step)
+                    model.insert(entry, at: 0)
+                }
+            case 6:
+                map.modify(key, hash: hash) { $0.append(-step) }
+                if let index { model[index].value.append(-step) }
+            case 7..<9:
+                #expect(map.remove(key, hash: hash) == index.map { model.remove(at: $0).value })
+            default:
+                let last = map.popLRU()
+                #expect(last?.key == model.last?.key && last?.value == model.last?.value)
+                _ = model.popLast()
+            }
+            #expect(map.count == model.count && map.lruValue == model.last?.value)
+            #expect(map.value(for: key, hash: hash) == model.first { $0.key == key }?.value)
+            if step % 2_000 == 0 {
+                copies.append((map, model.map(\.value)))
+                #expect(map.removeAll { $0.count > 1 }.count == model.filter { $0.value.count > 1 }.count)
+                model.removeAll { $0.value.count > 1 }
+            }
+        }
+        #expect(map.values == model.map(\.value))
+        // Copies keep what they had.
+        for copy in copies { #expect(copy.map.values == copy.values) }
+    }
+
     @Test("LRUMap mutates in place and keeps recency order")
     func lruMap() {
         var map = LRUMap<Int, [Int]>()

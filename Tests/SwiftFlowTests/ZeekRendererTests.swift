@@ -71,7 +71,7 @@ struct ZeekRendererTests {
         #expect(record.userAgent == "curl/8.0")
         #expect(record.statusCode == 200)
         #expect(record.duration == 0.05)
-        #expect(record.ts == 1_700_000_000)
+        #expect(record.ts == 1_699_999_999)  // when the request came
 
         let columns = record.logLine.split(separator: "\t", omittingEmptySubsequences: false)
         #expect(columns.count == HTTPLogRecord.logHeader.split(separator: "\t").count)

@@ -35,12 +35,28 @@ private func redactedCommand(_ verb: String, _ arguments: String) -> String {
     }
 }
 
+/// Whether the opening line is a `220` greeting that says it is FTP. SMTP
+/// greets with the same code.
+private func isFTPGreeting(_ data: Data) -> Bool {
+    guard SMTPFramer.looksLikeSMTPGreeting(data) else { return false }
+    let line = String(decoding: data.prefix { $0 != 0x0A }, as: UTF8.self).uppercased()
+    return line.contains("FTP") && !line.contains("SMTP")
+}
+
 /// Per-connection SMTP analyzer (RFC 5321) with `STARTTLS` handoff to TLS.
 public struct SMTPConnectionAnalyzer: ProtocolAnalyzer {
     public static let defaultPorts: [UInt16] = [25, 587]
 
     public static func matchesContent(_ data: Data) -> Bool {
-        SMTPFramer.looksLikeSMTPGreeting(data)
+        SMTPFramer.looksLikeSMTPGreeting(data) && !isFTPGreeting(data)
+    }
+
+    /// The message being sent. Each command keeps its own copy, since the
+    /// client may have moved on to the next message before the reply comes.
+    private struct Envelope: Sendable {
+        var heloDomain: String?
+        var mailFrom: String?
+        var rcptTo: [String] = []
     }
 
     private struct PendingCommand: Sendable {
@@ -48,7 +64,16 @@ public struct SMTPConnectionAnalyzer: ProtocolAnalyzer {
         let argument: String
         let start: Duration
         let bytesOut: Int
+        let envelope: Envelope
     }
+
+    /// What the client may send next when the server's go-ahead was lost.
+    private enum PossibleContent: Sendable { case message, credentials }
+
+    private static let verbs: Set<String> = [
+        "EHLO", "HELO", "MAIL", "RCPT", "DATA", "BDAT", "RSET", "QUIT", "NOOP", "VRFY", "EXPN",
+        "HELP", "AUTH", "STARTTLS",
+    ]
 
     private let id: TCPConnectionID
     private let keyLog: SSLKeyLog?
@@ -56,15 +81,16 @@ public struct SMTPConnectionAnalyzer: ProtocolAnalyzer {
     private var serverBuffer = ByteQueue()
     private var greetingSeen = false
     private var inDataBody = false
+    /// Part of the message is missing, which may include its end.
+    private var bodyEndMayBeLost = false
+    private var possibleContent: PossibleContent?
     /// Message bytes still to come after a `BDAT` command (RFC 3030).
     private var chunkBytesRemaining = 0
     /// The server asked for more credentials (`334`), so the client's next
     /// line is an answer, not a command.
     private var expectingAuthResponse = false
-    private var heloDomain: String?
-    private var mailFrom: String?
-    private var rcptTo: [String] = []
-    private var pending: [PendingCommand] = []
+    private var envelope = Envelope()
+    private var pending = ReplyQueue<PendingCommand>(capacity: 256)
     private var upgradedTLS: TLSConnectionAnalyzer?
     private let maxBufferBytes = 65_536
 
@@ -104,18 +130,27 @@ public struct SMTPConnectionAnalyzer: ProtocolAnalyzer {
         case .gap(.clientToServer, let length):
             clientBuffer.removeAll()
             chunkBytesRemaining = max(0, chunkBytesRemaining - length)
+            bodyEndMayBeLost = inDataBody
             return []
 
         case .gap(.serverToClient, _):
             serverBuffer.removeAll()
-            return []
+            greetingSeen = true
+            switch pending.last?.verb {
+            case "DATA": possibleContent = .message
+            case "AUTH": possibleContent = .credentials
+            default: break
+            }
+            return unanswered(at: now)
 
         case .closed:
-            let out = pending.map { cmd in
-                makeTransaction(cmd: cmd, code: nil, replyText: nil, bytesIn: 0, at: now)
-            }
-            pending.removeAll()
-            return out
+            return unanswered(at: now)
+        }
+    }
+
+    private mutating func unanswered(at now: Duration) -> [Transaction] {
+        pending.removeAll().map { cmd in
+            makeTransaction(cmd: cmd, code: nil, replyText: nil, bytesIn: 0, at: now)
         }
     }
 
@@ -141,12 +176,28 @@ public struct SMTPConnectionAnalyzer: ProtocolAnalyzer {
                 guard clientBuffer.removeLine() else { break }
                 if endsBody {
                     inDataBody = false
+                    bodyEndMayBeLost = false
                     pending.append(
                         PendingCommand(
                             verb: "DATA_END", argument: "", start: now,
-                            bytesOut: before - clientBuffer.count))
+                            bytesOut: before - clientBuffer.count, envelope: envelope))
                 }
                 continue
+            }
+            if let content = possibleContent {
+                guard clientBuffer.unread.contains(0x0A) else { break }
+                if case .command(let verb, _, _)? = SMTPFramer.parse(clientBuffer.unread),
+                    Self.verbs.contains(verb)
+                {
+                    possibleContent = nil
+                } else if content == .message {
+                    possibleContent = nil
+                    inDataBody = true
+                    continue
+                } else {
+                    _ = clientBuffer.removeLine()
+                    continue
+                }
             }
 
             guard let msg = SMTPFramer.parse(clientBuffer.unread) else {
@@ -158,25 +209,26 @@ public struct SMTPConnectionAnalyzer: ProtocolAnalyzer {
 
             switch verb {
             case "EHLO", "HELO":
-                heloDomain = arg
+                envelope.heloDomain = arg
             case "MAIL":
-                mailFrom = Self.extractAddress(from: arg)
-                rcptTo.removeAll()
+                envelope.mailFrom = Self.extractAddress(from: arg)
+                envelope.rcptTo.removeAll()
             case "RCPT":
-                if let addr = Self.extractAddress(from: arg) { rcptTo.append(addr) }
+                if let addr = Self.extractAddress(from: arg), envelope.rcptTo.count < 1000 {
+                    envelope.rcptTo.append(addr)
+                }
             case "RSET":
-                mailFrom = nil
-                rcptTo.removeAll()
+                envelope.mailFrom = nil
+                envelope.rcptTo.removeAll()
             case "BDAT":
-                chunkBytesRemaining = arg.split(separator: " ").first.flatMap { Int($0) } ?? 0
+                chunkBytesRemaining = arg.split(separator: " ").first.flatMap { Int($0) }.map { max(0, $0) } ?? 0
             default:
                 break
             }
 
-            if pending.count < 256 {
-                pending.append(
-                    PendingCommand(verb: verb, argument: arg, start: now, bytesOut: consumed))
-            }
+            pending.append(
+                PendingCommand(
+                    verb: verb, argument: arg, start: now, bytesOut: consumed, envelope: envelope))
         }
         return []
     }
@@ -198,12 +250,16 @@ public struct SMTPConnectionAnalyzer: ProtocolAnalyzer {
             }
             greetingSeen = true
 
-            guard !pending.isEmpty else { continue }
-            if code == 334, pending[0].verb == "AUTH" {
+            if pending.isEmpty, bodyEndMayBeLost {
+                // It answers the message, so the message is over.
+                inDataBody = false
+                bodyEndMayBeLost = false
+            }
+            if code == 334, pending.first?.verb == "AUTH" {
                 expectingAuthResponse = true
                 continue  // the exchange ends with a later reply
             }
-            let cmd = pending.removeFirst()
+            guard let cmd = pending.removeFirst() else { continue }
             if cmd.verb == "DATA" && code == 354 {
                 inDataBody = true
                 out.append(makeTransaction(cmd: cmd, code: code, replyText: text, bytesIn: consumed, at: now))
@@ -227,9 +283,12 @@ public struct SMTPConnectionAnalyzer: ProtocolAnalyzer {
         cmd: PendingCommand, code: Int?, replyText: String?, bytesIn: Int, at now: Duration
     ) -> Transaction {
         var buffers: [TransactionField: [UInt8]] = [:]
-        if let helo = heloDomain { buffers[.mailHelo] = Array(helo.utf8) }
-        if let from = mailFrom { buffers[.mailFrom] = Array(from.utf8) }
-        if !rcptTo.isEmpty { buffers[.mailTo] = Array(rcptTo.joined(separator: ",").utf8) }
+        let envelope = cmd.envelope
+        if let helo = envelope.heloDomain { buffers[.mailHelo] = Array(helo.utf8) }
+        if let from = envelope.mailFrom { buffers[.mailFrom] = Array(from.utf8) }
+        if !envelope.rcptTo.isEmpty {
+            buffers[.mailTo] = Array(envelope.rcptTo.joined(separator: ",").utf8)
+        }
 
         let query = redactedCommand(cmd.verb, cmd.argument)
         let response: String? = code.map { c in
@@ -276,7 +335,7 @@ public struct IMAPConnectionAnalyzer: ProtocolAnalyzer {
     public static let defaultPorts: [UInt16] = [143]
 
     public static func matchesContent(_ data: Data) -> Bool {
-        IMAPFramer.looksLikeIMAPGreeting(data)
+        data.hasPrefix("* OK") || data.hasPrefix("* PREAUTH")
     }
 
     /// Where one direction stands in a line that embeds literals: `{n}` at
@@ -285,12 +344,25 @@ public struct IMAPConnectionAnalyzer: ProtocolAnalyzer {
     private struct LiteralState: Sendable {
         private var bytesRemaining = 0
         private var lineContinues = false
+        /// The sender waits for permission before the bytes (`{n}`, not
+        /// `{n+}`), and none have come yet.
+        private var awaitsPermission = false
+
+        /// The other side answered the command instead of asking for the
+        /// bytes, so they will not come.
+        mutating func cancelIfWaiting() {
+            guard awaitsPermission else { return }
+            awaitsPermission = false
+            lineContinues = false
+            bytesRemaining = 0
+        }
 
         /// Skips literal bytes and the rest of the line that held them.
         /// Returns `false` when more data is needed to get past it.
         mutating func skip(in buffer: inout ByteQueue) -> Bool {
             while lineContinues {
                 let skipped = min(bytesRemaining, buffer.count)
+                if !buffer.isEmpty { awaitsPermission = false }
                 buffer.removeFirst(skipped)
                 bytesRemaining -= skipped
                 guard bytesRemaining == 0 else { return false }
@@ -310,16 +382,19 @@ public struct IMAPConnectionAnalyzer: ProtocolAnalyzer {
             lineContinues = false
             guard text.last == UInt8(ascii: "}") else { return }
             text.removeLast()
-            if text.last == UInt8(ascii: "+") { text.removeLast() }
+            let isNonSynchronizing = text.last == UInt8(ascii: "+")
+            if isNonSynchronizing { text.removeLast() }
             guard let open = text.lastIndex(of: UInt8(ascii: "{")),
                 let length = Int(String(decoding: text[(open + 1)...], as: UTF8.self)), length >= 0
             else { return }
             bytesRemaining = length
             lineContinues = true
+            awaitsPermission = !isNonSynchronizing
         }
 
         mutating func noteGap(_ length: Int) {
             bytesRemaining = max(0, bytesRemaining - length)
+            awaitsPermission = false
         }
     }
 
@@ -337,6 +412,8 @@ public struct IMAPConnectionAnalyzer: ProtocolAnalyzer {
     private var serverBuffer = ByteQueue()
     private var clientLiteral = LiteralState()
     private var serverLiteral = LiteralState()
+    /// The command that last announced a literal.
+    private var literalTag: String?
     private var pendingByTag: [String: PendingCommand] = [:]
     private var upgradedTLS: TLSConnectionAnalyzer?
     private let maxBufferBytes = 65_536
@@ -376,6 +453,7 @@ public struct IMAPConnectionAnalyzer: ProtocolAnalyzer {
                 }
                 clientLiteral.note(line: clientBuffer.unread.prefix(msg.bytesConsumed))
                 clientBuffer.removeFirst(msg.bytesConsumed)
+                literalTag = msg.tag
                 guard !msg.isUntagged && !msg.isContinuation else { continue }
                 if pendingByTag.count < 256 {
                     pendingByTag[msg.tag] = PendingCommand(
@@ -403,6 +481,7 @@ public struct IMAPConnectionAnalyzer: ProtocolAnalyzer {
                 serverLiteral.note(line: serverBuffer.unread.prefix(msg.bytesConsumed))
                 serverBuffer.removeFirst(msg.bytesConsumed)
                 if msg.isUntagged || msg.isContinuation { continue }
+                if msg.tag == literalTag { clientLiteral.cancelIfWaiting() }
                 guard let cmd = pendingByTag.removeValue(forKey: msg.tag) else { continue }
                 let ok = msg.commandOrStatus == "OK"
                 let query = redactedCommand(cmd.command, cmd.arguments)
@@ -465,7 +544,7 @@ public struct POP3ConnectionAnalyzer: ProtocolAnalyzer {
     public static let defaultPorts: [UInt16] = [110]
 
     public static func matchesContent(_ data: Data) -> Bool {
-        POP3Framer.looksLikePOP3Greeting(data)
+        data.hasPrefix("+OK")
     }
 
     private struct PendingCommand: Sendable {
@@ -481,10 +560,14 @@ public struct POP3ConnectionAnalyzer: ProtocolAnalyzer {
     private var serverBuffer = ByteQueue()
     private var greetingSeen = false
     private var inMultilineResponse = false
+    /// Part of a multi-line response is missing, which may include its end.
+    private var responseEndMayBeLost = false
+    /// The server may have asked for credentials in bytes that were lost.
+    private var mayBeSendingCredentials = false
     /// The server asked for more credentials (`+ `), so the client's next
     /// line is an answer, not a command.
     private var expectingAuthResponse = false
-    private var pending: [PendingCommand] = []
+    private var pending = ReplyQueue<PendingCommand>(capacity: 256)
     private var upgradedTLS: TLSConnectionAnalyzer?
     private let maxBufferBytes = 65_536
 
@@ -525,10 +608,17 @@ public struct POP3ConnectionAnalyzer: ProtocolAnalyzer {
                 }
                 clientBuffer.removeFirst(msg.bytesConsumed)
                 guard case let .command(verb, arg, consumed) = msg else { continue }
-                if pending.count < 256 {
-                    pending.append(
-                        PendingCommand(verb: verb, argument: arg, start: now, bytesOut: consumed))
+                if mayBeSendingCredentials {
+                    guard Self.verbs.contains(verb) else { continue }
+                    mayBeSendingCredentials = false
                 }
+                if responseEndMayBeLost {
+                    // A client waits for the end before it goes on.
+                    responseEndMayBeLost = false
+                    inMultilineResponse = false
+                }
+                pending.append(
+                    PendingCommand(verb: verb, argument: arg, start: now, bytesOut: consumed))
             }
             return []
 
@@ -543,7 +633,10 @@ public struct POP3ConnectionAnalyzer: ProtocolAnalyzer {
                 if inMultilineResponse {
                     let endsResponse = SMTPConnectionAnalyzer.isLoneDot(serverBuffer.unread)
                     guard serverBuffer.removeLine() else { break }
-                    if endsResponse { inMultilineResponse = false }
+                    if endsResponse {
+                        inMultilineResponse = false
+                        responseEndMayBeLost = false
+                    }
                     continue
                 }
                 guard let msg = POP3Framer.parse(serverBuffer.unread) else {
@@ -561,8 +654,7 @@ public struct POP3ConnectionAnalyzer: ProtocolAnalyzer {
                     continue
                 }
                 greetingSeen = true
-                guard !pending.isEmpty else { continue }
-                let cmd = pending.removeFirst()
+                guard let cmd = pending.removeFirst() else { continue }
                 if ok {
                     switch cmd.verb {
                     case "RETR", "TOP", "CAPA": inMultilineResponse = true
@@ -601,24 +693,34 @@ public struct POP3ConnectionAnalyzer: ProtocolAnalyzer {
             return []
         case .gap(.serverToClient, _):
             serverBuffer.removeAll()
-            return []
+            greetingSeen = true
+            responseEndMayBeLost = inMultilineResponse
+            if pending.last?.verb == "AUTH" { mayBeSendingCredentials = true }
+            return unanswered()
         case .closed:
-            let out = pending.map { cmd in
-                Transaction(
-                    type: "pop3",
-                    transport: .tcp,
-                    client: id.client,
-                    server: id.server,
-                    start: cmd.start,
-                    latency: nil,
-                    status: .unanswered,
-                    query: redactedCommand(cmd.verb, cmd.argument),
-                    response: nil,
-                    bytesOut: cmd.bytesOut,
-                    bytesIn: 0)
-            }
-            pending.removeAll()
-            return out
+            return unanswered()
+        }
+    }
+
+    private static let verbs: Set<String> = [
+        "USER", "PASS", "APOP", "AUTH", "STAT", "LIST", "RETR", "DELE", "NOOP", "RSET", "QUIT",
+        "TOP", "UIDL", "CAPA", "STLS",
+    ]
+
+    private mutating func unanswered() -> [Transaction] {
+        pending.removeAll().map { cmd in
+            Transaction(
+                type: "pop3",
+                transport: .tcp,
+                client: id.client,
+                server: id.server,
+                start: cmd.start,
+                latency: nil,
+                status: .unanswered,
+                query: redactedCommand(cmd.verb, cmd.argument),
+                response: nil,
+                bytesOut: cmd.bytesOut,
+                bytesIn: 0)
         }
     }
 }
@@ -628,6 +730,8 @@ public struct POP3ConnectionAnalyzer: ProtocolAnalyzer {
 /// endpoint extraction.
 public struct FTPConnectionAnalyzer: ProtocolAnalyzer {
     public static let defaultPorts: [UInt16] = [21]
+
+    public static func matchesContent(_ data: Data) -> Bool { isFTPGreeting(data) }
 
     private struct PendingCommand: Sendable {
         let verb: String
@@ -648,7 +752,7 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer {
     private var greetingSeen = false
     private var currentUser: String?
     private var lastDataEndpoint: String?
-    private var pending: [PendingCommand] = []
+    private var pending = ReplyQueue<PendingCommand>(capacity: 256)
     /// The code of the multi-line reply being read; it ends at a line with
     /// the same code and no hyphen (RFC 959 §4.2).
     private var multilineCode: Int?
@@ -693,12 +797,10 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer {
                 if verb == "USER" { currentUser = arg }
                 let portEp = msg.passiveEndpoint.map { "\($0.address):\($0.port)" }
                 if let portEp { lastDataEndpoint = portEp }
-                if pending.count < 256 {
-                    pending.append(
-                        PendingCommand(
-                            verb: verb, argument: arg, start: now,
-                            bytesOut: consumed, portEndpoint: portEp))
-                }
+                pending.append(
+                    PendingCommand(
+                        verb: verb, argument: arg, start: now,
+                        bytesOut: consumed, portEndpoint: portEp))
             }
             return []
 
@@ -751,19 +853,20 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer {
                 }
 
                 if (100..<200).contains(code) {
-                    let cmd = pending[0]
-                    if cmd.verb == "RETR" || cmd.verb == "STOR" || cmd.verb == "APPE" {
+                    if let cmd = pending.first,
+                        cmd.verb == "RETR" || cmd.verb == "STOR" || cmd.verb == "APPE"
+                    {
                         out.append(
                             makeTransaction(
                                 cmd: cmd, code: code, text: text,
                                 dataEndpoint: lastDataEndpoint, bytesIn: consumed, at: now))
-                        pending.removeFirst()
+                        _ = pending.removeFirst()
                         transfersAwaitingCompletion += 1
                     }
                     continue
                 }
 
-                let cmd = pending.removeFirst()
+                guard let cmd = pending.removeFirst() else { continue }
                 let ep = advertisedEndpoint ?? cmd.portEndpoint ?? (
                     (cmd.verb == "RETR" || cmd.verb == "STOR" || cmd.verb == "APPE")
                     ? lastDataEndpoint : nil)
@@ -786,15 +889,20 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer {
             return []
         case .gap(.serverToClient, _):
             serverBuffer.removeAll()
-            return []
+            greetingSeen = true
+            multilineCode = nil
+            transfersAwaitingCompletion = 0
+            return unanswered(at: now)
         case .closed:
-            let out = pending.map { cmd in
-                makeTransaction(
-                    cmd: cmd, code: nil, text: nil,
-                    dataEndpoint: cmd.portEndpoint, bytesIn: 0, at: now)
-            }
-            pending.removeAll()
-            return out
+            return unanswered(at: now)
+        }
+    }
+
+    private mutating func unanswered(at now: Duration) -> [Transaction] {
+        pending.removeAll().map { cmd in
+            makeTransaction(
+                cmd: cmd, code: nil, text: nil,
+                dataEndpoint: cmd.portEndpoint, bytesIn: 0, at: now)
         }
     }
 
@@ -867,18 +975,30 @@ public struct FTPDataChannelTracker: Sendable {
 
     private struct ActiveTransfer: Sendable {
         let id: TCPConnectionID
-        let controlUID: String?
-        let filename: String?
-        let isUpload: Bool
+        /// The endpoint the control connection named.
+        let endpoint: FlowEndpoint
+        var controlUID: String?
+        var filename: String?
+        var isUpload: Bool
         let start: Duration
         var hasher: FileHasher
         var bytesOut = 0
         var bytesIn = 0
+
+        mutating func receive(_ data: Data, from direction: StreamDirection) {
+            if direction == .clientToServer {
+                bytesOut += data.count
+            } else {
+                bytesIn += data.count
+            }
+            hasher.update(data)
+        }
     }
 
     private let configuration: Configuration
     private var expected = LRUMap<FlowEndpoint, Expectation>()
     private var active: [TCPConnectionID: ActiveTransfer] = [:]
+    private var activeByEndpoint: [FlowEndpoint: TCPConnectionID] = [:]
 
     public init(configuration: Configuration = Configuration()) {
         self.configuration = configuration
@@ -898,6 +1018,14 @@ public struct FTPDataChannelTracker: Sendable {
         let cmd = transaction.bufferText(.ftpCommand)?.uppercased()
         let filename = transaction.bufferText(.ftpFilename)
         let isUpload = (cmd == "STOR" || cmd == "APPE")
+
+        // A passive-mode client may connect before it names the file.
+        if let filename, let id = activeByEndpoint[endpoint], active[id]?.filename == nil {
+            active[id]?.filename = filename
+            active[id]?.isUpload = isUpload
+            if let uid = transaction.uid { active[id]?.controlUID = uid }
+            return
+        }
 
         if var existing = expected[endpoint] {
             if let uid = transaction.uid { existing.controlUID = uid }
@@ -933,10 +1061,19 @@ public struct FTPDataChannelTracker: Sendable {
     ) -> [Transaction] {
         switch event {
         case .opened(let id):
-            let matched = expected.remove(id.server) ?? expected.remove(id.client)
-            guard let exp = matched else { return [] }
+            guard !expected.isEmpty else { return [] }
+            var endpoint = id.server
+            var matched = expected.remove(endpoint)
+            if matched == nil {
+                endpoint = id.client
+                matched = expected.remove(endpoint)
+            }
+            guard let exp = matched, now - exp.createdAt <= configuration.expectationTimeout
+            else { return [] }
+            activeByEndpoint[endpoint] = id
             active[id] = ActiveTransfer(
                 id: id,
+                endpoint: endpoint,
                 controlUID: exp.controlUID,
                 filename: exp.filename,
                 isUpload: exp.isUpload,
@@ -945,19 +1082,18 @@ public struct FTPDataChannelTracker: Sendable {
             return []
 
         case .data(let id, let direction, let data):
-            if direction == .clientToServer {
-                active[id]?.bytesOut += data.count
-            } else {
-                active[id]?.bytesIn += data.count
-            }
-            active[id]?.hasher.update(data)
+            guard !active.isEmpty else { return [] }
+            active[id]?.receive(data, from: direction)
             return []
 
         case .gap:
             return []
 
         case .closed(let id, _):
-            guard let transfer = active.removeValue(forKey: id) else { return [] }
+            guard !active.isEmpty, let transfer = active.removeValue(forKey: id) else { return [] }
+            if activeByEndpoint[transfer.endpoint] == id {
+                activeByEndpoint[transfer.endpoint] = nil
+            }
             return [finalize(transfer, at: now)]
         }
     }

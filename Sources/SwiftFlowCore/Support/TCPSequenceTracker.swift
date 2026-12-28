@@ -62,6 +62,14 @@ struct TCPSequenceTracker: Sendable {
         return end &- (sequence &+ UInt32(truncatingIfNeeded: payloadCount)) <= Self.stragglerWindow
     }
 
+    /// Whether a FIN lies before data its side already sent, which the peer
+    /// ignores as out of window.
+    func isStaleFIN(fromA isFromA: Bool, sequence: UInt32, payloadCount: Int, syn: Bool) -> Bool {
+        guard let known = (isFromA ? fromA : fromB).end else { return false }
+        let end = (syn ? sequence &+ 1 : sequence) &+ UInt32(truncatingIfNeeded: payloadCount)
+        return TCPSeq.lt(end, known)
+    }
+
     /// Records a segment of the tracked connection.
     mutating func note(fromA isFromA: Bool, sequence: UInt32, payloadCount: Int, syn: Bool) {
         if isFromA {
@@ -74,9 +82,16 @@ struct TCPSequenceTracker: Sendable {
     private static func note(_ half: inout Half, _ sequence: UInt32, _ count: Int, _ syn: Bool) {
         let start = syn ? sequence &+ 1 : sequence
         let end = start &+ UInt32(truncatingIfNeeded: count)
+        if syn, let known = half.synStart, start != known, half.end == known {
+            // A repeated SYN was answered with a new sequence number before
+            // any data flowed; that one is in use now.
+            half = Half(synStart: start, origin: start, end: end)
+            return
+        }
         if syn, half.synStart == nil { half.synStart = start }
         if half.origin == nil { half.origin = start }
-        if let known = half.end, !TCPSeq.gt(end, known) { return }
+        // An empty segment sends nothing, whatever sequence number it claims.
+        if let known = half.end, count == 0 || !TCPSeq.gt(end, known) { return }
         half.end = end
     }
 }

@@ -22,7 +22,8 @@ extension AsyncSequence where Element == CapturedPacket, Self: Sendable {
     ) throws -> FilteredCapturedPackets<Self> {
         FilteredCapturedPackets(
             base: self,
-            program: try MultiLinkBPFProgram(expression, initialLinkType: linkType))
+            program: try MultiLinkBPFProgram(expression, initialLinkType: linkType),
+            linkType: linkType)
     }
 }
 
@@ -30,27 +31,49 @@ extension AsyncSequence where Element == CapturedPacket, Self: Sendable {
 ///
 /// Backed by SwiftPacket 0.4's `MultiLinkBPFProgram` so streams mixing link
 /// types (e.g. multi-interface pcapng or `LinkType.raw` reassembled datagrams
-/// after `.defragmented()`) evaluate the filter accurately per packet.
+/// after `.defragmented()`) evaluate the filter accurately per packet. A packet
+/// whose link type the expression has no meaning for (`ether host` on raw IP)
+/// does not match.
 public struct FilteredCapturedPackets<Base: AsyncSequence & Sendable>: AsyncSequence, Sendable
 where Base.Element == CapturedPacket {
     public typealias Element = CapturedPacket
 
     let base: Base
     let program: MultiLinkBPFProgram
+    let linkType: LinkType
 
     public func makeAsyncIterator() -> AsyncIterator {
-        AsyncIterator(base: base.makeAsyncIterator(), program: program)
+        AsyncIterator(base: base.makeAsyncIterator(), program: program, linkType: linkType)
     }
 
     public struct AsyncIterator: AsyncIteratorProtocol {
         var base: Base.AsyncIterator
         let program: MultiLinkBPFProgram
+        let linkType: LinkType
+        private var unsupported: Set<LinkType> = []
+
+        init(base: Base.AsyncIterator, program: MultiLinkBPFProgram, linkType: LinkType) {
+            self.base = base
+            self.program = program
+            self.linkType = linkType
+        }
 
         public mutating func next() async throws -> CapturedPacket? {
             while let packet = try await base.next() {
-                if try program.matches(packet) { return packet }
+                if try matches(packet) { return packet }
             }
             return nil
+        }
+
+        private mutating func matches(_ packet: CapturedPacket) throws -> Bool {
+            guard packet.linkType != linkType else { return try program.matches(packet) }
+            guard !unsupported.contains(packet.linkType) else { return false }
+            do {
+                return try program.matches(packet)
+            } catch {
+                unsupported.insert(packet.linkType)
+                return false
+            }
         }
     }
 }

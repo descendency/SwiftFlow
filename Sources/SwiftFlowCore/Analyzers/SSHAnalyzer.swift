@@ -133,7 +133,7 @@ public struct SSHConnectionAnalyzer: ProtocolAnalyzer {
     public static let defaultPorts: [UInt16] = [22]
 
     public static func matchesContent(_ data: Data) -> Bool {
-        SSHIdentification.looksLikeSSH(data)
+        data.hasPrefix("SSH-")
     }
 
     private let id: TCPConnectionID
@@ -223,7 +223,7 @@ public struct SSHConnectionAnalyzer: ProtocolAnalyzer {
             client: id.client,
             server: id.server,
             start: start,
-            latency: now - start,
+            latency: max(.zero, now - start),
             status: .ok,
             query: clientParser.version,
             response: serverParser.version,

@@ -29,11 +29,16 @@ public struct DTLSMessageView: Sendable, Equatable {
     public let certificates: [CertificateInfo]
     public let leafColonSHA1: String?
     public let fatalAlertDescription: String?
+    /// Whether the datagram has an alert that cannot be read. It says nothing
+    /// about the handshake: every session ends with an encrypted close_notify.
     public let hasEncryptedAlert: Bool
     public let flightMovedOn: Bool
     /// Raw epoch-0 handshake record payloads when a handshake message was
     /// fragmented across UDP datagrams.
     public let incompleteHandshakeRecords: [DTLSHandshakeRecordSlice]
+    /// The ClientHello's random, which tells a new handshake from a
+    /// retransmission.
+    public let clientHelloRandom: Data?
 
     public init(
         recordVersion: UInt16? = nil,
@@ -53,7 +58,8 @@ public struct DTLSMessageView: Sendable, Equatable {
         fatalAlertDescription: String? = nil,
         hasEncryptedAlert: Bool = false,
         flightMovedOn: Bool = false,
-        incompleteHandshakeRecords: [DTLSHandshakeRecordSlice] = []
+        incompleteHandshakeRecords: [DTLSHandshakeRecordSlice] = [],
+        clientHelloRandom: Data? = nil
     ) {
         self.recordVersion = recordVersion
         self.clientHelloSNI = clientHelloSNI
@@ -73,6 +79,7 @@ public struct DTLSMessageView: Sendable, Equatable {
         self.hasEncryptedAlert = hasEncryptedAlert
         self.flightMovedOn = flightMovedOn
         self.incompleteHandshakeRecords = incompleteHandshakeRecords
+        self.clientHelloRandom = clientHelloRandom
     }
 }
 
@@ -83,19 +90,24 @@ public struct DTLSSample: Sendable {
     public let destinationEndpoint: FlowEndpoint
     public let message: DTLSMessageView
     public let bytes: Int
+    /// The UID of the flow the packet belongs to, when known. A transaction can
+    /// outlive its flow record, so the UID is taken when the packet arrives.
+    public var uid: String?
 
     public init(
         flowKey: FlowKey,
         sourceEndpoint: FlowEndpoint,
         destinationEndpoint: FlowEndpoint,
         message: DTLSMessageView,
-        bytes: Int
+        bytes: Int,
+        uid: String? = nil
     ) {
         self.flowKey = flowKey
         self.sourceEndpoint = sourceEndpoint
         self.destinationEndpoint = destinationEndpoint
         self.message = message
         self.bytes = bytes
+        self.uid = uid
     }
 }
 
@@ -106,15 +118,14 @@ extension DecodedSession {
 
     /// ``dtlsSample`` reusing an already computed identity.
     func dtlsSample(for known: Identity?) -> DTLSSample? {
-        guard let dtls = layer(DTLS.self), let identity = known ?? identity else { return nil }
+        guard hasOverflowLayers, let dtls = overflowLayer(DTLS.self), let identity = known ?? identity else { return nil }
 
         let ch = dtls.clientHello
         let sh = dtls.serverHello
         let certs = dtls.certificates.map(CertificateInfo.init(certificate:))
         let leafSHA1 = dtls.certificates.first?.sha1FingerprintColonSeparated
-        let alertDesc =
-            dtls.alerts.first(where: { $0.isFatal })?.descriptionName
-            ?? dtls.alerts.first(where: { $0.descriptionCode != 0 })?.descriptionName
+        // Warnings do not end a handshake.
+        let alertDesc = dtls.alerts.first(where: { $0.isFatal })?.descriptionName
         let encryptedAlert =
             dtls.alerts.isEmpty && dtls.records.contains(where: { $0.isAlert })
         let movedOn = dtls.records.contains { $0.isChangeCipherSpec || $0.isApplicationData }
@@ -150,7 +161,8 @@ extension DecodedSession {
                 fatalAlertDescription: alertDesc,
                 hasEncryptedAlert: encryptedAlert,
                 flightMovedOn: movedOn,
-                incompleteHandshakeRecords: incompleteHS
+                incompleteHandshakeRecords: incompleteHS,
+                clientHelloRandom: ch.map { ownedData($0.random) }
             ),
             bytes: byteCount
         )
@@ -163,36 +175,13 @@ private struct DTLSHandshakeReassembler: Sendable {
     private struct Slot: Sendable {
         let msgType: UInt8
         let totalLength: Int
-        var buffer: [UInt8]
-        var received: [Bool]
-        var covered = 0
+        var bytes = SparseBuffer()
         var delivered = false
-
-        init(msgType: UInt8, totalLength: Int) {
-            self.msgType = msgType
-            self.totalLength = totalLength
-            self.buffer = [UInt8](repeating: 0, count: totalLength)
-            self.received = [Bool](repeating: false, count: totalLength)
-        }
-
-        mutating func add(offset: Int, bytes: Data) {
-            guard offset >= 0, offset + bytes.count <= totalLength else { return }
-            let base = bytes.startIndex
-            for i in 0..<bytes.count {
-                let pos = offset + i
-                if !received[pos] {
-                    received[pos] = true
-                    covered += 1
-                }
-                buffer[pos] = bytes[base + i]
-            }
-        }
-
-        var isComplete: Bool { covered == totalLength }
     }
 
     private let maxBytes: Int
-    private var totalBuffered = 0
+    /// A handshake has about a dozen messages per direction.
+    private let maxMessages = 32
     private var slots: [UInt16: Slot] = [:]
 
     init(maxBytes: Int = 65_536) {
@@ -203,37 +192,38 @@ private struct DTLSHandshakeReassembler: Sendable {
         var completed: [(UInt8, Data)] = []
         for slice in slices {
             let data = slice.fragment
+            func uint24(_ index: Int) -> Int {
+                Int(data[index]) << 16 | Int(data[index + 1]) << 8 | Int(data[index + 2])
+            }
             var cursor = data.startIndex
             while cursor + 12 <= data.endIndex {
                 let msgType = data[cursor]
-                let totalLen =
-                    Int(data[cursor + 1]) << 16 | Int(data[cursor + 2]) << 8 | Int(data[cursor + 3])
-                let msgSeq = UInt16(data[cursor + 4]) << 8 | UInt16(data[cursor + 5])
-                let fragOffset =
-                    Int(data[cursor + 6]) << 16 | Int(data[cursor + 7]) << 8 | Int(data[cursor + 8])
-                let fragLen =
-                    Int(data[cursor + 9]) << 16 | Int(data[cursor + 10]) << 8 | Int(data[cursor + 11])
+                let totalLength = uint24(cursor + 1)
+                let sequence = UInt16(data[cursor + 4]) << 8 | UInt16(data[cursor + 5])
+                let offset = uint24(cursor + 6)
+                let length = uint24(cursor + 9)
                 cursor += 12
-                guard fragLen >= 0, cursor + fragLen <= data.endIndex else { break }
-                let fragBytes = data[cursor..<(cursor + fragLen)]
-                cursor += fragLen
+                guard cursor + length <= data.endIndex else { break }
+                let fragment = data[cursor..<(cursor + length)]
+                cursor += length
 
-                guard totalLen > 0, totalLen <= maxBytes else { continue }
-                if slots[msgSeq] == nil {
-                    guard totalBuffered + totalLen <= maxBytes else { continue }
-                    slots[msgSeq] = Slot(msgType: msgType, totalLength: totalLen)
-                    totalBuffered += totalLen
-                }
-                if var slot = slots[msgSeq], !slot.delivered {
-                    slot.add(offset: fragOffset, bytes: fragBytes)
-                    if slot.isComplete {
+                guard totalLength > 0, totalLength <= maxBytes, offset + length <= totalLength,
+                    slots.values.reduce(length, { $0 + $1.bytes.count }) <= maxBytes,
+                    slots[sequence] != nil || slots.count < maxMessages
+                else { continue }
+                var slot =
+                    slots.removeValue(forKey: sequence)
+                    ?? Slot(msgType: msgType, totalLength: totalLength)
+                if !slot.delivered, offset + length <= slot.totalLength {
+                    slot.bytes.insert(fragment, at: offset)
+                    let body = slot.bytes.prefix
+                    if body.count == slot.totalLength {
                         slot.delivered = true
-                        completed.append((slot.msgType, Data(slot.buffer)))
-                        slot.buffer.removeAll(keepingCapacity: false)
-                        slot.received.removeAll(keepingCapacity: false)
+                        slot.bytes.removeAll()
+                        completed.append((slot.msgType, Data(body)))
                     }
-                    slots[msgSeq] = slot
                 }
+                slots[sequence] = slot
             }
         }
         return completed
@@ -241,7 +231,6 @@ private struct DTLSHandshakeReassembler: Sendable {
 
     mutating func release() {
         slots.removeAll(keepingCapacity: false)
-        totalBuffered = 0
     }
 }
 
@@ -278,6 +267,7 @@ public struct DTLSConnectionTracker: Sendable {
         var legacyVersion: UInt16
         var ja3: String
         var ja4: String
+        var random: Data?
     }
 
     private struct ServerInfo: Sendable {
@@ -292,6 +282,7 @@ public struct DTLSConnectionTracker: Sendable {
     private struct FlowState: Sendable {
         let client: FlowEndpoint
         let server: FlowEndpoint
+        let uid: String?
         var start: Duration
         var lastSeen: Duration
         var bytesOut: Int
@@ -328,9 +319,16 @@ public struct DTLSConnectionTracker: Sendable {
         var emitted = sweepIfDue(at: now)
         let key = sample.flowKey
 
+        let configuration = configuration
         let tracked: Transaction?? = flows.update(key) { state in
             state.lastSeen = now
-            if state.emitted { return nil }
+            if state.emitted {
+                // The same ports can carry another session later.
+                guard let random = sample.message.clientHelloRandom,
+                    let previous = state.clientInfo?.random, random != previous
+                else { return nil }
+                state = Self.makeState(for: sample, at: now, configuration)
+            }
             if sample.sourceEndpoint == state.client {
                 state.bytesOut += sample.bytes
                 Self.absorbClient(sample.message, into: &state)
@@ -358,20 +356,8 @@ public struct DTLSConnectionTracker: Sendable {
             emitted.append(tx)
         }
 
-        var state = FlowState(
-            client: sample.sourceEndpoint,
-            server: sample.destinationEndpoint,
-            start: now,
-            lastSeen: now,
-            bytesOut: sample.bytes,
-            bytesIn: 0,
-            clientInfo: nil,
-            serverInfo: nil,
-            clientReassembler: DTLSHandshakeReassembler(
-                maxBytes: configuration.maxHandshakeBufferBytes),
-            serverReassembler: DTLSHandshakeReassembler(
-                maxBytes: configuration.maxHandshakeBufferBytes)
-        )
+        var state = Self.makeState(for: sample, at: now, configuration)
+        state.bytesOut = sample.bytes
         Self.absorbClient(msg, into: &state)
         // If we started from incomplete fragments and nothing parsed as client
         // yet, still keep the state so subsequent fragments complete it.
@@ -380,6 +366,28 @@ public struct DTLSConnectionTracker: Sendable {
         }
         flows.upsert(key, value: state)
         return emitted
+    }
+
+    /// The state of a session whose first client datagram is `sample`, before
+    /// anything is read from it.
+    private static func makeState(
+        for sample: DTLSSample, at now: Duration, _ configuration: Configuration
+    ) -> FlowState {
+        FlowState(
+            client: sample.sourceEndpoint,
+            server: sample.destinationEndpoint,
+            uid: sample.uid,
+            start: now,
+            lastSeen: now,
+            bytesOut: 0,
+            bytesIn: 0,
+            clientInfo: nil,
+            serverInfo: nil,
+            clientReassembler: DTLSHandshakeReassembler(
+                maxBytes: configuration.maxHandshakeBufferBytes),
+            serverReassembler: DTLSHandshakeReassembler(
+                maxBytes: configuration.maxHandshakeBufferBytes)
+        )
     }
 
     public mutating func expireIdle(at now: Duration) -> [Transaction] {
@@ -406,7 +414,8 @@ public struct DTLSConnectionTracker: Sendable {
                 sni: msg.clientHelloSNI,
                 legacyVersion: msg.clientHelloLegacyVersion ?? msg.recordVersion ?? 0xFEFD,
                 ja3: ja3,
-                ja4: ja4)
+                ja4: ja4,
+                random: msg.clientHelloRandom)
             state.clientReassembler.release()
         } else if state.clientInfo == nil, !msg.incompleteHandshakeRecords.isEmpty {
             for (msgType, body) in state.clientReassembler.ingest(msg.incompleteHandshakeRecords) {
@@ -415,7 +424,8 @@ public struct DTLSConnectionTracker: Sendable {
                         sni: ch.serverName,
                         legacyVersion: ch.legacyVersion,
                         ja3: ch.ja3,
-                        ja4: ch.ja4(transport: .dtls))
+                        ja4: ch.ja4(transport: .dtls),
+                        random: ch.random)
                     state.clientReassembler.release()
                 }
             }
@@ -423,8 +433,6 @@ public struct DTLSConnectionTracker: Sendable {
         if let desc = msg.fatalAlertDescription {
             state.alerted = true
             state.alertDescription = desc
-        } else if msg.hasEncryptedAlert {
-            state.alerted = true
         }
     }
 
@@ -474,8 +482,6 @@ public struct DTLSConnectionTracker: Sendable {
         if let desc = msg.fatalAlertDescription {
             state.alerted = true
             state.alertDescription = desc
-        } else if msg.hasEncryptedAlert {
-            state.alerted = true
         }
         if let server = state.serverInfo {
             let isDTLS13 = server.negotiatedVersion == 0xFEFC || server.negotiatedVersion == 0x0304
@@ -576,6 +582,7 @@ public struct DTLSConnectionTracker: Sendable {
             response: response,
             bytesOut: state.bytesOut,
             bytesIn: state.bytesIn,
+            uid: state.uid,
             buffers: buffers
         )
         tx.certificates = state.certificates

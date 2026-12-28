@@ -6,40 +6,9 @@ import SwiftFlowCore
 // and the core stays schema-agnostic (SwiftFlow doesn't know what conn.log
 // looks like; this companion does).
 
-/// A TSV cell: `nil` renders as Zeek's unset marker `-`, an empty string as
-/// `(empty)`, and control characters and backslashes are escaped so untrusted wire
-/// values cannot corrupt column counts or inject forged log lines.
-func tsv(_ value: String?) -> String {
-    guard let value else { return "-" }
-    if value.isEmpty { return "(empty)" }
-    return tsvEscape(value)
-}
-
-func tsvEscape(_ value: String) -> String {
-    // A wire value of "-" must not read as an unset field.
-    if value == "-" { return "\\x2d" }
-    guard value.utf8.contains(where: { $0 < 0x20 || $0 == 0x7F || $0 == 0x5C })
-    else { return value }
-    var out = ""
-    out.reserveCapacity(value.count + 4)
-    for scalar in value.unicodeScalars {
-        switch scalar.value {
-        case 0x5C: out.append("\\\\")
-        case 0..<0x20, 0x7F:
-            out.append(scalar.value < 0x10 ? "\\x0" : "\\x")
-            out.append(String(scalar.value, radix: 16))
-        default: out.unicodeScalars.append(scalar)
-        }
-    }
-    return out
-}
-
-/// Formats a Unix timestamp the way Zeek log lines do.
-func tsvTime(_ seconds: Double) -> String { String(format: "%.6f", seconds) }
-
-/// A `Duration` as fractional seconds, for latency columns.
-func seconds(_ duration: Duration) -> Double {
-    Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+/// Zeek's name for a transport, which is `icmp` for both IP versions.
+func zeekName(_ transport: TransportProtocol) -> String {
+    transport == .icmpv6 ? "icmp" : transport.name
 }
 
 /// One `conn.log` line — a completed flow with Zeek's field names and
@@ -91,18 +60,23 @@ public struct ConnLogRecord: Codable, Sendable, Equatable {
     ].joined(separator: "\t")
 
     public var logLine: String {
-        [
-            tsvTime(ts), uid,
-            originatorAddress, String(originatorPort),
-            responderAddress, String(responderPort),
-            proto, tsv(service),
-            String(format: "%.6f", duration),
-            String(originatorBytes), String(responderBytes),
-            connectionState, history.isEmpty ? "-" : history,
-            String(originatorPackets), String(originatorIPBytes),
-            String(responderPackets), String(responderIPBytes),
-            tsv(communityID),
-        ].joined(separator: "\t")
+        var line = TSVLine()
+        line.addConnection(
+            ts: ts, uid: uid, originator: (originatorAddress, originatorPort),
+            responder: (responderAddress, responderPort))
+        line.add(verbatim: proto)
+        line.add(service)
+        line.add(seconds: duration)
+        line.add(originatorBytes)
+        line.add(responderBytes)
+        line.add(verbatim: connectionState)
+        line.add(verbatim: history.isEmpty ? "-" : history)
+        line.add(originatorPackets)
+        line.add(originatorIPBytes)
+        line.add(responderPackets)
+        line.add(responderIPBytes)
+        line.add(communityID)
+        return line.text
     }
 
     public init(flow: Flow) {
@@ -112,7 +86,7 @@ public struct ConnLogRecord: Codable, Sendable, Equatable {
         originatorPort = flow.reportedOriginatorPort
         responderAddress = flow.responder.address.description
         responderPort = flow.reportedResponderPort
-        proto = flow.transport.name
+        proto = zeekName(flow.transport)
         service = flow.service
         duration = flow.duration
         originatorBytes = flow.originatorBytes
@@ -155,12 +129,16 @@ public struct WeirdLogRecord: Codable, Sendable, Equatable {
     ].joined(separator: "\t")
 
     public var logLine: String {
-        [
-            tsvTime(ts), tsv(uid),
-            tsv(originatorAddress), tsv(originatorPort.map(String.init)),
-            tsv(responderAddress), tsv(responderPort.map(String.init)),
-            tsvEscape(name), tsv(addl),
-        ].joined(separator: "\t")
+        var line = TSVLine()
+        line.add(seconds: ts)
+        line.add(uid)
+        line.add(originatorAddress)
+        line.add(originatorPort.map(Int.init))
+        line.add(responderAddress)
+        line.add(responderPort.map(Int.init))
+        line.add(name)
+        line.add(addl)
+        return line.text
     }
 
     public init(weird: Weird) {
@@ -204,11 +182,17 @@ public struct FilesLogRecord: Codable, Sendable, Equatable {
     ].joined(separator: "\t")
 
     public var logLine: String {
-        [
-            tsvTime(ts), fuid, tsv(uid), source,
-            isOrig ? "T" : "F",
-            tsv(mimeType), String(totalBytes), md5.isEmpty ? "-" : md5, sha256,
-        ].joined(separator: "\t")
+        var line = TSVLine()
+        line.add(seconds: ts)
+        line.add(verbatim: fuid)
+        line.add(uid)
+        line.add(verbatim: source)
+        line.add(verbatim: isOrig ? "T" : "F")
+        line.add(mimeType)
+        line.add(totalBytes)
+        line.add(verbatim: md5.isEmpty ? "-" : md5)
+        line.add(verbatim: sha256)
+        return line.text
     }
 
     public init(event: FileEvent) {
@@ -266,15 +250,21 @@ public struct X509LogRecord: Codable, Sendable, Equatable {
     ].joined(separator: "\t")
 
     public var logLine: String {
-        [
-            tsvTime(ts), tsv(uid), fingerprint,
-            String(version), tsvEscape(serial), tsvEscape(subject), tsvEscape(issuer),
-            String(format: "%.6f", notValidBefore),
-            String(format: "%.6f", notValidAfter),
-            tsvEscape(keyAlgorithm), tsvEscape(signatureAlgorithm),
-            tsv(keyLength.map(String.init)),
-            sanDNS.isEmpty ? "-" : tsvEscape(sanDNS.joined(separator: ",")),
-        ].joined(separator: "\t")
+        var line = TSVLine()
+        line.add(seconds: ts)
+        line.add(uid)
+        line.add(verbatim: fingerprint)
+        line.add(version)
+        line.add(serial)
+        line.add(subject)
+        line.add(issuer)
+        line.add(seconds: notValidBefore)
+        line.add(seconds: notValidAfter)
+        line.add(keyAlgorithm)
+        line.add(signatureAlgorithm)
+        line.add(keyLength)
+        line.add(sanDNS)
+        return line.text
     }
 
     public init(certificate: CertificateInfo, uid: String?, date: Date) {

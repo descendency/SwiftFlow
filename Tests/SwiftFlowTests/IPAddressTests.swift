@@ -72,4 +72,38 @@ struct IPAddressTests {
         let decoded = try JSONDecoder().decode([IPAddress].self, from: data)
         #expect(decoded == original)
     }
+
+    @Test("Bytes, text, and order agree for random addresses")
+    func randomRoundTrips() throws {
+        var previous = IPAddress("0.0.0.0")!
+        for round in 0..<4000 {
+            let bytes = (0..<(round % 2 == 0 ? 4 : 16)).map { _ in
+                [0, 0, 0, 1, 10, 99, 100, 0xAB, 0xFF].randomElement()! as UInt8
+            }
+            let address = try #require(IPAddress(bytes: bytes))
+            #expect(address.bytes == bytes)
+            #expect(address.isIPv6 == (bytes.count == 16))
+            #expect(IPAddress(address.description) == address)
+            #expect(address.hashValue == IPAddress(bytes: bytes)?.hashValue)
+            // Shorter first, then byte by byte.
+            let other = previous.bytes
+            let expected =
+                bytes.count != other.count
+                ? bytes.count < other.count : bytes.lexicographicallyPrecedes(other)
+            #expect((address < previous) == expected)
+            previous = address
+        }
+    }
+
+    @Test("IPv6 text matches the system's", arguments: [
+        "::", "::1", "1::", "1:0:0:2::3", "2001:db8:0:1:1:1:1:1", "0:0:1::", "1:2:3:4:5:6:7:8",
+        "fe80::a00:27ff:fe4e:66a1", "1:0:2::3:0:0", "::ffff:a00:2",
+    ])
+    func canonicalText(text: String) throws {
+        var raw = in6_addr()
+        #expect(inet_pton(AF_INET6, text, &raw) == 1)
+        let address = try #require(IPAddress(bytes: withUnsafeBytes(of: raw) { Array($0) }))
+        #expect(address == IPAddress(text))
+        #expect(address.description == text)
+    }
 }

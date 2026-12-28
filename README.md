@@ -168,12 +168,13 @@ test suites show that shape.
 
 ## Building
 
-Requires Swift 6. SwiftPacket resolves from GitHub, pinned `from: "0.4.3"`:
+Requires Swift 6. SwiftPacket resolves from GitHub, pinned `from: "0.5.6"`:
 
 ```sh
 swift build
-swift test                          # 258 tests, no privileges needed
-swift run -c release swiftflow-bench   # decode-once throughput evidence
+swift test                                    # no privileges needed
+swift run -c release swiftflow-bench stages   # cost of each pipeline stage
+swift run -c release swiftflow-bench decode   # decode-once throughput evidence
 ```
 
 Linux needs `libpcap-dev`; hashing uses CryptoKit on Apple platforms and

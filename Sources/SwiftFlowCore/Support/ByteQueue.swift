@@ -11,6 +11,9 @@ import Foundation
 struct ByteQueue: Sendable {
     private var storage = Data()
     private var consumed = 0
+    /// `storage` is still the delivery it came in, which may be a small part
+    /// of a packet it keeps alive.
+    private var isBorrowed = false
 
     /// Consumed bytes tolerated before the storage is compacted.
     private static let compactionThreshold = 4096
@@ -23,7 +26,14 @@ struct ByteQueue: Sendable {
     var unread: Data { storage[(storage.startIndex + consumed)...] }
 
     mutating func append(_ data: Data) {
-        storage.append(data)
+        if storage.isEmpty {
+            // Most deliveries are consumed whole, so there is nothing to copy.
+            storage = data
+            isBorrowed = true
+        } else {
+            storage.append(data)
+            isBorrowed = false
+        }
     }
 
     mutating func removeFirst(_ count: Int) {
@@ -31,9 +41,10 @@ struct ByteQueue: Sendable {
         if consumed == storage.count {
             storage = Data()
             consumed = 0
-        } else if consumed >= Self.compactionThreshold, consumed > storage.count / 2 {
+        } else if isBorrowed || consumed >= Self.compactionThreshold, consumed > storage.count / 2 {
             storage = Data(unread)
             consumed = 0
+            isBorrowed = false
         }
     }
 

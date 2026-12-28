@@ -35,19 +35,22 @@ public struct HTTPLogRecord: Codable, Sendable, Equatable {
     ].joined(separator: "\t")
 
     public var logLine: String {
-        [
-            tsvTime(ts), tsv(uid),
-            originatorAddress, String(originatorPort),
-            responderAddress, String(responderPort),
-            tsv(method), tsv(host), tsv(uri), tsv(userAgent),
-            tsv(statusCode.map(String.init)),
-            tsv(duration.map { String(format: "%.6f", $0) }),
-        ].joined(separator: "\t")
+        var line = TSVLine()
+        line.addConnection(
+            ts: ts, uid: uid, originator: (originatorAddress, originatorPort),
+            responder: (responderAddress, responderPort))
+        line.add(method)
+        line.add(host)
+        line.add(uri)
+        line.add(userAgent)
+        line.add(statusCode)
+        line.add(seconds: duration)
+        return line.text
     }
 
     public init?(transaction: Transaction, time: CaptureTime) {
         guard transaction.type == "http" else { return nil }
-        ts = time.wallClock.timeIntervalSince1970
+        ts = time.start(of: transaction)
         uid = transaction.uid
         originatorAddress = transaction.client.address.description
         originatorPort = transaction.client.port
@@ -100,30 +103,28 @@ public struct DNSLogRecord: Codable, Sendable, Equatable {
     ].joined(separator: "\t")
 
     public var logLine: String {
-        [
-            tsvTime(ts), tsv(uid),
-            originatorAddress, String(originatorPort),
-            responderAddress, String(responderPort),
-            proto, tsv(query), tsv(queryType), tsv(responseCode),
-            tsv(answers.flatMap { $0.isEmpty ? nil : $0.joined(separator: ",") }),
-            tsv(
-                ttls.flatMap { ttls in
-                    ttls.isEmpty
-                        ? nil
-                        : ttls.map { String(format: "%.0f", $0) }.joined(separator: ",")
-                }),
-        ].joined(separator: "\t")
+        var line = TSVLine()
+        line.addConnection(
+            ts: ts, uid: uid, originator: (originatorAddress, originatorPort),
+            responder: (responderAddress, responderPort))
+        line.add(verbatim: proto)
+        line.add(query)
+        line.add(queryType)
+        line.add(responseCode)
+        line.add(answers)
+        line.add(seconds: ttls)
+        return line.text
     }
 
     public init?(transaction: Transaction, time: CaptureTime) {
         guard transaction.type == "dns" else { return nil }
-        ts = time.wallClock.timeIntervalSince1970
+        ts = time.start(of: transaction)
         uid = transaction.uid
         originatorAddress = transaction.client.address.description
         originatorPort = transaction.client.port
         responderAddress = transaction.server.address.description
         responderPort = transaction.server.port
-        proto = transaction.transport.name
+        proto = zeekName(transaction.transport)
         query = transaction.bufferText(.dnsQuery) ?? transaction.query
         queryType = DNSSummaryFields.queryType(fromQuerySummary: transaction.query)
         responseCode = DNSSummaryFields.responseCode(fromResponseSummary: transaction.response)
@@ -174,19 +175,24 @@ public struct SSLLogRecord: Codable, Sendable, Equatable {
     ].joined(separator: "\t")
 
     public var logLine: String {
-        [
-            tsvTime(ts), tsv(uid),
-            originatorAddress, String(originatorPort),
-            responderAddress, String(responderPort),
-            tsv(version), tsv(cipher), tsv(serverName),
-            tsv(nextProtocol), tsv(ja3), tsv(ja3s),
-            tsv(subject), tsv(issuer),
-        ].joined(separator: "\t")
+        var line = TSVLine()
+        line.addConnection(
+            ts: ts, uid: uid, originator: (originatorAddress, originatorPort),
+            responder: (responderAddress, responderPort))
+        line.add(version)
+        line.add(cipher)
+        line.add(serverName)
+        line.add(nextProtocol)
+        line.add(ja3)
+        line.add(ja3s)
+        line.add(subject)
+        line.add(issuer)
+        return line.text
     }
 
     public init?(transaction: Transaction, time: CaptureTime) {
         guard transaction.type == "tls" || transaction.type == "dtls" else { return nil }
-        ts = time.wallClock.timeIntervalSince1970
+        ts = time.start(of: transaction)
         uid = transaction.uid
         originatorAddress = transaction.client.address.description
         originatorPort = transaction.client.port
@@ -245,17 +251,20 @@ public struct SSHLogRecord: Codable, Sendable, Equatable {
     ].joined(separator: "\t")
 
     public var logLine: String {
-        [
-            tsvTime(ts), tsv(uid),
-            originatorAddress, String(originatorPort),
-            responderAddress, String(responderPort),
-            tsv(client), tsv(server), tsv(hassh), tsv(hasshServer),
-        ].joined(separator: "\t")
+        var line = TSVLine()
+        line.addConnection(
+            ts: ts, uid: uid, originator: (originatorAddress, originatorPort),
+            responder: (responderAddress, responderPort))
+        line.add(client)
+        line.add(server)
+        line.add(hassh)
+        line.add(hasshServer)
+        return line.text
     }
 
     public init?(transaction: Transaction, time: CaptureTime) {
         guard transaction.type == "ssh" else { return nil }
-        ts = time.wallClock.timeIntervalSince1970
+        ts = time.start(of: transaction)
         uid = transaction.uid
         originatorAddress = transaction.client.address.description
         originatorPort = transaction.client.port
@@ -301,17 +310,20 @@ public struct QUICLogRecord: Codable, Sendable, Equatable {
     ].joined(separator: "\t")
 
     public var logLine: String {
-        [
-            tsvTime(ts), tsv(uid),
-            originatorAddress, String(originatorPort),
-            responderAddress, String(responderPort),
-            tsv(version), tsv(serverName), tsv(nextProtocol), tsv(ja4),
-        ].joined(separator: "\t")
+        var line = TSVLine()
+        line.addConnection(
+            ts: ts, uid: uid, originator: (originatorAddress, originatorPort),
+            responder: (responderAddress, responderPort))
+        line.add(version)
+        line.add(serverName)
+        line.add(nextProtocol)
+        line.add(ja4)
+        return line.text
     }
 
     public init?(transaction: Transaction, time: CaptureTime) {
         guard transaction.type == "quic" else { return nil }
-        ts = time.wallClock.timeIntervalSince1970
+        ts = time.start(of: transaction)
         uid = transaction.uid
         originatorAddress = transaction.client.address.description
         originatorPort = transaction.client.port

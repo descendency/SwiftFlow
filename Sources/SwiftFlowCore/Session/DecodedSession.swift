@@ -57,12 +57,17 @@ public struct TransportView: Sendable {
 /// single-serial-task discipline SwiftBeat's collectors follow.
 public struct DecodedSession {
     private let decoder: StackDecoder
+    /// The decoded layers of the current packet. A `DecodedStack` is one
+    /// reference to storage that its copies share until one of them is decoded
+    /// into again, so a copy of this session keeps describing its packet.
     private var stack = DecodedStack()
     /// The packet the current views describe when decoded from an owned
     /// ``CapturedPacket``; `nil` before the first decode or during a zero-copy
     /// ``decode(_:)-borrowed`` borrow.
     public private(set) var captured: CapturedPacket?
     private var currentByteCount = 0
+    /// Bytes of the packet the capture's snapshot length cut off.
+    private var truncatedByteCount = 0
     /// True while `stack` aliases a ``BorrowedPacketView`` buffer; escaping
     /// payload slices are copied when materialized.
     private var isBorrowed = false
@@ -85,6 +90,7 @@ public struct DecodedSession {
     public mutating func decode(_ captured: CapturedPacket) {
         self.captured = captured
         self.currentByteCount = max(captured.data.count, captured.info.originalLength)
+        self.truncatedByteCount = currentByteCount - captured.data.count
         self.isBorrowed = false
         decoder.decode(captured, into: &stack)
     }
@@ -100,6 +106,7 @@ public struct DecodedSession {
     public mutating func decode(_ view: borrowing BorrowedPacketView) {
         self.captured = nil
         self.currentByteCount = max(view.count, view.info.originalLength)
+        self.truncatedByteCount = currentByteCount - view.count
         self.isBorrowed = true
         decoder.decode(view, into: &stack)
     }
@@ -109,6 +116,7 @@ public struct DecodedSession {
     public mutating func reset() {
         captured = nil
         currentByteCount = 0
+        truncatedByteCount = 0
         isBorrowed = false
         stack.reset()
     }
@@ -119,17 +127,41 @@ public struct DecodedSession {
         isBorrowed && !data.isEmpty ? Data(data) : data
     }
 
+    /// Payload bytes the IP header declares that a snapshot length kept out of
+    /// the capture. Zero for complete packets, whatever their header claims.
+    private var truncatedPayloadBytes: Int {
+        guard truncatedByteCount > 0 else { return 0 }
+        let declared: Int
+        if let ip = stack.ipv4 {
+            // Offloaded segments can carry a zero length.
+            guard ip.totalLength > 0 else { return truncatedByteCount }
+            declared = ip.totalLength - ip.headerLength - ip.payload.count
+        } else if let ip = stack.ipv6 {
+            guard ip.payloadLength > 0 else { return truncatedByteCount }
+            declared = ip.payloadLength - ip.payload.count
+        } else {
+            return 0
+        }
+        return min(max(0, declared), truncatedByteCount)
+    }
+
+    /// Whether the packet is one fragment of a larger IP datagram.
+    private var isFragment: Bool {
+        if let ip = stack.ipv4 { return ip.moreFragments || ip.fragmentOffset > 0 }
+        return stack.ipv6 != nil && stack.layerTypes.contains(.ipv6Fragment)
+    }
+
     // MARK: - Capture metadata
 
     /// Exact capture timestamp in nanoseconds since the Unix epoch
     /// (SwiftPacket 0.4's lossless `CaptureInfo.timestampNanoseconds`).
     public var timestampNanoseconds: Int64? {
-        stack.timestampNanoseconds ?? captured?.info.timestampNanoseconds
+        stack.captureInfo?.timestampNanoseconds ?? captured?.info.timestampNanoseconds
     }
 
     /// The packet's capture timestamp as a Foundation `Date`.
     public var timestamp: Date? {
-        stack.timestamp ?? captured?.info.timestamp
+        stack.captureInfo?.timestamp ?? captured?.info.timestamp
     }
 
     /// On-wire byte count of the packet, which exceeds the captured bytes when
@@ -161,7 +193,9 @@ public struct DecodedSession {
     /// decoded.
     public var outerIPv6: IPv6? { stack.outerIPv6 }
     /// Whether an outer tunnel IP header was decoded alongside an inner IP packet.
-    public var isTunneled: Bool { stack.isTunneled }
+    public var isTunneled: Bool {
+        stack.outerIPv4 != nil || stack.outerIPv6 != nil
+    }
     public var tcp: TCP? { stack.tcp }
     public var udp: UDP? { stack.udp }
     public var icmpv4: ICMPv4? { stack.icmpv4 }
@@ -174,7 +208,7 @@ public struct DecodedSession {
     /// The layer type whose decoder failed, if a failure stopped the chain.
     public var failedLayerType: LayerType? { stack.failedLayerType }
     /// The innermost (highest) decoded layer type, if any.
-    public var topLayerType: LayerType? { stack.topLayerType }
+    public var topLayerType: LayerType? { stack.layerTypes.last }
     /// Layers without a fast slot (DNS, QUIC, DTLS, tunnels, …), decoded
     /// through the registry fallback, outermost first.
     public var overflow: [any Layer] { stack.overflow }
@@ -187,6 +221,18 @@ public struct DecodedSession {
     /// first, then the boxed overflow (e.g. `session.layer(DNS.self)`).
     public func layer<L: Layer>(_ type: L.Type) -> L? {
         stack.layer(L.self)
+    }
+
+    /// Whether the packet has any layer without a slot. Most have none, and
+    /// need not look for one.
+    var hasOverflowLayers: Bool { !stack.overflow.isEmpty }
+
+    /// ``layer(_:)`` for a type that has no slot.
+    func overflowLayer<L: Layer>(_ type: L.Type) -> L? {
+        for candidate in stack.overflow where Swift.type(of: candidate) == L.self {
+            return candidate as? L
+        }
+        return nil
     }
 
     // MARK: - Network views
@@ -205,34 +251,34 @@ public struct DecodedSession {
 
     /// The packet's source IP as SwiftFlow's neutral address type (preferring
     /// the innermost IP layer in tunnels).
-    public var sourceAddress: IPAddress? {
-        if let network = stack.networkFlow {
-            return IPAddress(bytes: network.source.bytes)
-        }
-        if let ip = stack.ipv4 { return .v4(ip.sourceAddress.octets) }
-        if let ip = stack.ipv6 { return .v6(ip.sourceAddress.bytes) }
-        return nil
-    }
+    public var sourceAddress: IPAddress? { addresses?.source }
 
     /// The packet's destination IP as SwiftFlow's neutral address type
     /// (preferring the innermost IP layer in tunnels).
-    public var destinationAddress: IPAddress? {
-        if let network = stack.networkFlow {
-            return IPAddress(bytes: network.destination.bytes)
+    public var destinationAddress: IPAddress? { addresses?.destination }
+
+    /// Both addresses of the innermost IP layer. The stack keeps only that one
+    /// in its two slots; an outer header moves to its own.
+    private var addresses: (source: IPAddress, destination: IPAddress)? {
+        if let source = stack.ipv4?.sourceAddress, let destination = stack.ipv4?.destinationAddress {
+            return (IPAddress(source), IPAddress(destination))
         }
-        if let ip = stack.ipv4 { return .v4(ip.destinationAddress.octets) }
-        if let ip = stack.ipv6 { return .v6(ip.destinationAddress.bytes) }
+        if let source = stack.ipv6?.sourceAddress, let destination = stack.ipv6?.destinationAddress {
+            return (IPAddress(source), IPAddress(destination))
+        }
         return nil
     }
 
     /// The outer tunnel source IP address, if the packet is tunneled.
     public var outerSourceAddress: IPAddress? {
-        stack.outerNetworkFlow.flatMap { IPAddress(bytes: $0.source.bytes) }
+        (stack.outerIPv4?.sourceAddress).map { IPAddress($0) }
+            ?? (stack.outerIPv6?.sourceAddress).map { IPAddress($0) }
     }
 
     /// The outer tunnel destination IP address, if the packet is tunneled.
     public var outerDestinationAddress: IPAddress? {
-        stack.outerNetworkFlow.flatMap { IPAddress(bytes: $0.destination.bytes) }
+        (stack.outerIPv4?.destinationAddress).map { IPAddress($0) }
+            ?? (stack.outerIPv6?.destinationAddress).map { IPAddress($0) }
     }
 
     /// Outer tunnel encapsulation metadata (`VXLAN`, `GRE`, `Geneve`, `GTPv1`,
@@ -245,19 +291,19 @@ public struct DecodedSession {
         else { return nil }
 
         let encapsulation: String
-        if stack.contains(.vxlan) {
+        if stack.layerTypes.contains(.vxlan) {
             encapsulation = "VXLAN"
-        } else if stack.contains(.gre) {
+        } else if stack.layerTypes.contains(.gre) {
             encapsulation = "GRE"
-        } else if stack.contains(.geneve) {
+        } else if stack.layerTypes.contains(.geneve) {
             encapsulation = "Geneve"
-        } else if stack.contains(.gtpv1) {
+        } else if stack.layerTypes.contains(.gtpv1) {
             encapsulation = "GTPv1"
-        } else if stack.contains(.l2tp) {
+        } else if stack.layerTypes.contains(.l2tp) {
             encapsulation = "L2TP"
-        } else if stack.contains(.etherIP) {
+        } else if stack.layerTypes.contains(.etherIP) {
             encapsulation = "EtherIP"
-        } else if stack.contains(.erspan) {
+        } else if stack.layerTypes.contains(.erspan) {
             encapsulation = "ERSPAN"
         } else if outerIPv4 != nil && ipv6 != nil {
             encapsulation = "6in4"
@@ -312,9 +358,26 @@ public struct DecodedSession {
         return nil
     }
 
+    /// ``transport``'s ports alone; zero without a transport that has them.
+    private var transportPorts: (source: UInt16, destination: UInt16) {
+        if let source = stack.tcp?.sourcePort, let destination = stack.tcp?.destinationPort {
+            return (source, destination)
+        }
+        if let source = stack.udp?.sourcePort, let destination = stack.udp?.destinationPort {
+            return (source, destination)
+        }
+        // SCTP and UDP-Lite have no slot of their own.
+        guard !stack.overflow.isEmpty, let transport else { return (0, 0) }
+        return (transport.sourcePort, transport.destinationPort)
+    }
+
     /// The L4 payload: TCP/UDP/UDP-Lite segment data, an ICMP message body,
     /// or SCTP payload.
-    public var transportPayload: Data? { stack.transportPayload }
+    public var transportPayload: Data? {
+        if let payload = stack.tcp?.payload { return payload }
+        if let payload = stack.udp?.payload { return payload }
+        return stack.transportPayload
+    }
 
     /// The TCP flag bits, or `nil` without a TCP layer.
     public var tcpFlags: TCPFlagSet? {
@@ -352,22 +415,21 @@ public struct DecodedSession {
     /// transport has none, so ICMP folds to one flow per address pair).
     public var sourceEndpoint: FlowEndpoint? {
         guard let sourceAddress else { return nil }
-        return FlowEndpoint(address: sourceAddress, port: transport?.sourcePort ?? 0)
+        return FlowEndpoint(address: sourceAddress, port: transportPorts.source)
     }
 
     /// The packet's destination endpoint (see ``sourceEndpoint``).
     public var destinationEndpoint: FlowEndpoint? {
         guard let destinationAddress else { return nil }
-        return FlowEndpoint(address: destinationAddress, port: transport?.destinationPort ?? 0)
+        return FlowEndpoint(address: destinationAddress, port: transportPorts.destination)
     }
 
     /// The canonical bidirectional 5-tuple, or `nil` for non-IP traffic.
     /// Both directions of a conversation produce equal keys.
     public var flowKey: FlowKey? { identity?.key }
 
-    /// The packet's 5-tuple in every form the per-packet views need. Building
-    /// it allocates, so ``FlowEngine`` computes it once per packet and passes
-    /// it to each view.
+    /// The packet's 5-tuple in every form the per-packet views need.
+    /// ``FlowEngine`` computes it once per packet and passes it to each view.
     struct Identity {
         let transport: TransportProtocol
         let source: FlowEndpoint
@@ -377,24 +439,21 @@ public struct DecodedSession {
 
     /// The current packet's ``Identity``, or `nil` for non-IP traffic.
     var identity: Identity? {
-        guard let ipProtocol else { return nil }
-        let sourceIP: IPAddress
-        let destinationIP: IPAddress
-        if let network = stack.networkFlow {
-            guard let source = IPAddress(bytes: network.source.bytes),
-                let destination = IPAddress(bytes: network.destination.bytes)
-            else { return nil }
-            (sourceIP, destinationIP) = (source, destination)
+        guard let addresses else { return nil }
+        let ports = transportPorts
+        let source = FlowEndpoint(address: addresses.source, port: ports.source)
+        let destination = FlowEndpoint(address: addresses.destination, port: ports.destination)
+        // IPv4 names an authentication header here, not the transport in it.
+        let transport: TransportProtocol
+        if stack.tcp != nil {
+            transport = .tcp
+        } else if stack.udp != nil {
+            transport = .udp
+        } else if let ipProtocol {
+            transport = TransportProtocol(rawValue: ipProtocol.rawValue)
         } else {
-            guard let source = sourceAddress, let destination = destinationAddress else {
-                return nil
-            }
-            (sourceIP, destinationIP) = (source, destination)
+            return nil
         }
-        let ports = self.transport
-        let source = FlowEndpoint(address: sourceIP, port: ports?.sourcePort ?? 0)
-        let destination = FlowEndpoint(address: destinationIP, port: ports?.destinationPort ?? 0)
-        let transport = TransportProtocol(rawValue: ipProtocol.rawValue)
         return Identity(
             transport: transport, source: source, destination: destination,
             key: FlowKey(transport: transport, between: source, and: destination))
@@ -415,7 +474,7 @@ public struct DecodedSession {
             destination: identity.destination,
             transport: identity.transport,
             ipBytes: byteCount,
-            payloadBytes: transportPayload?.count ?? 0,
+            payloadBytes: transportPayload.map { $0.count + truncatedPayloadBytes } ?? 0,
             syn: flags.contains(.syn),
             ack: flags.contains(.ack),
             fin: flags.contains(.fin),
@@ -425,8 +484,8 @@ public struct DecodedSession {
             icmpCode: icmp?.code,
             ja4t: ja4t,
             ja4ts: ja4ts,
-            vlanIDs: vlans.map(\.vlanID),
-            tunnel: tunnelInfo,
+            vlanIDs: stack.vlan == nil ? [] : vlans.map(\.vlanID),
+            tunnel: isTunneled ? tunnelInfo : nil,
             sequence: stack.tcp?.sequenceNumber)
     }
 
@@ -468,6 +527,7 @@ public struct DecodedSession {
             fin: tcp.fin,
             rst: tcp.rst,
             payload: ownedData(tcp.payload),
+            truncatedBytes: truncatedPayloadBytes,
             bytes: byteCount)
     }
 
@@ -512,7 +572,8 @@ public struct DecodedSession {
         // Transport checksums, paired with the innermost enclosing IP header.
         // (UDP-over-IPv4's zero "not computed" checksum is treated as valid
         // by SwiftPacket per RFC 768; UDP-over-IPv6 rejects zero per RFC 8200.)
-        if isTransportChecksumValid == false {
+        // It covers the whole datagram, so it cannot be checked from a part.
+        if truncatedPayloadBytes == 0, !isFragment, isTransportChecksumValid == false {
             if let tcp = stack.tcp {
                 note(Weird.Name.badTCPChecksum, String(format: "0x%04x", tcp.checksum))
             } else if let udp = stack.udp {
@@ -540,4 +601,9 @@ public struct DecodedSession {
     public var isTransportChecksumValid: Bool? {
         stack.isTransportChecksumValid
     }
+}
+
+extension IPAddress {
+    init(_ address: IPv4Address) { self.init(ipv4: address.rawValue) }
+    init(_ address: IPv6Address) { self.init(ipv6High: address.high, low: address.low) }
 }

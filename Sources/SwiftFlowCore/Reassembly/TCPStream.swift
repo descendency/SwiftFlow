@@ -39,6 +39,12 @@ struct TCPStream: Sendable {
     /// The direction finishes when `nextSeq` reaches it.
     private var finSeq: UInt32?
     private(set) var finished = false
+    /// Whether any data arrived, delivered or not.
+    private var carriedData = false
+    /// Ranges a snapshot length cut out of segments received out of order,
+    /// as start → end. Nothing will ever fill them.
+    private var truncated: [UInt32: UInt32] = [:]
+    private static let maxTruncatedRanges = 4096
 
     /// Processes one segment, passing each output it produced to `emit`.
     mutating func process(
@@ -46,6 +52,7 @@ struct TCPStream: Sendable {
         syn: Bool,
         fin: Bool,
         payload: Data,
+        truncatedBytes: Int = 0,
         maxBuffer: Int,
         overlapPolicy: TCPOverlapPolicy = .firstWins,
         emit: (StreamOutput) -> Void
@@ -53,11 +60,17 @@ struct TCPStream: Sendable {
         guard !finished else { return }
 
         var dataSeq = syn ? seq &+ 1 : seq
-        if nextSeq == nil { nextSeq = dataSeq }
+        // A server can answer a repeated SYN with a new sequence number (SYN
+        // cookies); the last one before any data is the one in use.
+        if nextSeq == nil || (syn && !carriedData) { nextSeq = dataSeq }
 
         var data = payload
-        if fin {
-            let candidate = dataSeq &+ UInt32(data.count)
+        let wireEnd = dataSeq &+ UInt32(truncatingIfNeeded: data.count + truncatedBytes)
+        if data.count + truncatedBytes > 0 { carriedData = true }
+        // A FIN before data already delivered is outside the window, so the
+        // peer ignores it too. Believing it would hide everything after it.
+        if fin, let next = nextSeq, TCPSeq.ge(wireEnd, next) {
+            let candidate = wireEnd
             if let existing = finSeq {
                 if TCPSeq.lt(candidate, existing) { finSeq = candidate }
             } else {
@@ -86,8 +99,10 @@ struct TCPStream: Sendable {
                 }
                 emit(.data(data))
                 nextSeq = end
+                skipTruncated(upTo: wireEnd, emit: emit)
                 release(toFit: .max, emit: emit)
             } else {
+                if truncatedBytes > 0 { noteTruncated(from: end, to: wireEnd) }
                 switch overlapPolicy {
                 case .firstWins:
                     insertUncovered(from: dataSeq, to: end, data: data)
@@ -98,10 +113,46 @@ struct TCPStream: Sendable {
             }
         }
 
+        if truncatedBytes > 0 || !truncated.isEmpty {
+            if data.isEmpty, truncatedBytes > 0, let expected = nextSeq {
+                let start = dataSeq &+ UInt32(truncatingIfNeeded: payload.count)
+                if TCPSeq.le(start, expected) {
+                    skipTruncated(upTo: wireEnd, emit: emit)
+                    release(toFit: .max, emit: emit)
+                } else {
+                    noteTruncated(from: start, to: wireEnd)
+                }
+            }
+            while let next = nextSeq, let end = truncated.removeValue(forKey: next) {
+                skipTruncated(upTo: end, emit: emit)
+                release(toFit: .max, emit: emit)
+            }
+        }
+
         if let finSeq, let next = nextSeq, TCPSeq.ge(next, finSeq) {
             finished = true
             emit(.finished)
         }
+    }
+
+    private mutating func noteTruncated(from start: UInt32, to end: UInt32) {
+        if truncated.count >= Self.maxTruncatedRanges, let next = nextSeq {
+            truncated = truncated.filter { TCPSeq.ge($0.key, next) }
+        }
+        guard truncated.count < Self.maxTruncatedRanges else { return }
+        truncated[start] = end
+    }
+
+    /// Reports bytes a snapshot length removed as missing, and moves past
+    /// them. Stops short of buffered bytes, which a retransmission may have
+    /// captured.
+    private mutating func skipTruncated(upTo end: UInt32, emit: (StreamOutput) -> Void) {
+        guard let next = nextSeq else { return }
+        var limit = end
+        if let first = buffered.first, TCPSeq.lt(first.seq, limit) { limit = first.seq }
+        guard TCPSeq.gt(limit, next) else { return }
+        emit(.gap(TCPSeq.distance(from: next, to: limit)))
+        nextSeq = limit
     }
 
     /// Delivers everything still buffered, reporting each gap — for when the

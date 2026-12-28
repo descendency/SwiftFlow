@@ -56,13 +56,6 @@ extension ProtocolAnalyzer {
 public struct AnalyzerRegistry: Sendable {
     typealias Factory = @Sendable (TCPConnectionID) -> any ProtocolAnalyzer
 
-    private struct PendingProbe: Sendable {
-        var clientProbe = Data()
-        var serverProbe = Data()
-        var events: [(event: ConnectionStreamEvent, at: Duration)] = []
-        var bufferedBytes = 0
-    }
-
     /// Maximum bytes buffered per direction while attempting content-based
     /// dynamic protocol detection on an unregistered port.
     public let maxDPDBytes: Int
@@ -81,10 +74,15 @@ public struct AnalyzerRegistry: Sendable {
     /// Content detectors for dynamic protocol detection, in registration
     /// order: `(does this look like my protocol?, make one)`.
     private var detectors: [(matches: @Sendable (Data) -> Bool, make: Factory)] = []
-    private var active: [TCPConnectionID: any ProtocolAnalyzer] = [:]
-    /// Connections opened on an unregistered port, awaiting content-based
-    /// detection across their opening bytes in either direction.
-    private var pending: [TCPConnectionID: PendingProbe] = [:]
+    /// The connections fed to ``observe(_:at:)``. The engine keeps those it
+    /// analyzes itself, with everything else it knows about them.
+    private var connections: [TCPConnectionID: ConnectionAnalysis] = [:]
+
+    /// Connections currently under analysis.
+    public private(set) var activeConnectionCount = 0
+    /// Connections on unregistered ports still awaiting content-based
+    /// protocol detection.
+    public private(set) var pendingConnectionCount = 0
 
     public init(maxDPDBytes: Int = 256, computesMD5: Bool = true) {
         self.maxDPDBytes = max(16, maxDPDBytes)
@@ -144,85 +142,138 @@ public struct AnalyzerRegistry: Sendable {
         factories.keys.sorted()
     }
 
-    /// Connections currently under analysis.
-    public var activeConnectionCount: Int {
-        active.count
-    }
-
-    /// Connections on unregistered ports still awaiting content-based
-    /// protocol detection.
-    public var pendingConnectionCount: Int {
-        pending.count
-    }
-
     /// Feeds one reassembler event through to the owning analyzer,
     /// returning any completed transactions.
     public mutating func observe(
         _ event: TCPStreamEvent,
         at now: Duration
     ) -> [Transaction] {
-        switch event {
-        case .opened(let id):
-            if let factory = factories[id.server.port] {
-                active[id] = factory(id)
-            } else if !detectors.isEmpty {
-                pending[id] = PendingProbe()  // decide by content across opening bytes
-            }
+        let id = event.connection
+        guard let streamEvent = event.streamEvent else {
+            count(connections.updateValue(analysis(of: id), forKey: id), by: -1)
+            count(connections[id], by: 1)
             return []
+        }
+        guard let index = connections.index(forKey: id) else { return [] }
+        // Taken out of the dictionary: `advance` reads this registry, and
+        // changing an entry meanwhile would copy the whole dictionary. The
+        // swap leaves one reference to the analyzer's buffers.
+        var analysis = ConnectionAnalysis()
+        swap(&analysis, &connections.values[index])
+        count(analysis, by: -1)
+        let transactions = advance(&analysis, of: id, with: streamEvent, at: now)
+        if case .closed = streamEvent {
+            connections.remove(at: index)
+        } else {
+            count(analysis, by: 1)
+            swap(&analysis, &connections.values[index])
+        }
+        return transactions
+    }
 
-        case .data(let id, let direction, let data):
-            // A pending (off-port) connection: accumulate a bounded opening
-            // probe in each direction (handling both fragmented client opening
-            // segments and server-speaks-first protocols like SSH), match by
-            // content, and replay every buffered delivery once matched.
-            if var probe = pending[id] {
-                if direction == .clientToServer {
-                    if probe.clientProbe.count < maxDPDBytes {
-                        probe.clientProbe.append(data.prefix(maxDPDBytes - probe.clientProbe.count))
-                    }
-                } else {
-                    if probe.serverProbe.count < maxDPDBytes {
-                        probe.serverProbe.append(data.prefix(maxDPDBytes - probe.serverProbe.count))
-                    }
-                }
-                probe.events.append((.data(direction, data), now))
-                probe.bufferedBytes += data.count
+    private mutating func count(_ analysis: ConnectionAnalysis?, by change: Int) {
+        if analysis?.analyzer != nil { activeConnectionCount += change }
+        if analysis?.probe != nil { pendingConnectionCount += change }
+    }
 
-                let sample = direction == .clientToServer ? probe.clientProbe : probe.serverProbe
-                if let make = detectors.first(where: { $0.matches(sample) })?.make {
-                    pending.removeValue(forKey: id)
-                    var analyzer = make(id)
-                    var emitted: [Transaction] = []
-                    for (bufferedEvent, at) in probe.events {
-                        emitted += analyzer.handle(bufferedEvent, at: at)
-                    }
-                    active[id] = analyzer
-                    return emitted
-                }
+    /// The analysis of a connection that just opened.
+    func analysis(of id: TCPConnectionID) -> ConnectionAnalysis {
+        if let factory = factories[id.server.port] {
+            return ConnectionAnalysis(analyzer: factory(id))
+        }
+        // Decide by content across the opening bytes.
+        return ConnectionAnalysis(probe: detectors.isEmpty ? nil : .init())
+    }
 
-                // Abandon DPD once we have seen enough bytes without a match
-                // so unrecognized off-port traffic doesn't hold probe buffers.
-                if probe.clientProbe.count >= maxDPDBytes || probe.bufferedBytes >= maxDPDBytes * 4
-                {
-                    pending.removeValue(forKey: id)
-                } else {
-                    pending[id] = probe
-                }
-                return []
+    /// Feeds one event to a connection's analysis.
+    func advance(
+        _ analysis: inout ConnectionAnalysis, of id: TCPConnectionID,
+        with event: ConnectionStreamEvent, at now: Duration
+    ) -> [Transaction] {
+        guard analysis.probe != nil else {
+            return analysis.analyzer?.handle(event, at: now) ?? []
+        }
+        guard case .data(let direction, let data) = event else {
+            // The opening bytes were lost, or there are none to come.
+            analysis.probe = nil
+            return []
+        }
+        // Accumulate a bounded opening probe in each direction (handling both
+        // fragmented client opening segments and server-speaks-first
+        // protocols like SSH), match by content, and replay every buffered
+        // delivery once matched.
+        let sample = analysis.probe!.add(data, direction, at: now, limit: maxDPDBytes)
+        if let make = detectors.first(where: { $0.matches(sample) })?.make {
+            var analyzer = make(id)
+            var emitted: [Transaction] = []
+            for (bufferedEvent, at) in analysis.probe!.events {
+                emitted += analyzer.handle(bufferedEvent, at: at)
             }
-            // In place: copying the analyzer out would copy its buffers.
-            return active[id]?.handle(.data(direction, data), at: now) ?? []
+            analysis = ConnectionAnalysis(analyzer: analyzer)
+            return emitted
+        }
+        // Abandon detection once enough bytes went by without a match, so
+        // unrecognized traffic doesn't hold probe buffers.
+        if analysis.probe!.isExhausted(limit: maxDPDBytes) { analysis.probe = nil }
+        return []
+    }
+}
 
-        case .gap(let id, let direction, let length):
-            if pending.removeValue(forKey: id) != nil {
-                return []  // opening bytes lost; cannot safely fingerprint
+/// What analyzes one connection: its analyzer, the opening bytes that will
+/// choose one, or nothing when none claims it.
+struct ConnectionAnalysis: Sendable {
+    struct Probe: Sendable {
+        private var client = Data()
+        private var server = Data()
+        private(set) var events: [(event: ConnectionStreamEvent, at: Duration)] = []
+        private var bufferedBytes = 0
+
+        /// Adds a delivery, and returns the opening bytes of its direction.
+        mutating func add(
+            _ data: Data, _ direction: StreamDirection, at now: Duration, limit: Int
+        ) -> Data {
+            events.append((.data(direction, data), now))
+            bufferedBytes += data.count
+            if direction == .clientToServer {
+                Self.extend(&client, with: data, limit: limit)
+                return client
             }
-            return active[id]?.handle(.gap(direction, length), at: now) ?? []
+            Self.extend(&server, with: data, limit: limit)
+            return server
+        }
 
-        case .closed(let id, let reason):
-            pending.removeValue(forKey: id)
-            guard var analyzer = active.removeValue(forKey: id) else { return [] }
-            return analyzer.handle(.closed(reason), at: now)
+        private static func extend(_ opening: inout Data, with data: Data, limit: Int) {
+            if opening.isEmpty {
+                opening = data.prefix(limit)
+            } else if opening.count < limit {
+                opening.append(data.prefix(limit - opening.count))
+            }
+        }
+
+        func isExhausted(limit: Int) -> Bool {
+            client.count >= limit || bufferedBytes >= limit * 4
+        }
+    }
+
+    var analyzer: (any ProtocolAnalyzer)?
+    var probe: Probe?
+}
+
+extension TCPStreamEvent {
+    /// The connection the event is about.
+    var connection: TCPConnectionID {
+        switch self {
+        case .opened(let id), .data(let id, _, _), .gap(let id, _, _), .closed(let id, _): id
+        }
+    }
+
+    /// The event as the connection's analyzer gets it, or `nil` for `opened`.
+    var streamEvent: ConnectionStreamEvent? {
+        switch self {
+        case .opened: nil
+        case .data(_, let direction, let data): .data(direction, data)
+        case .gap(_, let direction, let length): .gap(direction, length)
+        case .closed(_, let reason): .closed(reason)
         }
     }
 }

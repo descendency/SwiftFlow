@@ -68,6 +68,11 @@ public struct FlowEndpoint: Hashable, Comparable, Sendable, Codable, CustomStrin
         self.port = port
     }
 
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(address)
+        hasher.combine(port)
+    }
+
     public var description: String {
         port == 0 ? address.description : "\(address):\(port)"
     }
@@ -101,6 +106,21 @@ public struct FlowKey: Hashable, Sendable, CustomStringConvertible {
             self.a = y
             self.b = x
         }
+    }
+
+    /// Every packet hashes its key more than once, so the fields go in as few
+    /// whole words as hold them.
+    public func hash(into hasher: inout Hasher) {
+        let ports = UInt64(a.port) << 24 | UInt64(b.port) << 8 | UInt64(transport.rawValue)
+        if a.address.isIPv6 || b.address.isIPv6 {
+            hasher.combine(a.address.high)
+            hasher.combine(a.address.low)
+            hasher.combine(b.address.high)
+            hasher.combine(b.address.low)
+        } else {
+            hasher.combine(a.address.low << 32 | b.address.low)
+        }
+        hasher.combine(ports)
     }
 
     public var description: String {
