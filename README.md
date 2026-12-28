@@ -168,7 +168,7 @@ test suites show that shape.
 
 ## Building
 
-Requires Swift 6. SwiftPacket resolves from GitHub, pinned `from: "0.5.0"`:
+Requires Swift 6. SwiftPacket resolves from GitHub, pinned `from: "0.5.6"`:
 
 ```sh
 swift build

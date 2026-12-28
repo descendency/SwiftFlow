@@ -3,6 +3,23 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## 0.9.0
+
+### Changed
+- Requires SwiftPacket 0.5.6. Two fingerprints follow their specifications more
+  closely, so stored values can differ: JA4 and JA4S of DTLS write the version as
+  `d1`, `d2` or `d3` (`dd2d…`, not `d12d…`), and JA4T and JA4TS list the End of
+  Option List.
+
+### Performance
+- 7% less time per packet on average: 20% less for SSH and for many connections
+  expiring at once, 11% for TLS, 6% for HTTP. SYN floods and Redis take about 2%
+  more. `DecodedSession` no longer keeps the decoded packet behind a pointer of
+  its own, as SwiftPacket now does so itself.
+
+### Fixed
+- One TLS or DTLS certificate with an absurd version number stopped the process.
+
 ## 0.8.1
 
 ### Fixed
