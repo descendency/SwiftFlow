@@ -107,7 +107,7 @@ extension DecodedSession {
 
     /// ``dnsSample`` reusing an already computed identity.
     func dnsSample(for known: Identity?) -> DNSSample? {
-        guard let dns = layer(DNS.self), let identity = known ?? identity else { return nil }
+        guard !overflow.isEmpty, let dns = layer(DNS.self), let identity = known ?? identity else { return nil }
 
         return DNSSample(
             flowKey: identity.key,
@@ -305,7 +305,7 @@ public struct DNSTransactionTracker: Sendable {
             client: request.client,
             server: request.server,
             start: request.requestTime,
-            latency: now - request.requestTime,
+            latency: max(.zero, now - request.requestTime),
             status: response.message.isError ? .error : .ok,
             query: request.query,
             response: response.message.responseSummary,

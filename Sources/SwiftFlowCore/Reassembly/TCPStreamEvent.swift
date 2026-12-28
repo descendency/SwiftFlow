@@ -62,6 +62,18 @@ public struct TCPConnectionID: Hashable, Sendable, CustomStringConvertible {
         self.server = server
     }
 
+    public func hash(into hasher: inout Hasher) {
+        if client.address.isIPv6 || server.address.isIPv6 {
+            hasher.combine(client.address.high)
+            hasher.combine(client.address.low)
+            hasher.combine(server.address.high)
+            hasher.combine(server.address.low)
+        } else {
+            hasher.combine(client.address.low << 32 | server.address.low)
+        }
+        hasher.combine(UInt32(client.port) << 16 | UInt32(server.port))
+    }
+
     public var description: String {
         "\(client) → \(server)"
     }

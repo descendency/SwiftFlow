@@ -584,7 +584,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             client: id.client,
             server: id.server,
             start: start,
-            latency: status == .ok ? now - start : nil,
+            latency: status == .ok ? max(.zero, now - start) : nil,
             status: status,
             query: query,
             response: response,

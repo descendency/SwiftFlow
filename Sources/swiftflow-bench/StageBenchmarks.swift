@@ -296,6 +296,21 @@ func benchmarkStages(only name: String?, rounds: Int, json: Bool) async throws {
     }
 }
 
+/// Runs the whole engine over one workload repeatedly, for a sampling profiler
+/// to attach to.
+func loopEngine(_ name: String, seconds: Double) async throws {
+    guard let workload = Workload.allCases.first(where: { $0.rawValue == name }) else {
+        print("Unknown workload \(name)")
+        return
+    }
+    let source = PacketArray(workload.packets)
+    let end = ContinuousClock.now + .seconds(seconds)
+    while ContinuousClock.now < end {
+        _ = try await FlowEngine(analyzers: registry(), configuration: configuration())
+            .run(source, bus: FlowEventBus())
+    }
+}
+
 /// Prints a hash of everything the pipeline reports for each workload, as Zeek
 /// and EVE lines. Two builds that print the same hashes report the same.
 func fingerprintOutput() async throws {

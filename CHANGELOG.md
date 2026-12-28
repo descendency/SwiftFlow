@@ -3,6 +3,29 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## 0.3.0
+
+### Changed
+- `IPAddress` is a struct that stores the address inline instead of an enum
+  around a byte array. `IPAddress.v4(_:)`, `.v6(_:)`, `bytes` and
+  `init(bytes:)` work as before; code that matched on `case .v4` should use
+  `isIPv6`.
+
+### Performance
+- 10–30% less time per packet in the whole engine, most on short packets: no
+  allocation for addresses, a one-block SHA-1 for Community IDs, and no search
+  for DNS, QUIC and DTLS layers in packets that have none.
+
+### Fixed
+- HTTP: a gap no longer pairs later responses with the wrong requests. Inside a
+  body of known length the connection stays aligned.
+- HTTP: a response sent before its request is complete (413, 417) answers that
+  request.
+- HTTP: a response or request cut off by the end of the connection is reported.
+- HTTP: a request whose head uses bare line feeds, or follows an empty line, is
+  no longer missed.
+- A response stamped before its request reports zero latency, not a negative one.
+
 ## 0.2.0
 
 ### Added

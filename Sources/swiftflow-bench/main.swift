@@ -1,6 +1,7 @@
 import Foundation
 
 // swift run -c release swiftflow-bench stages [--json] [--workload NAME] [--rounds N]
+// swift run -c release swiftflow-bench loop NAME [seconds]   (for a profiler)
 // swift run -c release swiftflow-bench fingerprint
 // swift run -c release swiftflow-bench decode [iterations]
 let arguments = Array(CommandLine.arguments.dropFirst())
@@ -16,6 +17,9 @@ case "stages":
         only: value(after: "--workload"),
         rounds: value(after: "--rounds").flatMap(Int.init) ?? 7,
         json: arguments.contains("--json"))
+case "loop" where arguments.count > 1:
+    try await loopEngine(
+        arguments[1], seconds: arguments.count > 2 ? Double(arguments[2]) ?? 10 : 10)
 case "fingerprint":
     try await fingerprintOutput()
 case nil, "decode":
@@ -25,6 +29,7 @@ case let first?:
         compareDecoding(iterations: iterations)  // the original command line
     } else {
         print("usage: swiftflow-bench stages [--json] [--workload NAME] [--rounds N]")
+        print("       swiftflow-bench loop NAME [seconds]")
         print("       swiftflow-bench fingerprint")
         print("       swiftflow-bench decode [iterations]")
     }

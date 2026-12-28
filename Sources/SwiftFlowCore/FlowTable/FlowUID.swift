@@ -5,27 +5,29 @@ import Foundation
 /// record derived from a flow carries this UID, so records across different
 /// logs (conn, http, dns, files, …) can be correlated.
 public enum FlowUID {
-    private static let alphabet = Array(
-        "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".utf8
-    )
-
-    static func generate<R: RandomNumberGenerator>(prefix: String, using generator: inout R)
+    static func generate<R: RandomNumberGenerator>(prefix: StaticString, using generator: inout R)
         -> String
     {
         // Each draw supplies ten 6-bit values; the two in 64 that fall outside
         // the alphabet are skipped, so every character is equally likely.
-        var uid = Array(prefix.utf8)
-        let length = uid.count + 17
-        uid.reserveCapacity(length)
-        while uid.count < length {
-            var bits: UInt64 = generator.next()
-            for _ in 0..<10 where uid.count < length {
-                let value = Int(bits & 63)
-                bits >>= 6
-                if value < alphabet.count { uid.append(alphabet[value]) }
+        let alphabet: StaticString =
+            "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        return String(unsafeUninitializedCapacity: 18) { buffer in
+            buffer[0] = prefix.utf8Start[0]
+            var count = 1
+            while count < 18 {
+                var bits: UInt64 = generator.next()
+                for _ in 0..<10 where count < 18 {
+                    let value = Int(bits & 63)
+                    bits >>= 6
+                    if value < alphabet.utf8CodeUnitCount {
+                        buffer[count] = alphabet.utf8Start[value]
+                        count += 1
+                    }
+                }
             }
+            return count
         }
-        return String(decoding: uid, as: UTF8.self)
     }
 
     public static func generate<R: RandomNumberGenerator>(using generator: inout R) -> String {

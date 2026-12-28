@@ -79,7 +79,7 @@ struct FileHasher: @unchecked Sendable {
         bytes.withUnsafeBytes { update($0) }
     }
 
-    private mutating func update(_ raw: UnsafeRawBufferPointer) {
+    mutating func update(_ raw: UnsafeRawBufferPointer) {
         guard !raw.isEmpty else { return }
         sha256.update(bufferPointer: raw)
         md5?.update(bufferPointer: raw)
@@ -104,14 +104,16 @@ struct FileHasher: @unchecked Sendable {
     }
 
     private static func hex<D: Sequence>(_ digest: D) -> String where D.Element == UInt8 {
-        let digits = Array("0123456789abcdef".utf8)
-        var text: [UInt8] = []
-        text.reserveCapacity(64)
-        for byte in digest {
-            text.append(digits[Int(byte >> 4)])
-            text.append(digits[Int(byte & 15)])
+        String(unsafeUninitializedCapacity: 64) { text in
+            var count = 0
+            for byte in digest {
+                for digit in [byte >> 4, byte & 15] {
+                    text[count] = digit < 10 ? 0x30 + digit : 0x57 + digit
+                    count += 1
+                }
+            }
+            return count
         }
-        return String(decoding: text, as: UTF8.self)
     }
 }
 

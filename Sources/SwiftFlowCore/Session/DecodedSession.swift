@@ -234,34 +234,34 @@ public struct DecodedSession {
 
     /// The packet's source IP as SwiftFlow's neutral address type (preferring
     /// the innermost IP layer in tunnels).
-    public var sourceAddress: IPAddress? {
-        if let network = stack.networkFlow {
-            return IPAddress(bytes: network.source.bytes)
-        }
-        if let ip = stack.ipv4 { return .v4(ip.sourceAddress.octets) }
-        if let ip = stack.ipv6 { return .v6(ip.sourceAddress.bytes) }
-        return nil
-    }
+    public var sourceAddress: IPAddress? { addresses?.source }
 
     /// The packet's destination IP as SwiftFlow's neutral address type
     /// (preferring the innermost IP layer in tunnels).
-    public var destinationAddress: IPAddress? {
-        if let network = stack.networkFlow {
-            return IPAddress(bytes: network.destination.bytes)
+    public var destinationAddress: IPAddress? { addresses?.destination }
+
+    /// Both addresses of the innermost IP layer. The stack keeps only that one
+    /// in its two slots; an outer header moves to its own.
+    private var addresses: (source: IPAddress, destination: IPAddress)? {
+        if let source = stack.ipv4?.sourceAddress, let destination = stack.ipv4?.destinationAddress {
+            return (IPAddress(source), IPAddress(destination))
         }
-        if let ip = stack.ipv4 { return .v4(ip.destinationAddress.octets) }
-        if let ip = stack.ipv6 { return .v6(ip.destinationAddress.bytes) }
+        if let source = stack.ipv6?.sourceAddress, let destination = stack.ipv6?.destinationAddress {
+            return (IPAddress(source), IPAddress(destination))
+        }
         return nil
     }
 
     /// The outer tunnel source IP address, if the packet is tunneled.
     public var outerSourceAddress: IPAddress? {
-        stack.outerNetworkFlow.flatMap { IPAddress(bytes: $0.source.bytes) }
+        (stack.outerIPv4?.sourceAddress).map { IPAddress($0) }
+            ?? (stack.outerIPv6?.sourceAddress).map { IPAddress($0) }
     }
 
     /// The outer tunnel destination IP address, if the packet is tunneled.
     public var outerDestinationAddress: IPAddress? {
-        stack.outerNetworkFlow.flatMap { IPAddress(bytes: $0.destination.bytes) }
+        (stack.outerIPv4?.destinationAddress).map { IPAddress($0) }
+            ?? (stack.outerIPv6?.destinationAddress).map { IPAddress($0) }
     }
 
     /// Outer tunnel encapsulation metadata (`VXLAN`, `GRE`, `Geneve`, `GTPv1`,
@@ -341,6 +341,19 @@ public struct DecodedSession {
         return nil
     }
 
+    /// ``transport``'s ports alone; zero without a transport that has them.
+    private var transportPorts: (source: UInt16, destination: UInt16) {
+        if let source = stack.tcp?.sourcePort, let destination = stack.tcp?.destinationPort {
+            return (source, destination)
+        }
+        if let source = stack.udp?.sourcePort, let destination = stack.udp?.destinationPort {
+            return (source, destination)
+        }
+        // SCTP and UDP-Lite have no slot of their own.
+        guard !stack.overflow.isEmpty, let transport else { return (0, 0) }
+        return (transport.sourcePort, transport.destinationPort)
+    }
+
     /// The L4 payload: TCP/UDP/UDP-Lite segment data, an ICMP message body,
     /// or SCTP payload.
     public var transportPayload: Data? { stack.transportPayload }
@@ -381,22 +394,21 @@ public struct DecodedSession {
     /// transport has none, so ICMP folds to one flow per address pair).
     public var sourceEndpoint: FlowEndpoint? {
         guard let sourceAddress else { return nil }
-        return FlowEndpoint(address: sourceAddress, port: transport?.sourcePort ?? 0)
+        return FlowEndpoint(address: sourceAddress, port: transportPorts.source)
     }
 
     /// The packet's destination endpoint (see ``sourceEndpoint``).
     public var destinationEndpoint: FlowEndpoint? {
         guard let destinationAddress else { return nil }
-        return FlowEndpoint(address: destinationAddress, port: transport?.destinationPort ?? 0)
+        return FlowEndpoint(address: destinationAddress, port: transportPorts.destination)
     }
 
     /// The canonical bidirectional 5-tuple, or `nil` for non-IP traffic.
     /// Both directions of a conversation produce equal keys.
     public var flowKey: FlowKey? { identity?.key }
 
-    /// The packet's 5-tuple in every form the per-packet views need. Building
-    /// it allocates, so ``FlowEngine`` computes it once per packet and passes
-    /// it to each view.
+    /// The packet's 5-tuple in every form the per-packet views need.
+    /// ``FlowEngine`` computes it once per packet and passes it to each view.
     struct Identity {
         let transport: TransportProtocol
         let source: FlowEndpoint
@@ -406,23 +418,10 @@ public struct DecodedSession {
 
     /// The current packet's ``Identity``, or `nil` for non-IP traffic.
     var identity: Identity? {
-        guard let ipProtocol else { return nil }
-        let sourceIP: IPAddress
-        let destinationIP: IPAddress
-        if let network = stack.networkFlow {
-            guard let source = IPAddress(bytes: network.source.bytes),
-                let destination = IPAddress(bytes: network.destination.bytes)
-            else { return nil }
-            (sourceIP, destinationIP) = (source, destination)
-        } else {
-            guard let source = sourceAddress, let destination = destinationAddress else {
-                return nil
-            }
-            (sourceIP, destinationIP) = (source, destination)
-        }
-        let ports = self.transport
-        let source = FlowEndpoint(address: sourceIP, port: ports?.sourcePort ?? 0)
-        let destination = FlowEndpoint(address: destinationIP, port: ports?.destinationPort ?? 0)
+        guard let ipProtocol, let addresses else { return nil }
+        let ports = transportPorts
+        let source = FlowEndpoint(address: addresses.source, port: ports.source)
+        let destination = FlowEndpoint(address: addresses.destination, port: ports.destination)
         // IPv4 names an authentication header here, not the transport in it.
         let transport: TransportProtocol =
             stack.tcp != nil ? .tcp
@@ -457,8 +456,8 @@ public struct DecodedSession {
             icmpCode: icmp?.code,
             ja4t: ja4t,
             ja4ts: ja4ts,
-            vlanIDs: vlans.map(\.vlanID),
-            tunnel: tunnelInfo,
+            vlanIDs: stack.vlan == nil ? [] : vlans.map(\.vlanID),
+            tunnel: stack.isTunneled ? tunnelInfo : nil,
             sequence: stack.tcp?.sequenceNumber)
     }
 
@@ -574,4 +573,9 @@ public struct DecodedSession {
     public var isTransportChecksumValid: Bool? {
         stack.isTransportChecksumValid
     }
+}
+
+extension IPAddress {
+    init(_ address: IPv4Address) { self.init(ipv4: address.rawValue) }
+    init(_ address: IPv6Address) { self.init(ipv6High: address.high, low: address.low) }
 }

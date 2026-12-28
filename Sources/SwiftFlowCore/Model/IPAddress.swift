@@ -1,39 +1,84 @@
 import Foundation
 
-/// An IPv4 or IPv6 address as raw network-order bytes — SwiftFlow's neutral
-/// address type, carried by every public event so consumers never inherit the
-/// capture stack's types (design principle: neutral value types at the
-/// boundary).
+/// An IPv4 or IPv6 address — SwiftFlow's neutral address type, carried by every
+/// public event so consumers never inherit the capture stack's types (design
+/// principle: neutral value types at the boundary).
 ///
-/// Storing bytes rather than strings keeps hashing exact (Community ID and
-/// flow keys need the wire bytes) and makes rendering a pure function: no
-/// `inet_pton` round-trips, no C interop, identical behavior on macOS and
-/// Linux.
-public enum IPAddress: Hashable, Sendable {
-    /// An IPv4 address; the payload is always exactly 4 bytes.
-    case v4([UInt8])
-    /// An IPv6 address; the payload is always exactly 16 bytes.
-    case v6([UInt8])
+/// Stored inline as integers in network bit order. Every packet makes several
+/// addresses and copies them into keys, samples, and events, so none of that
+/// may allocate or count references. Hashing and ordering stay exact, and
+/// rendering is a pure function: no `inet_pton` round-trips, no C interop,
+/// identical behavior on macOS and Linux.
+public struct IPAddress: Hashable, Sendable {
+    /// Bytes 0–7 of an IPv6 address; zero for IPv4.
+    let high: UInt64
+    /// Bytes 8–15 of an IPv6 address, or the four bytes of an IPv4 one.
+    let low: UInt64
+    public let isIPv6: Bool
+
+    init(ipv4 value: UInt32) {
+        high = 0
+        low = UInt64(value)
+        isIPv6 = false
+    }
+
+    init(ipv6High high: UInt64, low: UInt64) {
+        self.high = high
+        self.low = low
+        isIPv6 = true
+    }
+
+    /// An IPv4 address from its four network-order bytes.
+    ///
+    /// - Precondition: `bytes` holds exactly 4 bytes. Use ``init(bytes:)`` for
+    ///   input of unknown length.
+    public static func v4(_ bytes: [UInt8]) -> IPAddress {
+        precondition(bytes.count == 4, "an IPv4 address has 4 bytes")
+        return IPAddress(bytes: bytes)!
+    }
+
+    /// An IPv6 address from its sixteen network-order bytes.
+    ///
+    /// - Precondition: `bytes` holds exactly 16 bytes. Use ``init(bytes:)`` for
+    ///   input of unknown length.
+    public static func v6(_ bytes: [UInt8]) -> IPAddress {
+        precondition(bytes.count == 16, "an IPv6 address has 16 bytes")
+        return IPAddress(bytes: bytes)!
+    }
 
     /// The raw network-order bytes (4 for IPv4, 16 for IPv6).
     public var bytes: [UInt8] {
-        switch self {
-        case .v4(let bytes), .v6(let bytes): return bytes
+        [UInt8](unsafeUninitializedCapacity: isIPv6 ? 16 : 4) { buffer, count in
+            count = write(to: UnsafeMutableRawBufferPointer(buffer))
         }
     }
 
-    public var isIPv6: Bool {
-        if case .v6 = self { return true }
-        return false
+    /// Writes ``bytes`` to the start of `buffer` and returns how many.
+    func write(to buffer: UnsafeMutableRawBufferPointer) -> Int {
+        guard isIPv6 else {
+            buffer.storeBytes(of: UInt32(truncatingIfNeeded: low).bigEndian, as: UInt32.self)
+            return 4
+        }
+        buffer.storeBytes(of: high.bigEndian, as: UInt64.self)
+        buffer.storeBytes(of: low.bigEndian, toByteOffset: 8, as: UInt64.self)
+        return 16
     }
 
     /// Builds an address from raw bytes, inferring the family from the count
     /// (4 → IPv4, 16 → IPv6); any other length is rejected.
     public init?(bytes: some Sequence<UInt8>) {
-        let bytes = Array(bytes)
-        switch bytes.count {
-        case 4: self = .v4(bytes)
-        case 16: self = .v6(bytes)
+        var high: UInt64 = 0
+        var low: UInt64 = 0
+        var count = 0
+        for byte in bytes {
+            guard count < 16 else { return nil }
+            high = high << 8 | low >> 56
+            low = low << 8 | UInt64(byte)
+            count += 1
+        }
+        switch count {
+        case 4: self.init(ipv4: UInt32(truncatingIfNeeded: low))
+        case 16: self.init(ipv6High: high, low: low)
         default: return nil
         }
     }
@@ -42,21 +87,9 @@ public enum IPAddress: Hashable, Sendable {
 // MARK: - Hashing
 
 extension IPAddress {
-    /// Feeds the address to the hasher as whole integers. Flow keys hash two
-    /// addresses several times per packet, and the synthesized version makes
-    /// one hasher call per byte.
     public func hash(into hasher: inout Hasher) {
-        bytes.withUnsafeBytes { raw in
-            switch raw.count {
-            case 4:
-                hasher.combine(raw.loadUnaligned(as: UInt32.self))
-            case 16:
-                hasher.combine(raw.loadUnaligned(as: UInt64.self))
-                hasher.combine(raw.loadUnaligned(fromByteOffset: 8, as: UInt64.self))
-            default:
-                hasher.combine(bytes: raw)
-            }
-        }
+        if isIPv6 { hasher.combine(high) }
+        hasher.combine(low)
     }
 }
 
@@ -67,10 +100,8 @@ extension IPAddress: Comparable {
     /// first) — the same rule SwiftPacket's `Endpoint` uses to canonicalize
     /// flows, so both layers agree on which endpoint is "lower".
     public static func < (lhs: IPAddress, rhs: IPAddress) -> Bool {
-        let a = lhs.bytes, b = rhs.bytes
-        if a.count != b.count { return a.count < b.count }
-        for index in a.indices where a[index] != b[index] { return a[index] < b[index] }
-        return false
+        if lhs.isIPv6 != rhs.isIPv6 { return rhs.isIPv6 }
+        return lhs.high != rhs.high ? lhs.high < rhs.high : lhs.low < rhs.low
     }
 }
 
@@ -81,9 +112,9 @@ extension IPAddress: CustomStringConvertible, LosslessStringConvertible {
     /// compression and embedded IPv4 like `::ffff:10.0.0.2`).
     public init?(_ description: String) {
         if let v4 = Self.parseIPv4(description) {
-            self = .v4(v4)
+            self = IPAddress(bytes: v4)!
         } else if let v6 = Self.parseIPv6(description) {
-            self = .v6(v6)
+            self = IPAddress(bytes: v6)!
         } else {
             return nil
         }
@@ -92,11 +123,27 @@ extension IPAddress: CustomStringConvertible, LosslessStringConvertible {
     /// Dotted-quad for IPv4; canonical RFC 5952 text for IPv6 (lowercase hex,
     /// no leading zeros, longest zero run compressed to `::`).
     public var description: String {
-        switch self {
-        case .v4(let b):
-            return b.map(String.init).joined(separator: ".")
-        case .v6(let b):
-            return Self.formatIPv6(b)
+        guard !isIPv6 else { return Self.formatIPv6(high: high, low: low) }
+        return String(unsafeUninitializedCapacity: 15) { buffer in
+            var count = 0
+            for shift in [24, 16, 8, 0] as [UInt64] {
+                let byte = UInt8(truncatingIfNeeded: low >> shift)
+                if byte >= 100 {
+                    buffer[count] = 0x30 + byte / 100
+                    count += 1
+                }
+                if byte >= 10 {
+                    buffer[count] = 0x30 + byte / 10 % 10
+                    count += 1
+                }
+                buffer[count] = 0x30 + byte % 10
+                count += 1
+                if shift > 0 {
+                    buffer[count] = 0x2E
+                    count += 1
+                }
+            }
+            return count
         }
     }
 
@@ -177,42 +224,49 @@ extension IPAddress: CustomStringConvertible, LosslessStringConvertible {
 
     /// RFC 5952 canonical form: lowercase hex, no leading zeros, the longest
     /// run of two-or-more zero groups compressed to `::` (leftmost on ties).
-    private static func formatIPv6(_ bytes: [UInt8]) -> String {
-        var groups: [UInt16] = []
-        groups.reserveCapacity(8)
-        for i in stride(from: 0, to: 16, by: 2) {
-            groups.append(UInt16(bytes[i]) << 8 | UInt16(bytes[i + 1]))
+    private static func formatIPv6(high: UInt64, low: UInt64) -> String {
+        func group(_ index: Int) -> UInt64 {
+            (index < 4 ? high : low) >> UInt64(48 - 16 * (index & 3)) & 0xFFFF
         }
 
         // Find the longest run of zero groups (length >= 2).
-        var bestStart = -1, bestLength = 0
-        var start = -1, length = 0
-        for (index, group) in groups.enumerated() {
-            if group == 0 {
-                if start < 0 { start = index }
-                length += 1
-                if length > bestLength { bestStart = start; bestLength = length }
-            } else {
-                start = -1
-                length = 0
+        var bestStart = 8, bestLength = 1
+        var length = 0
+        for index in 0..<8 {
+            length = group(index) == 0 ? length + 1 : 0
+            if length > bestLength {
+                bestLength = length
+                bestStart = index + 1 - length
             }
         }
-        if bestLength < 2 { bestStart = -1 }
 
-        var parts: [String] = []
-        var index = 0
-        while index < 8 {
-            if index == bestStart {
-                parts.append("")
-                if index == 0 { parts.append("") }  // leading "::"
-                index += bestLength
-                if index == 8 { parts.append("") }  // trailing "::"
-                continue
+        return String(unsafeUninitializedCapacity: 39) { buffer in
+            var count = 0
+            func put(_ byte: UInt8) {
+                buffer[count] = byte
+                count += 1
             }
-            parts.append(String(groups[index], radix: 16))
-            index += 1
+            var index = 0
+            while index < 8 {
+                if index == bestStart {
+                    put(0x3A)
+                    if index == 0 { put(0x3A) }
+                    index += bestLength
+                    continue
+                }
+                let value = group(index)
+                var shift: UInt64 = value > 0xFFF ? 12 : value > 0xFF ? 8 : value > 0xF ? 4 : 0
+                while true {
+                    let digit = UInt8(truncatingIfNeeded: value >> shift & 0xF)
+                    put(digit < 10 ? 0x30 + digit : 0x57 + digit)
+                    if shift == 0 { break }
+                    shift -= 4
+                }
+                index += 1
+                if index < 8 { put(0x3A) }
+            }
+            return count
         }
-        return parts.joined(separator: ":")
     }
 }
 
