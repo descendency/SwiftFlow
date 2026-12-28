@@ -3,6 +3,13 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## 0.8.1
+
+### Fixed
+- `AnalyzerRegistry.observe(_:at:)` copied its table of connections for every
+  event since 0.7.0. This affected only code that feeds a registry itself, and
+  not the engine.
+
 ## 0.8.0
 
 ### Performance

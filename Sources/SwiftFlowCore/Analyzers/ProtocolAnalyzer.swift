@@ -154,14 +154,19 @@ public struct AnalyzerRegistry: Sendable {
             count(connections[id], by: 1)
             return []
         }
-        // In place: copying the analyzer out would copy its buffers.
         guard let index = connections.index(forKey: id) else { return [] }
-        count(connections.values[index], by: -1)
-        let transactions = advance(&connections.values[index], of: id, with: streamEvent, at: now)
+        // Taken out of the dictionary: `advance` reads this registry, and
+        // changing an entry meanwhile would copy the whole dictionary. The
+        // swap leaves one reference to the analyzer's buffers.
+        var analysis = ConnectionAnalysis()
+        swap(&analysis, &connections.values[index])
+        count(analysis, by: -1)
+        let transactions = advance(&analysis, of: id, with: streamEvent, at: now)
         if case .closed = streamEvent {
             connections.remove(at: index)
         } else {
-            count(connections.values[index], by: 1)
+            count(analysis, by: 1)
+            swap(&analysis, &connections.values[index])
         }
         return transactions
     }
