@@ -24,19 +24,33 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer {
         let sql: String
         let start: Duration
         let bytesOut: Int
+        /// Which run of messages up to a Sync this belongs to. An error makes
+        /// the server skip the rest of the run.
+        let run: Int
     }
+
+    private enum Encryption: Sendable { case tls, gss }
 
     private let id: TCPConnectionID
     private let keyLog: SSLKeyLog?
-    private var clientBuffer = ByteQueue()
-    private var serverBuffer = ByteQueue()
-    private var awaitingSSLReply = false
+    private var client = FrameStream(headerBytes: 5)
+    private var server = FrameStream(headerBytes: 5)
+    /// What the client asked for in place of a startup message.
+    private var requestedEncryption: Encryption?
     private var startupDone = false
+    /// Nothing more to read: a cancel request, or GSSAPI encryption.
+    private var isOpaque = false
     private var dbUser: String?
     private var dbName: String?
-    private var pending: [PendingQuery] = []
+    private var pending = ReplyQueue<PendingQuery>(capacity: 256)
+    private var clientRun = 0
+    private var serverRun = -1
+    /// The simple query being answered is reported; what else it returns
+    /// belongs to its other statements.
+    private var isQueryReported = false
+    /// The server is past the Parse messages and answers a Bind or Execute.
+    private var isExecuting = false
     private var upgradedTLS: TLSConnectionAnalyzer?
-    private let maxBufferBytes = 1_048_576
 
     public init(connection: TCPConnectionID) {
         self.id = connection
@@ -53,131 +67,225 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer {
         at now: Duration
     ) -> [Transaction] {
         if let events = upgradedTLS?.handle(event, at: now) { return events }
+        if isOpaque { return [] }
 
         switch event {
         case .data(.clientToServer, let data):
-            clientBuffer.append(data)
-            if clientBuffer.count > maxBufferBytes {
-                clientBuffer.removeAll()
-                return []
-            }
-            drainClient(at: now)
-            return []
+            client.append(data)
+            return drainClient(at: now)
 
         case .data(.serverToClient, let data):
-            serverBuffer.append(data)
-            if serverBuffer.count > maxBufferBytes {
-                serverBuffer.removeAll()
-                return []
-            }
+            server.append(data)
             return drainServer(at: now)
 
-        case .gap(.clientToServer, _):
-            clientBuffer.removeAll()
+        case .gap(.clientToServer, let length):
+            client.lose(length)
             return []
-        case .gap(.serverToClient, _):
-            serverBuffer.removeAll()
-            return []
-        case .closed:
-            let out = pending.map { q in
-                makeTransaction(query: q, response: nil, errorText: nil, bytesIn: 0, at: now)
+        case .gap(.serverToClient, let length):
+            server.lose(length)
+            isQueryReported = false
+            isExecuting = false
+            var out = unanswered(at: now)
+            if requestedEncryption != nil {
+                // What the client does next shows which answer was lost.
+                requestedEncryption = nil
+                out += drainClient(at: now)
             }
-            pending.removeAll()
             return out
+        case .closed:
+            return unanswered(at: now)
         }
     }
 
-    private mutating func drainClient(at now: Duration) {
-        while !clientBuffer.isEmpty {
-            if !startupDone {
-                if awaitingSSLReply { break }
-                guard let msg = PostgreSQLFramer.parseStartup(clientBuffer.unread) else { break }
-                clientBuffer.removeFirst(msg.bytesConsumed)
-                switch msg {
-                case .sslRequest:
-                    awaitingSSLReply = true
-                    return
-                case let .startup(_, _, params, _):
-                    dbUser = params["user"]
-                    dbName = params["database"] ?? dbUser
-                    startupDone = true
-                default:
-                    startupDone = true
-                }
-                continue
-            }
+    private mutating func unanswered(at now: Duration) -> [Transaction] {
+        pending.removeAll().filter { !$0.sql.isEmpty }.map { q in
+            makeTransaction(query: q, response: nil, errorText: nil, bytesIn: 0, at: now)
+        }
+    }
 
-            guard let msg = PostgreSQLFramer.parseMessage(clientBuffer.unread) else { break }
-            clientBuffer.removeFirst(msg.bytesConsumed)
-            switch msg {
-            case let .query(sql, consumed):
-                if pending.count < 256 {
-                    pending.append(
-                        PendingQuery(isParse: false, sql: sql, start: now, bytesOut: consumed))
-                }
-            case let .parse(_, sql, consumed):
-                if !sql.isEmpty && pending.count < 256 {
-                    pending.append(
-                        PendingQuery(isParse: true, sql: sql, start: now, bytesOut: consumed))
-                }
+    private mutating func upgradeToTLS(at now: Duration) -> [Transaction] {
+        var out: [Transaction] = []
+        upgradedTLS = .takingOver(
+            id, keyLog: keyLog, client: &client.buffer, server: &server.buffer,
+            at: now, into: &out)
+        return out
+    }
+
+    /// The type and body length of the message at the front, or `nil` if it
+    /// is not one that `types` includes.
+    private static func header(_ bytes: Data, types: Set<UInt8>) -> FrameStream.Header? {
+        let b = bytes.startIndex
+        let length =
+            Int(bytes[b + 1]) << 24 | Int(bytes[b + 2]) << 16
+            | Int(bytes[b + 3]) << 8 | Int(bytes[b + 4])
+        guard length >= 4, length <= 1 << 30, types.contains(bytes[b]) else { return nil }
+        return .init(type: bytes[b], bodyBytes: length - 4)
+    }
+
+    private static let clientTypes = Set("BCDEFHPQSXcdfp".utf8)
+    private static let serverTypes = Set("123ACDEGHIKNRSTVWZcdnstv".utf8)
+
+    /// Reads what comes before the first regular message. Returns `nil` when
+    /// more data is needed.
+    private mutating func readStartup(at now: Duration) -> [Transaction]? {
+        let bytes = client.buffer.unread
+        let b = bytes.startIndex
+        guard let first = bytes.first else { return nil }
+        if first == 0x16 { return upgradeToTLS(at: now) }  // TLS without asking first
+        guard first == 0 else {
+            startupDone = true  // the capture began later
+            client.isAligned = false
+            return []
+        }
+        guard bytes.count >= 8 else { return nil }
+        let length = Int(bytes[b + 1]) << 16 | Int(bytes[b + 2]) << 8 | Int(bytes[b + 3])
+        guard (8...65_536).contains(length) else {
+            startupDone = true
+            client.isAligned = false
+            return []
+        }
+        guard bytes.count >= length else { return nil }
+        let code =
+            UInt32(bytes[b + 4]) << 24 | UInt32(bytes[b + 5]) << 16
+            | UInt32(bytes[b + 6]) << 8 | UInt32(bytes[b + 7])
+        var message = Data(bytes.prefix(length))
+        client.buffer.removeFirst(length)
+        switch code {
+        case 80_877_102: isOpaque = true
+        case 80_877_103: requestedEncryption = .tls
+        case 80_877_104: requestedEncryption = .gss
+        default:
+            startupDone = true
+            guard code >> 16 == 3 else { break }
+            // SwiftPacket reads version 3.0; later minor versions look the same.
+            message[6] = 0
+            message[7] = 0
+            if case let .startup(_, _, parameters, _)? = PostgreSQLFramer.parseStartup(message) {
+                dbUser = parameters["user"]
+                dbName = parameters["database"] ?? dbUser
+            }
+        }
+        return []
+    }
+
+    private mutating func drainClient(at now: Duration) -> [Transaction] {
+        while !startupDone {
+            guard requestedEncryption == nil, !isOpaque, upgradedTLS == nil,
+                let out = readStartup(at: now)
+            else { return [] }
+            if !out.isEmpty || upgradedTLS != nil { return out }
+        }
+
+        while let frame = client.next(
+            header: { Self.header($0, types: Self.clientTypes) },
+            wanted: { $0.type == UInt8(ascii: "Q") || $0.type == UInt8(ascii: "P") ? .max : 0 })
+        {
+            switch frame.type {
+            case UInt8(ascii: "Q"):
+                pending.append(
+                    PendingQuery(
+                        isParse: false, sql: Self.text(frame.body), start: now,
+                        bytesOut: frame.bytes, run: clientRun))
+                clientRun += 1
+            case UInt8(ascii: "P"):
+                // Statement name, then the SQL.
+                let sql = frame.body.firstIndex(of: 0).map { frame.body[($0 + 1)...] } ?? Data()
+                pending.append(
+                    PendingQuery(
+                        isParse: true, sql: Self.text(sql), start: now,
+                        bytesOut: frame.bytes, run: clientRun))
+            case UInt8(ascii: "S"):
+                clientRun += 1
             default:
                 break
             }
         }
+        return []
+    }
+
+    /// The bytes up to the first NUL.
+    private static func text(_ bytes: Data) -> String {
+        String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
     }
 
     private mutating func drainServer(at now: Duration) -> [Transaction] {
         var out: [Transaction] = []
-        while !serverBuffer.isEmpty {
-            if awaitingSSLReply {
-                let replyByte = serverBuffer.unread.first
-                serverBuffer.removeFirst(1)
-                awaitingSSLReply = false
-                if replyByte == UInt8(ascii: "S") {
-                    upgradedTLS = .takingOver(
-                        id, keyLog: keyLog, client: &clientBuffer, server: &serverBuffer,
-                        at: now, into: &out)
-                    return out
-                }
-                // 'N': server declined SSL; client proceeds with cleartext StartupMessage.
-                drainClient(at: now)
-                continue
+        if let encryption = requestedEncryption, let reply = server.buffer.unread.first {
+            requestedEncryption = nil
+            if reply == UInt8(ascii: "S") || reply == UInt8(ascii: "G") || reply == UInt8(ascii: "N") {
+                server.buffer.removeFirst(1)
             }
+            switch (encryption, reply) {
+            case (.tls, UInt8(ascii: "S")):
+                return upgradeToTLS(at: now)
+            case (.gss, UInt8(ascii: "G")):
+                isOpaque = true
+                return []
+            default:
+                // Declined; the client goes on in cleartext.
+                out += drainClient(at: now)
+            }
+        }
 
-            guard let msg = PostgreSQLFramer.parseMessage(serverBuffer.unread) else { break }
-            serverBuffer.removeFirst(msg.bytesConsumed)
-
-            switch msg {
-            case let .errorResponse(fields, consumed):
-                let severity = fields["S"] ?? "ERROR"
-                let message = fields["M"] ?? fields["C"] ?? "error"
-                let text = "\(severity): \(message)"
-                if !pending.isEmpty {
-                    let q = pending.removeFirst()
-                    out.append(makeTransaction(query: q, response: nil, errorText: text, bytesIn: consumed, at: now))
-                }
-            case let .other(type, payload, consumed):
-                // 'C' = CommandComplete (NUL-terminated tag e.g. "SELECT 1"), 'I' = EmptyQueryResponse,
-                // '1' = ParseComplete.
-                if type == UInt8(ascii: "C") || type == UInt8(ascii: "I") || type == UInt8(ascii: "1") {
-                    // The server answers in order. A completion of the other
-                    // kind belongs to a message we do not track (Execute).
-                    guard let first = pending.first,
-                        first.isParse == (type == UInt8(ascii: "1"))
-                    else { continue }
-                    let q = pending.removeFirst()
-                    let tagBytes = payload.last == 0 ? payload.dropLast() : payload
-                    let tag =
-                        type == UInt8(ascii: "1")
-                        ? "ParseComplete"
-                        : (tagBytes.isEmpty ? "OK" : String(decoding: tagBytes, as: UTF8.self))
-                    out.append(makeTransaction(query: q, response: tag, errorText: nil, bytesIn: consumed, at: now))
+        while let frame = server.next(
+            header: { Self.header($0, types: Self.serverTypes) },
+            wanted: { "CE".utf8.contains($0.type) ? 65_536 : 0 })
+        {
+            switch frame.type {
+            case UInt8(ascii: "E"):
+                // Otherwise a later statement of a query, or an Execute, failed.
+                guard !isQueryReported, !isExecuting, let q = pending.removeFirst() else { break }
+                serverRun = q.run
+                isQueryReported = !q.isParse
+                guard !q.sql.isEmpty else { break }
+                out.append(
+                    makeTransaction(
+                        query: q, response: nil, errorText: Self.errorText(frame),
+                        bytesIn: frame.bytes, at: now))
+            case UInt8(ascii: "C"), UInt8(ascii: "I"), UInt8(ascii: "1"):
+                // The server answers in order. A completion of the other kind
+                // belongs to a message we do not track (Execute).
+                let isParse = frame.type == UInt8(ascii: "1")
+                guard isParse || !(isQueryReported || isExecuting),
+                    pending.first?.isParse == isParse, let q = pending.removeFirst()
+                else { break }
+                serverRun = q.run
+                isExecuting = false
+                isQueryReported = !isParse
+                guard !q.sql.isEmpty else { break }
+                let tag = isParse ? "ParseComplete" : Self.text(frame.body)
+                out.append(
+                    makeTransaction(
+                        query: q, response: tag.isEmpty ? "OK" : tag, errorText: nil,
+                        bytesIn: frame.bytes, at: now))
+            case UInt8(ascii: "2"):  // BindComplete
+                isExecuting = true
+            case UInt8(ascii: "Z"):
+                // Ready for the next run: what is left of this one was skipped.
+                isQueryReported = false
+                isExecuting = false
+                while let skipped = pending.first, skipped.run <= serverRun {
+                    _ = pending.removeFirst()
+                    guard !skipped.sql.isEmpty else { continue }
+                    out.append(
+                        makeTransaction(
+                            query: skipped, response: nil, errorText: nil, bytesIn: 0, at: now))
                 }
             default:
                 break
             }
         }
         return out
+    }
+
+    private static func errorText(_ frame: FrameStream.Frame) -> String {
+        var fields: [UInt8: String] = [:]
+        for field in frame.body.split(separator: 0) {
+            fields[field[field.startIndex]] = String(decoding: field.dropFirst(), as: UTF8.self)
+        }
+        let severity = fields[UInt8(ascii: "S")] ?? "ERROR"
+        let message = fields[UInt8(ascii: "M")] ?? fields[UInt8(ascii: "C")] ?? "error"
+        return "\(severity): \(message)"
     }
 
     private func makeTransaction(
@@ -225,88 +333,236 @@ public struct MySQLConnectionAnalyzer: ProtocolAnalyzer {
         let bytesOut: Int
     }
 
+    private enum Capability {
+        static let connectWithCompression: UInt32 = 1 << 5
+        static let ssl: UInt32 = 1 << 11
+        static let zstdCompression: UInt32 = 1 << 26
+        static let queryAttributes: UInt32 = 1 << 27
+    }
+
     private let id: TCPConnectionID
-    private var clientBuffer = ByteQueue()
-    private var serverBuffer = ByteQueue()
+    private let keyLog: SSLKeyLog?
+    private var client = FrameStream(headerBytes: 4, isAligned: false)
+    private var server = FrameStream(headerBytes: 4, isAligned: false)
     private var serverVersion: String?
+    /// What both sides support; `nil` until each has said so.
+    private var serverCapabilities: UInt32?
+    private var clientCapabilities: UInt32?
     private var username: String?
     private var database: String?
-    private var handshakeComplete = false
-    private var pending: [PendingQuery] = []
-    private let maxBufferBytes = 1_048_576
+    /// The server asked for a local file; the reply comes after it.
+    private var isUploading = false
+    /// Both sides compress from here on.
+    private var isOpaque = false
+    private var pending = ReplyQueue<PendingQuery>(capacity: 256)
+    private var upgradedTLS: TLSConnectionAnalyzer?
 
     public init(connection: TCPConnectionID) {
+        self.init(connection: connection, keyLog: nil)
+    }
+
+    public init(connection: TCPConnectionID, keyLog: SSLKeyLog?) {
         self.id = connection
+        self.keyLog = keyLog
     }
 
     public mutating func handle(
         _ event: ConnectionStreamEvent,
         at now: Duration
     ) -> [Transaction] {
+        if let events = upgradedTLS?.handle(event, at: now) { return events }
+        if isOpaque { return [] }
+
         switch event {
         case .data(.clientToServer, let data):
-            clientBuffer.append(data)
-            if clientBuffer.count > maxBufferBytes {
-                clientBuffer.removeAll()
-                return []
-            }
-            while let pkt = MySQLPacket.parse(clientBuffer.unread) {
-                clientBuffer.removeFirst(pkt.bytesConsumed)
-                if !handshakeComplete, let resp = pkt.parseHandshakeResponse() {
-                    username = resp.username
-                    database = resp.database
-                    handshakeComplete = true
-                } else if let sql = pkt.comQuerySQL {
-                    handshakeComplete = true
-                    if pending.count < 256 {
-                        pending.append(PendingQuery(sql: sql, start: now, bytesOut: pkt.bytesConsumed))
-                    }
+            client.append(data)
+            return drainClient(at: now)
+        case .data(.serverToClient, let data):
+            server.append(data)
+            return drainServer(at: now)
+        case .gap(.clientToServer, let length):
+            client.lose(length)
+            return []
+        case .gap(.serverToClient, let length):
+            server.lose(length)
+            isUploading = false
+            return unanswered(at: now)
+        case .closed:
+            return unanswered(at: now)
+        }
+    }
+
+    private mutating func unanswered(at now: Duration) -> [Transaction] {
+        pending.removeAll().map { q in
+            makeTransaction(query: q, response: nil, errorText: nil, bytesIn: 0, at: now)
+        }
+    }
+
+    /// The sequence number and payload length of the packet at the front.
+    private static func header(_ bytes: Data) -> FrameStream.Header {
+        let b = bytes.startIndex
+        return .init(
+            type: bytes[b + 3],
+            bodyBytes: Int(bytes[b]) | Int(bytes[b + 1]) << 8 | Int(bytes[b + 2]) << 16)
+    }
+
+    private mutating func drainClient(at now: Duration) -> [Transaction] {
+        let isConnecting = clientCapabilities == nil
+        while let frame = client.next(
+            header: { bytes in
+                let header = Self.header(bytes)
+                // A command starts a new sequence; only the login does not.
+                guard header.type != 0 || header.bodyBytes > 0 else { return nil }
+                return header
+            },
+            starts: { header, first in
+                header.type == 0 ? (first ?? 0xFF) <= 0x20 : isConnecting && header.bodyBytes >= 32
+            },
+            wanted: { header in header.type == 0 || isConnecting ? .max : 0 })
+        {
+            if frame.type == 0 {
+                guard frame.body.first == 0x03 else { continue }  // COM_QUERY
+                clientCapabilities = clientCapabilities ?? 0
+                pending.append(
+                    PendingQuery(sql: statement(frame.body.dropFirst()), start: now, bytesOut: frame.bytes))
+            } else if clientCapabilities == nil, frame.body.count >= 32 {
+                let b = frame.body.startIndex
+                let capabilities = (0..<4).reduce(UInt32(0)) {
+                    $0 | UInt32(frame.body[b + $1]) << (8 * UInt32($1))
+                }
+                if frame.body.count == 32, capabilities & Capability.ssl != 0 {
+                    var out: [Transaction] = []
+                    upgradedTLS = .takingOver(
+                        id, keyLog: keyLog, client: &client.buffer, server: &server.buffer,
+                        at: now, into: &out)
+                    return out
+                }
+                clientCapabilities = capabilities
+                let length = frame.body.count
+                let header = Data([
+                    UInt8(length & 0xFF), UInt8(length >> 8 & 0xFF), UInt8(length >> 16 & 0xFF),
+                    frame.type,
+                ])
+                if let response = MySQLPacket.parse(header + frame.body)?.parseHandshakeResponse() {
+                    username = response.username
+                    database = response.database
+                }
+                let compression = Capability.connectWithCompression | Capability.zstdCompression
+                if capabilities & (serverCapabilities ?? .max) & compression != 0 {
+                    isOpaque = true
+                    return []
                 }
             }
-            return []
+        }
+        return []
+    }
 
-        case .data(.serverToClient, let data):
-            serverBuffer.append(data)
-            if serverBuffer.count > maxBufferBytes {
-                serverBuffer.removeAll()
-                return []
+    /// The SQL of a COM_QUERY, past the attributes that MySQL 8 clients put
+    /// before it.
+    private func statement(_ body: Data) -> String {
+        var rest = body
+        // SQL never starts with a NUL, so that is an attribute count of zero.
+        let mayHaveAttributes =
+            (clientCapabilities ?? 0) & (serverCapabilities ?? .max) & Capability.queryAttributes != 0
+            || body.first == 0
+        if mayHaveAttributes, let start = Self.skipAttributes(body) { rest = body[start...] }
+        return String(decoding: rest, as: UTF8.self)
+    }
+
+    /// Returns where the SQL starts, or `nil` if the attributes do not parse.
+    private static func skipAttributes(_ body: Data) -> Data.Index? {
+        var index = body.startIndex
+        func skip(_ count: Int) -> Bool {
+            guard count >= 0, count <= body.endIndex - index else { return false }
+            index += count
+            return true
+        }
+        func number() -> Int? {
+            guard index < body.endIndex else { return nil }
+            let first = body[index]
+            index += 1
+            let width: Int
+            switch first {
+            case 0xFC: width = 2
+            case 0xFD: width = 3
+            case 0xFE: width = 8
+            default: return Int(first)
             }
-            var out: [Transaction] = []
-            while let pkt = MySQLPacket.parse(serverBuffer.unread) {
-                serverBuffer.removeFirst(pkt.bytesConsumed)
-                if serverVersion == nil, let greeting = pkt.parseInitialHandshake() {
+            guard body.endIndex - index >= width, width < 8 || body[index + 7] < 0x80 else { return nil }
+            defer { index += width }
+            return (0..<width).reduce(0) { $0 | Int(body[index + $1]) << (8 * $1) }
+        }
+
+        guard let count = number(), number() != nil else { return nil }
+        guard count > 0 else { return index }
+        let nulls = index
+        guard count <= 65_535, skip((count + 7) / 8), skip(1) else { return nil }
+        var types: [UInt8] = []
+        for _ in 0..<count {
+            guard index < body.endIndex else { return nil }
+            types.append(body[index])
+            guard skip(2), let name = number(), skip(name) else { return nil }
+        }
+        for (position, type) in types.enumerated() {
+            if body[nulls + position / 8] >> (position % 8) & 1 == 1 { continue }
+            let length: Int?
+            switch type {
+            case 0x06: length = 0
+            case 0x01: length = 1
+            case 0x02, 0x0D: length = 2
+            case 0x03, 0x04, 0x09: length = 4
+            case 0x05, 0x08: length = 8
+            default: length = number()  // dates and strings carry their length
+            }
+            guard let length, skip(length) else { return nil }
+        }
+        return index
+    }
+
+    private mutating func drainServer(at now: Duration) -> [Transaction] {
+        var out: [Transaction] = []
+        while true {
+            let isWaiting = !pending.isEmpty
+            let isGreeting = serverVersion == nil
+            guard
+                let frame = server.next(
+                    header: { Self.header($0) },
+                    starts: { header, first in
+                        header.type == 1 && isWaiting || header.type == 0 && first == 0x0A && isGreeting
+                    },
+                    wanted: { isWaiting || isGreeting && $0.type == 0 ? 4096 : 0 })
+            else { return out }
+
+            if isGreeting, frame.type == 0, frame.bytes == frame.body.count + 4 {
+                let length = frame.body.count
+                let packet = Data([UInt8(length & 0xFF), UInt8(length >> 8), 0, 0]) + frame.body
+                if let greeting = MySQLPacket.parse(packet)?.parseInitialHandshake() {
                     serverVersion = greeting.serverVersion
+                    serverCapabilities = greeting.capabilities
                     continue
                 }
-                guard let first = pkt.payload.first else { continue }
-                guard !pending.isEmpty else { continue }
-                if first == 0x00 {  // OK packet
-                    let q = pending.removeFirst()
-                    out.append(makeTransaction(query: q, response: "OK", errorText: nil, bytesIn: pkt.bytesConsumed, at: now))
-                } else if first == 0xFF {  // ERR packet
-                    let q = pending.removeFirst()
-                    let errMsg = Self.parseErrorMessage(pkt.payload)
-                    out.append(makeTransaction(query: q, response: nil, errorText: errMsg, bytesIn: pkt.bytesConsumed, at: now))
-                } else if pkt.sequenceID == 1 {
-                    // First packet of a column-count resultset reply to COM_QUERY.
-                    let q = pending.removeFirst()
-                    out.append(makeTransaction(query: q, response: "RESULTSET", errorText: nil, bytesIn: pkt.bytesConsumed, at: now))
-                }
             }
-            return out
-
-        case .gap(.clientToServer, _):
-            clientBuffer.removeAll()
-            return []
-        case .gap(.serverToClient, _):
-            serverBuffer.removeAll()
-            return []
-        case .closed:
-            let out = pending.map { q in
-                makeTransaction(query: q, response: nil, errorText: nil, bytesIn: 0, at: now)
+            // A reply starts with sequence number 1. Later ones are rows, or
+            // the outcome of an upload.
+            guard isWaiting, frame.type == 1 || isUploading, let first = frame.body.first else {
+                continue
             }
-            pending.removeAll()
-            return out
+            if first == 0xFB, !isUploading {  // asks for a local file
+                isUploading = true
+                continue
+            }
+            isUploading = false
+            guard let q = pending.removeFirst() else { continue }
+            var response: String?
+            var errorText: String?
+            switch first {
+            case 0x00: response = "OK"
+            case 0xFF: errorText = Self.parseErrorMessage(frame.body)
+            default: response = "RESULTSET"  // starts with the column count
+            }
+            out.append(
+                makeTransaction(
+                    query: q, response: response, errorText: errorText, bytesIn: frame.bytes, at: now))
         }
     }
 
@@ -376,8 +632,13 @@ public struct RESPConnectionAnalyzer: ProtocolAnalyzer {
     private let id: TCPConnectionID
     private var clientBuffer = ByteQueue()
     private var serverBuffer = ByteQueue()
-    private var pending: [PendingCommand] = []
-    private let maxBufferBytes = 1_048_576
+    private var commands = RESPReader(readsCommands: true, textLimit: 8192)
+    private var replies = RESPReader(readsCommands: false, textLimit: 128)
+    /// Bytes were lost or made no sense, so reading resumes only at a
+    /// delivery that looks like the start of a value.
+    private var clientLost = false
+    private var serverLost = false
+    private var pending = ReplyQueue<PendingCommand>(capacity: 512)
 
     public init(connection: TCPConnectionID) {
         self.id = connection
@@ -389,119 +650,160 @@ public struct RESPConnectionAnalyzer: ProtocolAnalyzer {
     ) -> [Transaction] {
         switch event {
         case .data(.clientToServer, let data):
-            clientBuffer.append(data)
-            if clientBuffer.count > maxBufferBytes {
-                clientBuffer.removeAll()
-                return []
+            if clientLost {
+                guard let first = data.first, commands.canStart(with: first) else { return [] }
+                clientLost = false
             }
+            clientBuffer.append(data)
             while !clientBuffer.isEmpty {
-                switch RESPFramer.parse(clientBuffer.unread) {
+                switch commands.next(in: &clientBuffer) {
                 case .incomplete:
                     return []
                 case .malformed:
-                    clientBuffer.removeAll()
+                    loseClient()
                     return []
-                case let .value(val, consumed):
-                    clientBuffer.removeFirst(consumed)
-                    let text: String
-                    if let args = val.commandArguments, !args.isEmpty {
-                        // Redact AUTH password argument to avoid leaking credentials in query logs.
-                        if args[0].uppercased() == "AUTH" && args.count >= 2 {
-                            text = args.count == 2 ? "AUTH ***" : "AUTH \(args[1]) ***"
-                        } else {
-                            text = args.joined(separator: " ")
-                        }
-                    } else {
-                        text = Self.summarize(val)
-                    }
-                    if pending.count < 512 {
-                        pending.append(PendingCommand(summary: text, start: now, bytesOut: consumed))
-                    }
+                case .value(let value):
+                    // Redis does not answer an empty array.
+                    guard !value.arguments.isEmpty || value.text != "[0 items]" else { continue }
+                    pending.append(
+                        PendingCommand(
+                            summary: Self.summary(of: value), start: now, bytesOut: value.bytes))
                 }
             }
             return []
 
         case .data(.serverToClient, let data):
-            serverBuffer.append(data)
-            if serverBuffer.count > maxBufferBytes {
-                serverBuffer.removeAll()
-                return []
+            if serverLost {
+                guard let first = data.first, replies.canStart(with: first) else { return [] }
+                serverLost = false
             }
+            serverBuffer.append(data)
             var out: [Transaction] = []
             while !serverBuffer.isEmpty {
-                switch RESPFramer.parse(serverBuffer.unread) {
+                switch replies.next(in: &serverBuffer) {
                 case .incomplete:
                     return out
                 case .malformed:
-                    serverBuffer.removeAll()
-                    return out
-                case let .value(val, consumed):
-                    serverBuffer.removeFirst(consumed)
-                    let respText = Self.summarize(val)
-                    let isError: Bool
-                    if case .error = val { isError = true } else { isError = false }
-                    let cmd = pending.isEmpty ? nil : pending.removeFirst()
-                    var buffers: [TransactionField: [UInt8]] = [:]
-                    if let q = cmd?.summary { buffers[.dbQuery] = Array(q.utf8) }
-                    if isError { buffers[.dbError] = Array(respText.utf8) }
-                    let start = cmd?.start ?? now
-                    out.append(
-                        Transaction(
-                            type: "redis",
-                            transport: .tcp,
-                            client: id.client,
-                            server: id.server,
-                            start: start,
-                            latency: cmd != nil ? (now >= start ? now - start : .zero) : nil,
-                            status: cmd == nil ? .unmatched : (isError ? .error : .ok),
-                            query: cmd?.summary,
-                            response: respText,
-                            bytesOut: cmd?.bytesOut ?? 0,
-                            bytesIn: consumed,
-                            buffers: buffers))
+                    return out + loseServer()
+                case .value(let value):
+                    if value.isPush { continue }
+                    out.append(makeTransaction(pending.removeFirst(), reply: value, at: now))
                 }
             }
             return out
 
         case .gap(.clientToServer, _):
-            clientBuffer.removeAll()
+            loseClient()
             return []
         case .gap(.serverToClient, _):
-            serverBuffer.removeAll()
-            return []
+            return loseServer()
         case .closed:
-            let out = pending.map { cmd in
-                Transaction(
-                    type: "redis",
-                    transport: .tcp,
-                    client: id.client,
-                    server: id.server,
-                    start: cmd.start,
-                    latency: nil,
-                    status: .unanswered,
-                    query: cmd.summary,
-                    response: nil,
-                    bytesOut: cmd.bytesOut,
-                    bytesIn: 0,
-                    buffers: [.dbQuery: Array(cmd.summary.utf8)])
-            }
-            pending.removeAll()
-            return out
+            return unanswered()
         }
     }
 
-    private static func summarize(_ val: RESPValue) -> String {
-        switch val {
-        case let .simpleString(s): return s
-        case let .error(e): return e
-        case let .integer(n): return "\(n)"
-        case let .bulkString(d):
-            let s = String(decoding: d.prefix(128), as: UTF8.self)
-            return d.count > 128 ? "\(s)..." : s
-        case .null: return "(nil)"
-        case let .boolean(b): return b ? "true" : "false"
-        case let .double(d): return "\(d)"
-        case let .array(items): return "[\(items.count) items]"
+    private mutating func loseClient() {
+        clientBuffer.removeAll()
+        commands.reset()
+        clientLost = true
+    }
+
+    private mutating func loseServer() -> [Transaction] {
+        serverBuffer.removeAll()
+        replies.reset()
+        serverLost = true
+        return unanswered()
+    }
+
+    private mutating func unanswered() -> [Transaction] {
+        pending.removeAll().map { cmd in
+            Transaction(
+                type: "redis",
+                transport: .tcp,
+                client: id.client,
+                server: id.server,
+                start: cmd.start,
+                latency: nil,
+                status: .unanswered,
+                query: cmd.summary,
+                response: nil,
+                bytesOut: cmd.bytesOut,
+                bytesIn: 0,
+                buffers: [.dbQuery: Array(cmd.summary.utf8)])
         }
+    }
+
+    private func makeTransaction(
+        _ command: PendingCommand?, reply: RESPReader.Value, at now: Duration
+    ) -> Transaction {
+        var buffers: [TransactionField: [UInt8]] = [:]
+        if let command { buffers[.dbQuery] = Array(command.summary.utf8) }
+        if reply.isError { buffers[.dbError] = Array(reply.text.utf8) }
+        let start = command?.start ?? now
+        return Transaction(
+            type: "redis",
+            transport: .tcp,
+            client: id.client,
+            server: id.server,
+            start: start,
+            latency: command != nil ? max(.zero, now - start) : nil,
+            status: command == nil ? .unmatched : (reply.isError ? .error : .ok),
+            query: command?.summary,
+            response: reply.text,
+            bytesOut: command?.bytesOut ?? 0,
+            bytesIn: reply.bytes,
+            buffers: buffers)
+    }
+
+    private static func summary(of value: RESPReader.Value) -> String {
+        guard !value.arguments.isEmpty else { return value.text }
+        let text = redacted(value.arguments).joined(separator: " ")
+        return value.isTruncated && !text.hasSuffix("...") ? text + " ..." : text
+    }
+
+    /// The command with every password in it replaced by `***`.
+    private static func redacted(_ arguments: [String]) -> [String] {
+        // Few commands carry one, so look at the first letter before the name.
+        switch arguments[0].utf8.first.map({ $0 | 0x20 }) {
+        case UInt8(ascii: "a"), UInt8(ascii: "h"), UInt8(ascii: "c"), UInt8(ascii: "m"): break
+        default: return arguments
+        }
+        var arguments = arguments
+        func hide(_ index: Int) {
+            if arguments.indices.contains(index) { arguments[index] = "***" }
+        }
+        switch arguments[0].uppercased() {
+        case "AUTH":
+            // AUTH password, or AUTH user password.
+            if arguments.count > 3 { arguments.removeSubrange(3...) }
+            hide(arguments.count > 2 ? 2 : 1)
+        case "HELLO":
+            for index in arguments.indices where arguments[index].uppercased() == "AUTH" {
+                hide(index + 2)
+            }
+        case "CONFIG" where arguments.count > 2 && arguments[1].uppercased() == "SET":
+            for index in stride(from: 2, to: arguments.count, by: 2) {
+                let name = arguments[index].lowercased()
+                if name.contains("pass") || name.contains("auth") { hide(index + 1) }
+            }
+        case "ACL" where arguments.count > 2 && arguments[1].uppercased() == "SETUSER":
+            // Rules that add or remove a password or its hash.
+            for index in arguments.indices.dropFirst(3) {
+                if let kind = arguments[index].first, "><#!".contains(kind) {
+                    arguments[index] = "\(kind)***"
+                }
+            }
+        case "MIGRATE":
+            for index in arguments.indices.dropFirst(6) {
+                switch arguments[index].uppercased() {
+                case "AUTH": hide(index + 1)
+                case "AUTH2": hide(index + 2)
+                case "KEYS": return arguments
+                default: break
+                }
+            }
+        default: break
+        }
+        return arguments
     }
 }

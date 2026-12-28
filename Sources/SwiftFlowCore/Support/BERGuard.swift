@@ -44,7 +44,7 @@ extension LDAPMessage {
 /// The few steps of BER needed to look at one integer before parsing. Tags and
 /// lengths are read as leniently as SwiftPacket reads them, so nothing it
 /// accepts gets past.
-private enum BERGuard {
+enum BERGuard {
     enum Class: UInt8 { case universal, application, contextSpecific, privateUse }
 
     /// The element at the start of `data`; `nil` when it is incomplete.

@@ -122,23 +122,30 @@ public struct TCPReassembler: Sendable {
         _ segment: TCPSegmentView,
         at now: Date
     ) -> [TCPStreamEvent] {
+        observe(segment, hash: LRUMap<FlowKey, Connection>.hash(segment.key), at: now)
+    }
+
+    /// ``observe(_:at:)`` for a caller that has the key's hash already.
+    mutating func observe(
+        _ segment: TCPSegmentView, hash: UInt32, at now: Date
+    ) -> [TCPStreamEvent] {
         var events: [TCPStreamEvent] = []
         sweepIfDue(at: now, into: &events)
 
-        var outcome = receive(segment, at: now, into: &events)
+        var outcome = receive(segment, hash, at: now, into: &events)
         if case .superseded? = outcome {
-            connections.remove(segment.key)
+            connections.remove(segment.key, hash: hash)
             outcome = nil
-        } else if outcome == nil, isStraggler(segment, at: now) {
+        } else if outcome == nil, isStraggler(segment, hash, at: now) {
             return events
         }
         if outcome == nil {
-            open(segment, at: now, into: &events)
-            outcome = receive(segment, at: now, into: &events)
+            open(segment, hash, at: now, into: &events)
+            outcome = receive(segment, hash, at: now, into: &events)
         }
         if case .closed(let id, let sequence)? = outcome {
-            connections.remove(segment.key)
-            recordClosed(segment.key, id, sequence, at: now)
+            connections.remove(segment.key, hash: hash)
+            recordClosed(segment.key, hash, id, sequence, at: now)
         }
         return events
     }
@@ -147,12 +154,13 @@ public struct TCPReassembler: Sendable {
     /// is none. The connection is mutated in place so its out-of-order
     /// buffers are never copied.
     private mutating func receive(
-        _ segment: TCPSegmentView, at now: Date, into events: inout [TCPStreamEvent]
+        _ segment: TCPSegmentView, _ hash: UInt32, at now: Date,
+        into events: inout [TCPStreamEvent]
     ) -> Outcome? {
         let maxBuffer = configuration.maxBufferedBytesPerStream
         let overlapPolicy = configuration.overlapPolicy
         let isFromA = segment.source == segment.key.a
-        return connections.update(segment.key) { connection in
+        return connections.update(segment.key, hash: hash) { connection in
             if connection.sequence.startsNewConnection(
                 fromA: isFromA, sequence: segment.sequence,
                 syn: segment.syn, ack: segment.ack, rst: segment.rst)
@@ -193,9 +201,10 @@ public struct TCPReassembler: Sendable {
     }
 
     private mutating func open(
-        _ segment: TCPSegmentView, at now: Date, into events: inout [TCPStreamEvent]
+        _ segment: TCPSegmentView, _ hash: UInt32, at now: Date,
+        into events: inout [TCPStreamEvent]
     ) {
-        let previous = recentlyClosed.remove(segment.key)
+        let previous = recentlyClosed.remove(segment.key, hash: hash)
         if connections.count >= configuration.maxActiveConnections,
             var evicted = connections.popLRU()?.value
         {
@@ -210,15 +219,15 @@ public struct TCPReassembler: Sendable {
             let (client, server) = endpoints(for: segment)
             id = TCPConnectionID(client: client, server: server)
         }
-        connections.upsert(segment.key, value: Connection(id: id, lastActivity: now))
+        connections.upsert(segment.key, hash: hash, value: Connection(id: id, lastActivity: now))
         connectionsOpened += 1
         events.append(.opened(id))
     }
 
     /// Whether a segment with no tracked connection belongs to one that just
     /// closed, so it must not open a ghost connection.
-    private func isStraggler(_ segment: TCPSegmentView, at now: Date) -> Bool {
-        guard let closed = recentlyClosed[segment.key],
+    private func isStraggler(_ segment: TCPSegmentView, _ hash: UInt32, at now: Date) -> Bool {
+        guard let closed = recentlyClosed.value(for: segment.key, hash: hash),
             now.timeIntervalSince(closed.closedAt) <= closeLinger
         else { return false }
         return closed.sequence.isStraggler(
@@ -279,13 +288,14 @@ public struct TCPReassembler: Sendable {
     }
 
     private mutating func recordClosed(
-        _ key: FlowKey, _ id: TCPConnectionID, _ sequence: TCPSequenceTracker, at now: Date
+        _ key: FlowKey, _ hash: UInt32, _ id: TCPConnectionID, _ sequence: TCPSequenceTracker, at now: Date
     ) {
         guard closeLinger > 0 else { return }
         if recentlyClosed.count >= configuration.maxActiveConnections {
             _ = recentlyClosed.popLRU()
         }
-        recentlyClosed.upsert(key, value: ClosedConnection(id: id, sequence: sequence, closedAt: now))
+        recentlyClosed.upsert(
+            key, hash: hash, value: ClosedConnection(id: id, sequence: sequence, closedAt: now))
     }
 
     /// Assigns client/server from the handshake: the SYN (without ACK) sender

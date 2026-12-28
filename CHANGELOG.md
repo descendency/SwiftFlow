@@ -3,6 +3,54 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## 0.5.0
+
+### Added
+- `MySQLConnectionAnalyzer.init(connection:keyLog:)`, for decrypting MySQL
+  connections that switch to TLS.
+- FTP on unusual ports is recognized by its greeting.
+- Redis RESP3 replies, inline commands, and PostgreSQL protocol 3.2 are read.
+
+### Changed
+- LDAP writes are named (`MODIFY`, `ADD`, `DELETE`, `MODIFY_DN`, `COMPARE`)
+  and show their entry; they were `OP_6` and so on, without it.
+- A Redis argument over 8 KB is cut short in the transaction.
+
+### Performance
+- The LRU map behind the flow table, the reassembler, and the trackers is a
+  hash table of its own, and a packet's connection key is hashed once for all
+  of them. Together with the next item: 4 to 15% less time per packet.
+- A flow's Community ID is computed once, not again for every transaction.
+- Redis values are read once, however many segments they span, and large ones
+  are not buffered. PostgreSQL and MySQL rows are skipped without a copy.
+
+### Fixed
+- **Passwords:** Redis `HELLO ... AUTH`, `CONFIG SET requirepass` and
+  `masterauth`, `ACL SETUSER`, and `MIGRATE ... AUTH` put the password in the
+  transaction. So could SMTP and POP3 logins when a server reply was lost.
+- A lost server reply no longer shifts every later reply to the wrong command
+  (SMTP, POP3, FTP, PostgreSQL, MySQL, Redis, Kerberos). Neither do more
+  pipelined commands than are tracked.
+- PostgreSQL and MySQL resume after a gap, and messages over 1 MiB no longer
+  stop them.
+- PostgreSQL: statements skipped after an error are `.unanswered`, not paired
+  with later replies. GSSAPI requests no longer stop the analyzer.
+- MySQL: login packets are not taken for queries, query attributes are not part
+  of the statement, `LOAD DATA LOCAL` is answered by its outcome, and TLS and
+  compression are recognized.
+- SMTP: each command shows its own envelope when messages are pipelined.
+- IMAP: a literal the server refuses no longer swallows the next commands.
+- FTP: a file is named even when its data connection opens first, and a port
+  announced long ago no longer claims an unrelated connection.
+- SMB: users and shares are kept per session, warnings such as "no more files"
+  are not errors, reads and writes up to 8 MiB are carved, and larger messages
+  are skipped.
+- LDAP: failed writes and extended operations are errors, with the server's
+  message. A bind counts only once it succeeds, a SASL step is not an error,
+  and abandoned operations are reported.
+- Kerberos over UDP: a retransmitted request keeps its start time and does not
+  produce an `.unmatched` reply.
+
 ## 0.4.0
 
 ### Changed

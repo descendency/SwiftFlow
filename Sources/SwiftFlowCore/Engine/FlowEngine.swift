@@ -89,8 +89,9 @@ public struct FlowEngine: Sendable {
 
         init(_ flows: [Flow] = []) { self.flows = flows }
 
-        mutating func noteService(_ service: String, uid: String) {
-            guard !flows.isEmpty else { return }
+        /// Returns the flow's Community ID, `nil` when it is not here.
+        mutating func noteService(_ service: String, uid: String) -> String? {
+            guard !flows.isEmpty else { return nil }
             let index: Int?
             if flows.count <= 8 {
                 index = flows.firstIndex { $0.uid == uid }
@@ -101,7 +102,9 @@ public struct FlowEngine: Sendable {
                 }
                 index = indexByUID?[uid]
             }
-            if let index { flows[index] = flows[index].withService(service) }
+            guard let index else { return nil }
+            flows[index] = flows[index].withService(service)
+            return flows[index].communityID
         }
     }
 
@@ -160,8 +163,10 @@ public struct FlowEngine: Sendable {
             // flow record.
             var closedFlows = ClosedFlows()
             let identity = session.identity
+            // Every table that knows this packet's connection uses its key.
+            let hash = identity.map { LRUMap<FlowKey, Bool>.hash($0.key) } ?? 0
             if let identity, let sample = session.flowPacket(for: identity) {
-                closedFlows = ClosedFlows(flows.observe(sample))
+                closedFlows = ClosedFlows(flows.observe(sample, hash: hash))
             }
 
             if configuration.packetEvents, let identity {
@@ -169,7 +174,7 @@ public struct FlowEngine: Sendable {
             }
 
             if configuration.weirdDetection {
-                let packetUID = identity.flatMap { flows.uid(for: $0.key) }
+                let packetUID = identity.flatMap { flows.uid(for: $0.key, hash: hash) }
                 for var weird in session.weirds {
                     if weird.uid == nil { weird.uid = packetUID }
                     summary.weirds += 1
@@ -179,7 +184,7 @@ public struct FlowEngine: Sendable {
 
             // Paired DNS: query↔response correlated by transaction ID.
             if var sample = session.dnsSample(for: identity) {
-                sample.uid = flows.uid(for: sample.flowKey)
+                sample.uid = flows.uid(for: sample.flowKey, hash: hash)
                 for transaction in dnsTracker.observe(sample, at: time.offset) {
                     publishTransaction(
                         transaction, at: time, pendingClosedFlows: &closedFlows)
@@ -189,7 +194,7 @@ public struct FlowEngine: Sendable {
             // QUIC v1/v2 Initial handshakes (multi-datagram CRYPTO reassembly
             // + Server Initial decryption & JA4S/CYU correlation).
             if var sample = session.quicSample(for: identity) {
-                sample.uid = flows.uid(for: sample.flowKey)
+                sample.uid = flows.uid(for: sample.flowKey, hash: hash)
                 for transaction in quicTracker.observe(sample, at: time.offset) {
                     publishTransaction(
                         transaction, at: time, pendingClosedFlows: &closedFlows)
@@ -199,7 +204,7 @@ public struct FlowEngine: Sendable {
             // DTLS 1.0/1.2/1.3 handshakes (multi-datagram handshake reassembly,
             // d12/d13 JA4/JA4S, certificates, and alerts).
             if var sample = session.dtlsSample(for: identity) {
-                sample.uid = flows.uid(for: sample.flowKey)
+                sample.uid = flows.uid(for: sample.flowKey, hash: hash)
                 for transaction in dtlsTracker.observe(sample, at: time.offset) {
                     publishTransaction(
                         transaction, at: time, pendingClosedFlows: &closedFlows)
@@ -207,7 +212,7 @@ public struct FlowEngine: Sendable {
             }
 
             if let identity, let segment = session.tcpSegment(for: identity) {
-                for streamEvent in reassembler.observe(segment, at: time.wallClock) {
+                for streamEvent in reassembler.observe(segment, hash: hash, at: time.wallClock) {
                     process(streamEvent, at: time, pendingClosedFlows: &closedFlows)
                 }
             }
@@ -333,17 +338,21 @@ public struct FlowEngine: Sendable {
             let key = FlowKey(
                 transport: transaction.transport,
                 between: transaction.client, and: transaction.server)
+            let hash = LRUMap<FlowKey, Bool>.hash(key)
             var stamped = transaction
-            stamped.uid = uid ?? transaction.uid ?? flows.uid(for: key)
-            stamped.communityID = CommunityID.compute(
-                transport: transaction.transport,
-                source: transaction.client,
-                destination: transaction.server,
-                seed: configuration.flowTable.communityIDSeed)
+            stamped.uid = uid ?? transaction.uid ?? flows.uid(for: key, hash: hash)
             let service = FlowEngine.serviceName(for: transaction.type)
             if let uid = stamped.uid {
-                flows.noteService(service, for: key, uid: uid)
-                pendingClosedFlows.noteService(service, uid: uid)
+                stamped.communityID =
+                    pendingClosedFlows.noteService(service, uid: uid)
+                    ?? flows.noteService(service, for: key, hash: hash, uid: uid)
+            }
+            if stamped.communityID == nil {
+                stamped.communityID = CommunityID.compute(
+                    transport: transaction.transport,
+                    source: transaction.client,
+                    destination: transaction.server,
+                    seed: configuration.flowTable.communityIDSeed)
             }
             return stamped
         }

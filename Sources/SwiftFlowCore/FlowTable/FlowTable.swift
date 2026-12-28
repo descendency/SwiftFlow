@@ -81,6 +81,8 @@ public struct FlowTable {
         // VLAN IDs & outer tunnel provenance from the first packet.
         var vlanIDs: [UInt16] = []
         var tunnel: TunnelInfo?
+        /// Kept once a transaction has needed it.
+        var communityID: String?
     }
 
     private struct ClosedFlow {
@@ -130,7 +132,11 @@ public struct FlowTable {
 
     /// The UID assigned to a flow, if currently active or recently closed.
     public func uid(for key: FlowKey) -> String? {
-        flows.read(key) { $0.uid } ?? recentlyClosed.read(key) { $0.uid }
+        uid(for: key, hash: LRUMap<FlowKey, Entry>.hash(key))
+    }
+
+    func uid(for key: FlowKey, hash: UInt32) -> String? {
+        flows.read(key, hash: hash) { $0.uid } ?? recentlyClosed.read(key, hash: hash) { $0.uid }
     }
 
     /// Records an analyzer-derived service (e.g. `http`, `ssl`) on an open
@@ -141,9 +147,32 @@ public struct FlowTable {
     }
 
     /// ``noteService(_:for:)`` for the flow with this exact UID, leaving a
-    /// newer flow on the same key alone.
-    mutating func noteService(_ service: String, for key: FlowKey, uid: String) {
-        flows.modify(key) { if $0.uid == uid { $0.service = service } }
+    /// newer flow on the same key alone. Returns the flow's Community ID,
+    /// `nil` when it is not open.
+    mutating func noteService(
+        _ service: String, for key: FlowKey, hash: UInt32, uid: String
+    ) -> String? {
+        let seed = configuration.communityIDSeed
+        var communityID: String?
+        flows.modify(key, hash: hash) { entry in
+            guard entry.uid == uid else { return }
+            entry.service = service
+            if entry.communityID == nil {
+                entry.communityID = Self.communityID(of: entry, seed: seed)
+            }
+            communityID = entry.communityID
+        }
+        return communityID
+    }
+
+    private static func communityID(of entry: Entry, seed: UInt16) -> String? {
+        CommunityID.compute(
+            transport: entry.transport,
+            source: entry.initiator,
+            destination: entry.responder,
+            icmpType: entry.icmpType,
+            icmpCode: entry.icmpCode,
+            seed: seed)
     }
 
     /// Accounts for one packet. Returns records that became due: any flows
@@ -152,23 +181,28 @@ public struct FlowTable {
     /// number on an open TCP flow also ends it: the packet belongs to the
     /// next connection on the same 4-tuple.
     public mutating func observe(_ packet: FlowPacket) -> [Flow] {
+        observe(packet, hash: LRUMap<FlowKey, Entry>.hash(packet.key))
+    }
+
+    /// ``observe(_:)`` for a caller that has the key's hash already.
+    mutating func observe(_ packet: FlowPacket, hash: UInt32) -> [Flow] {
         var emitted = expireIfDue(before: packet.timestamp)
         let isFromA = packet.source == packet.key.a
 
-        var outcome = account(packet, fromA: isFromA)
+        var outcome = account(packet, hash, fromA: isFromA)
         if case .superseded? = outcome {
-            if let entry = flows.remove(packet.key) { emitted.append(record(for: entry)) }
+            if let entry = flows.remove(packet.key, hash: hash) { emitted.append(record(for: entry)) }
             outcome = nil
-        } else if outcome == nil, isStraggler(packet, fromA: isFromA) {
+        } else if outcome == nil, isStraggler(packet, hash, fromA: isFromA) {
             return emitted
         }
         if outcome == nil {
-            if let evicted = open(packet) { emitted.append(record(for: evicted)) }
-            outcome = account(packet, fromA: isFromA)
+            if let evicted = open(packet, hash) { emitted.append(record(for: evicted)) }
+            outcome = account(packet, hash, fromA: isFromA)
         }
-        if case .terminated? = outcome, let entry = flows.remove(packet.key) {
+        if case .terminated? = outcome, let entry = flows.remove(packet.key, hash: hash) {
             recordClosed(
-                key: packet.key, uid: entry.uid, initiator: entry.initiator,
+                key: packet.key, hash: hash, uid: entry.uid, initiator: entry.initiator,
                 sequence: packet.sequence == nil ? nil : entry.sequence, at: packet.timestamp)
             emitted.append(record(for: entry))
         }
@@ -177,8 +211,10 @@ public struct FlowTable {
 
     /// Adds a packet to its flow in place, or returns `nil` when none is
     /// open.
-    private mutating func account(_ packet: FlowPacket, fromA isFromA: Bool) -> Outcome? {
-        flows.update(packet.key) { entry in
+    private mutating func account(
+        _ packet: FlowPacket, _ hash: UInt32, fromA isFromA: Bool
+    ) -> Outcome? {
+        flows.update(packet.key, hash: hash) { entry in
             var isFIN = packet.fin
             if packet.transport == .tcp, let sequence = packet.sequence {
                 if entry.sequence.startsNewConnection(
@@ -225,8 +261,8 @@ public struct FlowTable {
 
     /// Creates the flow for a packet that has none, returning the flow
     /// evicted to make room, if any.
-    private mutating func open(_ packet: FlowPacket) -> Entry? {
-        let previous = recentlyClosed.remove(packet.key)
+    private mutating func open(_ packet: FlowPacket, _ hash: UInt32) -> Entry? {
+        let previous = recentlyClosed.remove(packet.key, hash: hash)
         let evicted = flows.count >= configuration.maxActiveFlows ? flows.popLRU()?.value : nil
         flowsCreated += 1
         let isReply: Bool
@@ -244,7 +280,7 @@ public struct FlowTable {
         let (initiator, responder) =
             isReply ? (packet.destination, packet.source) : (packet.source, packet.destination)
         flows.upsert(
-            packet.key,
+            packet.key, hash: hash,
             value: Entry(
                 uid: FlowUID.generate(using: &generator),
                 initiator: initiator,
@@ -263,8 +299,8 @@ public struct FlowTable {
 
     /// Whether a packet with no open flow belongs to one that just closed, so
     /// it must not create a ghost flow.
-    private func isStraggler(_ packet: FlowPacket, fromA isFromA: Bool) -> Bool {
-        guard packet.transport == .tcp, let closed = recentlyClosed[packet.key],
+    private func isStraggler(_ packet: FlowPacket, _ hash: UInt32, fromA isFromA: Bool) -> Bool {
+        guard packet.transport == .tcp, let closed = recentlyClosed.value(for: packet.key, hash: hash),
             packet.timestamp.timeIntervalSince(closed.closedAt) <= closeLinger
         else { return false }
         guard let sequence = packet.sequence, let tracker = closed.sequence else {
@@ -460,7 +496,7 @@ public struct FlowTable {
     }
 
     private mutating func recordClosed(
-        key: FlowKey, uid: String, initiator: FlowEndpoint, sequence: TCPSequenceTracker?,
+        key: FlowKey, hash: UInt32, uid: String, initiator: FlowEndpoint, sequence: TCPSequenceTracker?,
         at now: Date
     ) {
         guard closeLinger > 0 else { return }
@@ -468,7 +504,7 @@ public struct FlowTable {
             _ = recentlyClosed.popLRU()
         }
         recentlyClosed.upsert(
-            key,
+            key, hash: hash,
             value: ClosedFlow(uid: uid, initiator: initiator, closedAt: now, sequence: sequence))
     }
 
@@ -489,13 +525,8 @@ public struct FlowTable {
             responderIPBytes: entry.respIPBytes,
             state: connectionState(entry),
             history: entry.history,
-            communityID: CommunityID.compute(
-                transport: entry.transport,
-                source: entry.initiator,
-                destination: entry.responder,
-                icmpType: entry.icmpType,
-                icmpCode: entry.icmpCode,
-                seed: configuration.communityIDSeed),
+            communityID: entry.communityID
+                ?? Self.communityID(of: entry, seed: configuration.communityIDSeed),
             icmpType: entry.icmpType,
             icmpCode: entry.icmpCode,
             ja4t: entry.ja4t,
