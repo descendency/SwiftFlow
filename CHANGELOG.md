@@ -3,6 +3,30 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## 0.6.0
+
+### Changed
+- A Zeek line's `ts` is when its transaction began, as in Zeek. It was when the
+  transaction was complete. `x509.log` and `files.log` keep the time the
+  certificate or file was seen.
+- Zeek `TTLs` are intervals with six decimals (`60.000000`).
+- ICMPv6 is `icmp` in `conn.log` and `IPv6-ICMP` in EVE, the names that Zeek
+  and Suricata use.
+
+### Performance
+- EVE lines are written directly and not by a new `JSONEncoder` for each: 8 to 9
+  times faster, with the same bytes.
+- Zeek lines are written in one pass without `String(format:)`: 2 to 3 times
+  faster.
+
+### Fixed
+- A comma within an element of a Zeek vector is escaped, so it no longer reads
+  as two elements.
+- A value that is literally `(empty)` is told apart from an empty one, and an
+  empty certificate subject is `(empty)` and not a blank column.
+- A DNS query for the root is named `.`; it had no name.
+- EVE timestamps before year 1 or after 9999 no longer break the format.
+
 ## 0.5.0
 
 ### Added

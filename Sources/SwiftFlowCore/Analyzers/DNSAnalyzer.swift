@@ -67,8 +67,10 @@ extension DNSMessageView {
     /// `DNSMessageView`, using `extendedResponseCode` so EDNS0 errors (like
     /// `BADVERS`, RCODE 16) are classified accurately.
     init(dns: DNS) {
+        // The root has no labels, and is written as a dot.
+        let queryName = dns.questions.first.map { $0.name.isEmpty ? "." : $0.name }
         let questionSummary = dns.questions.first.map { question in
-            "\(question.typeName) \(question.name)"
+            "\(question.typeName) \(queryName ?? "")"
         }
         var responseSummary: String?
         var isError = false
@@ -78,7 +80,7 @@ extension DNSMessageView {
             isError = dns.extendedResponseCode != 0
             answers = dns.answers.map {
                 DNSAnswer(
-                    name: $0.name,
+                    name: $0.name.isEmpty ? "." : $0.name,
                     typeName: $0.typeName,
                     rdata: $0.rdataDescription,
                     ttl: $0.ttl
@@ -89,7 +91,7 @@ extension DNSMessageView {
             transactionID: dns.id,
             isResponse: dns.isResponse,
             questionSummary: questionSummary,
-            queryName: dns.questions.first?.name,
+            queryName: queryName,
             responseSummary: responseSummary,
             isError: isError,
             answers: answers

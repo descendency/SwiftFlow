@@ -1,12 +1,6 @@
 import Foundation
 import SwiftFlowCore
 
-#if canImport(Darwin)
-    import Darwin
-#elseif canImport(Glibc)
-    import Glibc
-#endif
-
 /// One detection alert in Suricata's nested `alert` object shape — the
 /// fields a rule engine supplies. SwiftFlow itself never produces alerts
 /// (detection is the application's job); this type exists so a detection
@@ -117,7 +111,7 @@ public struct EveRecord: Encodable, Sendable {
     }
 
     /// The application protocol, for the records that have one.
-    private var appProto: String? {
+    var appProto: String? {
         switch payload {
         case .alert(_, let appProto): appProto
         case .http: "http"
@@ -279,32 +273,56 @@ public struct EveRecord: Encodable, Sendable {
     }
 
     /// Suricata-style UTC timestamp: `2026-07-09T12:00:00.000000+0000`.
-    /// Formatted directly via `gmtime_r` to avoid per-record `DateFormatter`
-    /// allocation and host-timezone nondeterminism.
     static func timestamp(_ date: Date) -> String {
         let raw = date.timeIntervalSince1970
-        let whole = floor(raw)
-        var sec = time_t(whole)
-        var usec = Int(((raw - whole) * 1_000_000).rounded())
-        if usec >= 1_000_000 {
-            sec += 1
-            usec -= 1_000_000
-        } else if usec < 0 {
-            sec -= 1
-            usec += 1_000_000
+        // Outside the years 1 to 9999 only a formatter would do, and no
+        // capture is from there.
+        guard raw > -62_135_596_800, raw < 253_402_300_799 else {
+            return raw > 0 ? "9999-12-31T23:59:59.999999+0000" : "0001-01-01T00:00:00.000000+0000"
         }
-        var utc = tm()
-        gmtime_r(&sec, &utc)
-        return String(
-            format: "%04d-%02d-%02dT%02d:%02d:%02d.%06d+0000",
-            Int(utc.tm_year) + 1900,
-            Int(utc.tm_mon) + 1,
-            Int(utc.tm_mday),
-            Int(utc.tm_hour),
-            Int(utc.tm_min),
-            Int(utc.tm_sec),
-            usec
-        )
+        let whole = raw.rounded(.down)
+        var seconds = Int(whole)
+        var micros = Int(((raw - whole) * 1_000_000).rounded())
+        if micros >= 1_000_000 {
+            seconds += 1
+            micros -= 1_000_000
+        }
+        let days = (seconds >= 0 ? seconds : seconds - 86_399) / 86_400
+        let time = seconds - days * 86_400
+        // Days to a date, in years that start on 1 March so that a leap day
+        // comes last. An era is the 400 years after which leap years repeat.
+        let shifted = days + 719_468
+        let era = (shifted >= 0 ? shifted : shifted - 146_096) / 146_097
+        let dayOfEra = shifted - era * 146_097
+        let yearOfEra = (dayOfEra - dayOfEra / 1460 + dayOfEra / 36_524 - dayOfEra / 146_096) / 365
+        let dayOfYear = dayOfEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100)
+        let month = (5 * dayOfYear + 2) / 153
+        let day = dayOfYear - (153 * month + 2) / 5 + 1
+        let year = yearOfEra + era * 400 + (month >= 10 ? 1 : 0)
+
+        return String(unsafeUninitializedCapacity: 31) { buffer in
+            var end = 0
+            func put(_ value: Int, digits: Int, then separator: StaticString) {
+                var rest = value
+                for index in stride(from: end + digits - 1, through: end, by: -1) {
+                    buffer[index] = 0x30 + UInt8(rest % 10)
+                    rest /= 10
+                }
+                end += digits
+                for index in 0..<separator.utf8CodeUnitCount {
+                    buffer[end] = separator.utf8Start[index]
+                    end += 1
+                }
+            }
+            put(year, digits: 4, then: "-")
+            put(month < 10 ? month + 3 : month - 9, digits: 2, then: "-")
+            put(day, digits: 2, then: "T")
+            put(time / 3600, digits: 2, then: ":")
+            put(time / 60 % 60, digits: 2, then: ":")
+            put(time % 60, digits: 2, then: ".")
+            put(micros, digits: 6, then: "+0000")
+            return end
+        }
     }
 }
 
@@ -320,7 +338,7 @@ extension EveRecord {
                 sourcePort: transaction.client.port == 0 ? nil : transaction.client.port,
                 destinationIP: transaction.server.address.description,
                 destinationPort: transaction.server.port == 0 ? nil : transaction.server.port,
-                proto: transaction.transport.name.uppercased(),
+                proto: EveRecord.name(of: transaction.transport),
                 payload: payload
             )
         }
@@ -412,7 +430,7 @@ extension EveRecord {
             sourcePort: event.client.port == 0 ? nil : event.client.port,
             destinationIP: event.server.address.description,
             destinationPort: event.server.port == 0 ? nil : event.server.port,
-            proto: event.transport.name.uppercased(),
+            proto: EveRecord.name(of: event.transport),
             payload: .fileinfo(
                 fuid: event.file.fuid, mimeType: event.file.mimeType,
                 size: event.file.totalBytes, md5: event.file.md5, sha256: event.file.sha256
@@ -432,7 +450,7 @@ extension EveRecord {
             sourcePort: transaction.client.port == 0 ? nil : transaction.client.port,
             destinationIP: transaction.server.address.description,
             destinationPort: transaction.server.port == 0 ? nil : transaction.server.port,
-            proto: transaction.transport.name.uppercased(),
+            proto: EveRecord.name(of: transaction.transport),
             payload: .alert(alert, appProto: transaction.type)
         )
     }
@@ -457,7 +475,7 @@ extension EveRecord {
             sourcePort: source.port == 0 ? nil : source.port,
             destinationIP: destination.address.description,
             destinationPort: destination.port == 0 ? nil : destination.port,
-            proto: transport.name.uppercased(),
+            proto: EveRecord.name(of: transport),
             payload: .alert(alert, appProto: appProto)
         )
     }
@@ -471,7 +489,7 @@ extension EveRecord {
             sourcePort: flow.originator.port == 0 ? nil : flow.originator.port,
             destinationIP: flow.responder.address.description,
             destinationPort: flow.responder.port == 0 ? nil : flow.responder.port,
-            proto: flow.transport.name.uppercased(),
+            proto: EveRecord.name(of: flow.transport),
             payload: .flow(
                 state: flow.state.rawValue,
                 service: flow.service,
@@ -484,6 +502,16 @@ extension EveRecord {
                 ja4ts: flow.ja4ts
             )
         )
+    }
+
+    /// Suricata's name for a transport.
+    static func name(of transport: TransportProtocol) -> String {
+        switch transport {
+        case .tcp: "TCP"
+        case .udp: "UDP"
+        case .icmpv6: "IPv6-ICMP"
+        default: transport.name.uppercased()
+        }
     }
 
     /// The Community ID for a transaction: the engine-stamped value when
@@ -537,8 +565,6 @@ public struct EveEventRenderer: Sendable {
     /// ``EveRecord/init(alert:transaction:time:)`` alerts, so every EVE
     /// event type flows through one renderer.
     public func jsonLine(for record: EveRecord) throws -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return String(decoding: try encoder.encode(record), as: UTF8.self)
+        record.jsonLine
     }
 }
