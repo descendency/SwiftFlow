@@ -463,3 +463,7 @@ func replay(_ frames: [[UInt8]]) -> AsyncStream<CapturedPacket> {
         continuation.finish()
     }
 }
+
+/// The parts one after another. Unlike a long sum of array literals, Swift 6.1
+/// can type-check this in time.
+func joined(_ parts: [UInt8]...) -> [UInt8] { parts.flatMap { $0 } }

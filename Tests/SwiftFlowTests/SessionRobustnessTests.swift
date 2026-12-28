@@ -141,9 +141,11 @@ struct SessionRobustnessTests {
             tls(), [.client(clientHello), .server(alert.prefix(6)), .server(alert.suffix(1)), .close])
         #expect(split.map(\.response) == ["handshake_failure"])
         // An encrypted alert after ChangeCipherSpec ends a session that worked.
-        let resumed =
-            Data(TLSFixture.serverHello(cipher: 0xC02F, negotiatedVersion: 0x0303))
-            + TLSFixture.changeCipherSpecRecord() + [21, 3, 3, 0, 26] + Data(count: 26)
+        let resumed = Data(
+            joined(
+                TLSFixture.serverHello(cipher: 0xC02F, negotiatedVersion: 0x0303),
+                TLSFixture.changeCipherSpecRecord(), [21, 3, 3, 0, 26],
+                [UInt8](repeating: 0, count: 26)))
         #expect(play(tls(), [.client(clientHello), .server(resumed), .close]).map(\.status) == [.ok])
     }
 

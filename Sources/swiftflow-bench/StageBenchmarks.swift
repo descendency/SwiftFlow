@@ -326,7 +326,7 @@ func timeEngine(only name: String?, seconds: Double) async throws {
             _ = try await engine.run(source, bus: FlowEventBus())
             best = min(best, clock.now - start)
         } while clock.now < end
-        let nanoseconds = best / .nanoseconds(1) / Double(packets.count)
+        let nanoseconds = best / Duration.nanoseconds(1) / Double(packets.count)
         print(workload.rawValue + "\t" + String(format: "%.1f", nanoseconds))
     }
 }

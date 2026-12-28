@@ -284,13 +284,23 @@ private func tlsSession(_ index: Int, bytes: Int) -> [[UInt8]] {
 }
 
 private func dnsExchange(_ index: Int) -> [[UInt8]] {
-    let name = [3] + Array("www".utf8) + [7] + Array("example".utf8) + [3] + Array("com".utf8) + [0]
+    // Built in steps: Swift 6.1 cannot type-check the sums in time.
+    var question: [UInt8] = []
+    for label in ["www", "example", "com"] {
+        question.append(UInt8(label.utf8.count))
+        question += Array(label.utf8)
+    }
+    question += [0, 0, 1, 0, 1]
     var id: [UInt8] = []
     append16(index & 0xFFFF, to: &id)
-    let question = name + [0, 1, 0, 1]
-    let query = id + [1, 0, 0, 1, 0, 0, 0, 0, 0, 0] + question
+    var query = id
+    query += [1, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+    query += question
     let answer: [UInt8] = [0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 1, 0, 0, 4, 93, 184, 216, 34]
-    let response = id + [0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0] + question + answer
+    var response = id
+    response += [0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0]
+    response += question
+    response += answer
     let port = 20000 + index % 40000
     return [
         udpFrame(client(index), port, resolver, 53, query),
@@ -309,7 +319,10 @@ private func sshSession(_ index: Int) -> [[UInt8]] {
         let padding = 8 - (payload.count + 5) % 8 + 4
         var packet: [UInt8] = []
         append32(UInt32(payload.count + 1 + padding), to: &packet)
-        return packet + [UInt8(padding)] + payload + [UInt8](repeating: 0, count: padding)
+        packet.append(UInt8(padding))
+        packet += payload
+        packet += [UInt8](repeating: 0, count: padding)
+        return packet
     }
     let lists = [
         "curve25519-sha256,ecdh-sha2-nistp256", "ssh-ed25519,rsa-sha2-512",

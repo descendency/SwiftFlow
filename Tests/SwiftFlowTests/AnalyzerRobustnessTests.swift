@@ -257,16 +257,16 @@ struct AnalyzerRobustnessTests {
         let rows = stride(from: 0, to: row.count, by: 60_000).map {
             Step.server(row[$0..<min(row.count, $0 + 60_000)])
         }
+        let opening: [Step] = [.client(pgStartup()), .client(pg("Q", "BIG\0"))]
+        let rest: [Step] = [
+            .server(pg("C", "SELECT 1\0") + pg("Z", "I")), .client(pg("Q", "LOST\0")),
+            .server(pg("T", "0123456789").prefix(9)), .serverGap(100), .server(Data("tail".utf8)),
+            .client(pg("Q", "NEXT\0")), .server(pg("C", "OK 1\0") + pg("Z", "I")),
+            .clientGap(50), .client(Data("rest of it".utf8)), .client(pg("Q", "LAST\0")),
+            .server(pg("C", "OK 2\0")),
+        ]
         let transactions = play(
-            PostgreSQLConnectionAnalyzer(connection: Self.id),
-            [.client(pgStartup()), .client(pg("Q", "BIG\0"))] + rows
-                + [
-                    .server(pg("C", "SELECT 1\0") + pg("Z", "I")), .client(pg("Q", "LOST\0")),
-                    .server(pg("T", "0123456789").prefix(9)), .serverGap(100), .server(Data("tail".utf8)),
-                    .client(pg("Q", "NEXT\0")), .server(pg("C", "OK 1\0") + pg("Z", "I")),
-                    .clientGap(50), .client(Data("rest of it".utf8)), .client(pg("Q", "LAST\0")),
-                    .server(pg("C", "OK 2\0")),
-                ])
+            PostgreSQLConnectionAnalyzer(connection: Self.id), opening + rows + rest)
         #expect(summary(transactions) == ["BIG = SELECT 1", "LOST = -", "NEXT = OK 1", "LAST = OK 2"])
     }
 
@@ -284,16 +284,17 @@ struct AnalyzerRobustnessTests {
     private var myGreeting: Data {
         my(
             0,
-            [10] + Array("8.0\0".utf8) + [1, 0, 0, 0] + [UInt8](repeating: 1, count: 8) + [0]
-                + [0xFF, 0xFF, 33, 2, 0, 0xFF, 0xFF, 21] + [UInt8](repeating: 0, count: 10)
-                + [UInt8](repeating: 1, count: 13))
+            joined(
+                [10], Array("8.0\0".utf8), [1, 0, 0, 0], [UInt8](repeating: 1, count: 8), [0],
+                [0xFF, 0xFF, 33, 2, 0, 0xFF, 0xFF, 21], [UInt8](repeating: 0, count: 10),
+                [UInt8](repeating: 1, count: 13)))
     }
 
     @Test("MySQL reads statements only from commands, without their attributes")
     func mysqlCommands() {
-        let named: [UInt8] =
-            [3, 1, 1, 0, 1, 0xFE, 0, 5] + Array("trace".utf8) + [2] + Array("id".utf8)
-            + Array("SELECT 2".utf8)
+        let named = joined(
+            [3, 1, 1, 0, 1, 0xFE, 0, 5], Array("trace".utf8), [2], Array("id".utf8),
+            Array("SELECT 2".utf8))
         let transactions = play(
             MySQLConnectionAnalyzer(connection: Self.id),
             [
@@ -442,9 +443,9 @@ struct AnalyzerRobustnessTests {
         func field(_ count: Int, _ offset: Int) -> [UInt8] {
             [UInt8(count), 0, UInt8(count), 0, UInt8(offset), 0, 0, 0]
         }
-        let token =
-            Array("NTLMSSP\0".utf8) + [3, 0, 0, 0] + field(0, 64) + field(0, 64) + field(0, 64)
-            + field(name.count, 64) + field(0, 64) + field(0, 64) + [1, 0, 0, 0] + name
+        let token = joined(
+            Array("NTLMSSP\0".utf8), [3, 0, 0, 0], field(0, 64), field(0, 64), field(0, 64),
+            field(name.count, 64), field(0, 64), field(0, 64), [1, 0, 0, 0], name)
         return [25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 88, 0, UInt8(token.count), 0]
             + [UInt8](repeating: 0, count: 8) + token
     }
