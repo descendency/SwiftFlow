@@ -312,7 +312,7 @@ struct SessionRobustnessTests {
             Data([0, 0, 0, 2])
                 + block([(":method", "GET"), (":path", "/pushed"), ("x-a", "1")], indexed: true))
         // Refers to the newest entry of the table that the promise filled.
-        let answer = frame(1, 5, 1, block([(":status", "200")]) + [0x80 | 62])
+        let answer = frame(1, 5, 1, block([(":status", "200")]) + Data([0x80 | 62]))
         let out = play(
             h2(),
             [.client(preface + request(1, "/a")), .server(promise), .server(answer), .server(response(2)), .close])
