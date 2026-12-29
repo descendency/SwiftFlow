@@ -200,7 +200,15 @@ swift build
 swift test                                    # no privileges needed
 swift run -c release swiftflow-bench stages   # cost of each pipeline stage
 swift run -c release swiftflow-bench decode   # decode-once throughput evidence
+swift run -c release swiftflow-bench fingerprint  # ordered observation hashes
+swift run -c release swiftflow-bench compare 4    # serial vs four engine workers
 ```
+
+Verification encodes up to eight batches concurrently after the engine finishes.
+Each batch holds at most 512 observations. Fingerprints preserve input order and
+cross-event IDs. The comparison normalizes IDs within each event and sorts
+the records to allow for different worker drain orders. Use `stages` or
+`engine` to time processing independently of verification.
 
 Linux needs `libpcap-dev`; hashing uses CryptoKit on Apple platforms and
 swift-crypto on Linux.

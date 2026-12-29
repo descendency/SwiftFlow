@@ -345,11 +345,11 @@ func fingerprintOutput() async throws {
         bus.subscribe { sink.storage.events.append($0) }
         _ = try await FlowEngine(analyzers: registry(), configuration: configuration())
             .run(PacketArray(workload.packets), bus: bus)
-        var observations = ObservationEncoder()
         var hash: UInt64 = 14_695_981_039_346_656_037
-        for event in sink.storage.events {
-            let line = try observations.line(event, ordered: true)
-            for byte in line.utf8 { hash = (hash ^ UInt64(byte)) &* 1_099_511_628_211 }
+        try await ObservationEncoder.forEachBatch(sink.storage.events, ordered: true) { batch in
+            for line in batch {
+                for byte in line.utf8 { hash = (hash ^ UInt64(byte)) &* 1_099_511_628_211 }
+            }
         }
         print("\(String(hash, radix: 16))  \(sink.storage.events.count) events  \(workload.rawValue)")
     }
@@ -371,8 +371,13 @@ func compareOutput(workers: Int) async throws {
             } else {
                 _ = try await engine.run(source, bus: bus)
             }
-            var observations = ObservationEncoder()
-            return try sink.storage.events.map { try observations.line($0, ordered: false) }.sorted()
+            var lines: [String] = []
+            lines.reserveCapacity(sink.storage.events.count)
+            try await ObservationEncoder.forEachBatch(sink.storage.events, ordered: false) {
+                lines.append(contentsOf: $0)
+            }
+            lines.sort()
+            return lines
         }
         let baseline = try await lines(parallel: false)
         let candidate = try await lines(parallel: true)
