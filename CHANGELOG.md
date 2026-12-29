@@ -3,6 +3,16 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## 0.10.0
+
+### Added
+- Opt-in `FlowEngine.runParallel` for packet sequences and SwiftPacket sources,
+  with ordered packet delivery and worker-local state. See the
+  [performance report](Docs/ParallelFlowEngine.md).
+
+### Changed
+- Raised the minimum SwiftPacket version to 0.6.0. See the [performance comparison](Docs/SwiftPacket-0.6.0.md) against 0.5.6.
+
 ## 0.9.0
 
 ### Changed

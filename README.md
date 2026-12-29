@@ -166,9 +166,32 @@ views), `defragmented()`, `filtered(_:linkType:)`, `TCPReassembler`,
 so a consumer that wants a custom loop can chain them directly; the F0–F6
 test suites show that shape.
 
+## Parallel analysis
+
+For independent conversations, replace the serial call above with
+
+```swift
+let summary = try await engine.runParallel(
+    source.packets().defragmented(), bus: bus, workers: 4, batchSize: 2048)
+```
+
+For a SwiftPacket `PacketSource` that needs no upstream filtering or defragmentation,
+use `engine.runParallel(source: reader, bus: bus)`. It uses owned SwiftPacket
+batches and can deliver partial batches during live capture. The generic sequence
+overload waits for a full batch, EOF, cancellation or an input error.
+
+A run keeps one batch in flight. Both directions of each host pair stay on one
+worker. Packet-triggered events reach subscribers serially in input order.
+Each worker has its own share of the flow, TCP, DNS, QUIC and DTLS limits and
+runs its own idle sweeps. A busy worker can evict earlier, and a quiet worker
+can emit timeouts later. EOF drains in worker order. Keep using `run` for
+global eviction and timeout behavior or active flow snapshots.
+
+See the [benchmark comparison](Docs/ParallelFlowEngine.md) for the tradeoffs.
+
 ## Building
 
-Requires Swift 6. SwiftPacket resolves from GitHub, pinned `from: "0.5.6"`:
+Requires Swift 6. SwiftPM resolves SwiftPacket from GitHub with a minimum version of 0.6.0.
 
 ```sh
 swift build
