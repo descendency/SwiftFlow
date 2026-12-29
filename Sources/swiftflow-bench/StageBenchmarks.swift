@@ -337,8 +337,7 @@ func timeEngine(only name: String?, seconds: Double, workers: Int? = nil, listen
     }
 }
 
-/// Prints a hash of everything the pipeline reports for each workload, as Zeek
-/// and EVE lines. Two builds that print the same hashes report the same.
+/// Fingerprint the observations, including protocols with no log mapping.
 func fingerprintOutput() async throws {
     for workload in Workload.allCases {
         let sink = Sink()
@@ -346,26 +345,9 @@ func fingerprintOutput() async throws {
         bus.subscribe { sink.storage.events.append($0) }
         _ = try await FlowEngine(analyzers: registry(), configuration: configuration())
             .run(PacketArray(workload.packets), bus: bus)
-        let zeek = ZeekEventRenderer(), eve = EveEventRenderer()
-        // Flow and file IDs are random, so each is replaced by the order it
-        // appeared in.
-        var names: [String: String] = [:]
         var hash: UInt64 = 14_695_981_039_346_656_037
-        for event in sink.storage.events {
-            var ids: [String?] = []
-            switch event {
-            case .flow(let flow): ids = [flow.uid]
-            case .transaction(let transaction, _):
-                ids = [transaction.uid] + transaction.files.map(\.fuid)
-            case .file(let file): ids = [file.uid, file.file.fuid]
-            default: break
-            }
-            for var line in zeek.lines(for: event).map(\.line) + (try eve.jsonLines(for: event)) {
-                for case let id? in ids {
-                    let name = names[id] ?? "id\(names.count)"
-                    names[id] = name
-                    line = line.replacingOccurrences(of: id, with: name)
-                }
+        try await ObservationEncoder.forEachBatch(sink.storage.events, ordered: true) { batch in
+            for line in batch {
                 for byte in line.utf8 { hash = (hash ^ UInt64(byte)) &* 1_099_511_628_211 }
             }
         }
@@ -373,7 +355,7 @@ func fingerprintOutput() async throws {
     }
 }
 
-/// Compare rendered content independently of cross-worker timeout/EOF order.
+/// Compare observations independently of cross-worker timeout/EOF order.
 /// Keep duplicates and replace only the random identifiers on each event.
 func compareOutput(workers: Int) async throws {
     enum Mismatch: Error { case workload(String) }
@@ -389,24 +371,13 @@ func compareOutput(workers: Int) async throws {
             } else {
                 _ = try await engine.run(source, bus: bus)
             }
-            let zeek = ZeekEventRenderer(), eve = EveEventRenderer()
-            var output: [String] = []
-            for event in sink.storage.events {
-                let ids: [String?]
-                switch event {
-                case .flow(let f): ids = [f.uid]
-                case .transaction(let t, _): ids = [t.uid] + t.files.map(\.fuid)
-                case .file(let f): ids = [f.uid, f.file.fuid]
-                default: ids = []
-                }
-                for var line in zeek.lines(for: event).map(\.line) + (try eve.jsonLines(for: event)) {
-                    for (i, id) in ids.enumerated() {
-                        if let id { line = line.replacingOccurrences(of: id, with: "id\(i)") }
-                    }
-                    output.append(line)
-                }
+            var lines: [String] = []
+            lines.reserveCapacity(sink.storage.events.count)
+            try await ObservationEncoder.forEachBatch(sink.storage.events, ordered: false) {
+                lines.append(contentsOf: $0)
             }
-            return output.sorted()
+            lines.sort()
+            return lines
         }
         let baseline = try await lines(parallel: false)
         let candidate = try await lines(parallel: true)

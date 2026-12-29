@@ -135,23 +135,25 @@ structure is **bounded** (idle timeouts, byte caps, datagram caps).
 
 ## Usage
 
-The engine runs the whole pipeline in one pass; renderers subscribe to the
-bus:
+Use the event bus directly for application logic. For new Zeek and EVE
+integrations, the successor products are `SwiftBeatZeek` and `SwiftBeatEVE`
+in [SwiftBeat](https://github.com/descendency/SwiftBeat). Until those
+products are released, keep using the existing SwiftFlow companions.
+They remain available for compatibility. SwiftFlow has no dependency on
+SwiftBeat.
 
 ```swift
 import SwiftFlow
-import SwiftFlowZeek
 
 var analyzers = AnalyzerRegistry()
 analyzers.register(HTTPConnectionAnalyzer.self)   // 80, 8080, … + DPD
 analyzers.register(TLSConnectionAnalyzer.self)    // 443, 8443, … + DPD
 analyzers.register(SSHConnectionAnalyzer.self)    // 22 + banner DPD
 
-let renderer = ZeekEventRenderer()
 var bus = FlowEventBus()
 bus.subscribe { event in
-    for line in renderer.lines(for: event) {
-        append(line.line, to: "\(line.log).log")   // conn/http/dns/ssl/…
+    if case .transaction(let tx, _) = event {
+        print(tx.type, tx.client, tx.server, tx.status)
     }
 }
 
@@ -198,7 +200,15 @@ swift build
 swift test                                    # no privileges needed
 swift run -c release swiftflow-bench stages   # cost of each pipeline stage
 swift run -c release swiftflow-bench decode   # decode-once throughput evidence
+swift run -c release swiftflow-bench fingerprint  # ordered observation hashes
+swift run -c release swiftflow-bench compare 4    # serial vs four engine workers
 ```
+
+Verification encodes up to eight batches concurrently after the engine finishes.
+Each batch holds at most 512 observations. Fingerprints preserve input order and
+cross-event IDs. The comparison normalizes IDs within each event and sorts
+the records to allow for different worker drain orders. Use `stages` or
+`engine` to time processing independently of verification.
 
 Linux needs `libpcap-dev`; hashing uses CryptoKit on Apple platforms and
 swift-crypto on Linux.
