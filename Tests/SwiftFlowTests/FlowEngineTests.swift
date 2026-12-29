@@ -248,3 +248,100 @@ struct FlowEventBusTests {
         #expect(count.value == 12)
     }
 }
+
+extension FlowEngineTests {
+    @Test("Parallel replay preserves clocks, packet order, pairing and file identity across batches")
+    func parallelReplay() async throws {
+        let frames = mixedFrames()
+        let (serial, baseline) = try await run(frames)
+        var registry = AnalyzerRegistry()
+        registry.register(HTTPConnectionAnalyzer.self)
+        let engine = FlowEngine(analyzers: registry, configuration: .init(weirdDetection: true))
+        for size in [1, 3, 64] {
+            let sink = Sink()
+            var bus = FlowEventBus()
+            bus.subscribe { sink.events.append($0) }
+            let summary = try await engine.runParallel(
+                replay(frames).defragmented(), bus: bus, workers: 3, batchSize: size)
+            #expect(summary.packets == baseline.packets)
+            #expect(summary.duration == baseline.duration)
+            #expect(summary.flows == baseline.flows)
+            #expect(summary.transactions == baseline.transactions)
+            #expect(summary.files == baseline.files)
+            #expect(summary.weirds == baseline.weirds)
+            #expect(sink.packets.map(\.time) == serial.packets.map(\.time))
+            #expect(sink.transactions.map { $0.0.type } == serial.transactions.map { $0.0.type })
+            for (transaction, _) in sink.transactions {
+                #expect(sink.flows.contains { $0.uid == transaction.uid })
+            }
+            #expect(sink.files.first?.uid == sink.flows.first { $0.transport == .tcp }?.uid)
+        }
+    }
+
+    @Test("Parallel capture drains a partial batch and publishes in capture order")
+    func parallelCapture() async throws {
+        let frames = (1...50).map { i in
+            var frame = PcapFixture.dnsQueryFrame()
+            frame[29] = UInt8(i)
+            return frame
+        }
+        let url = try PcapFixture.write(frames: frames)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let reader = try CaptureFileReader(contentsOf: url)
+        defer { reader.close() }
+        let sink = Sink()
+        var bus = FlowEventBus()
+        bus.subscribe { sink.events.append($0) }
+        let engine = FlowEngine(analyzers: .init())
+        let summary = try await engine.runParallel(source: reader, bus: bus, batchSize: 17)
+        #expect(summary.flows == frames.count)
+        #expect(sink.packets.map { $0.source.address.bytes[3] } == (1...50).map { UInt8($0) })
+    }
+
+    @Test("Parallel errors flush accepted packets and reject unsupported configurations")
+    func parallelErrors() async throws {
+        enum Failure: Error { case input }
+        let source = AsyncThrowingStream<CapturedPacket, Error> { continuation in
+            continuation.yield(PcapFixture.captured(PcapFixture.dnsQueryFrame()))
+            continuation.finish(throwing: Failure.input)
+        }
+        let sink = Sink()
+        var bus = FlowEventBus()
+        bus.subscribe { sink.events.append($0) }
+        let engine = FlowEngine(analyzers: .init())
+        do {
+            _ = try await engine.runParallel(source, bus: bus)
+            Issue.record("Expected input error")
+        } catch Failure.input {}
+        #expect(sink.flows.count == 1)
+        await #expect(throws: FlowEngine.ParallelError.invalidConfiguration) {
+            try await engine.runParallel(replay([]), bus: .init(), workers: 0)
+        }
+        let snapshots = FlowEngine(analyzers: .init(), configuration: .init(activeFlowInterval: .seconds(1)))
+        await #expect(throws: FlowEngine.ParallelError.activeSnapshotsUnsupported) {
+            try await snapshots.runParallel(replay([]), bus: .init())
+        }
+    }
+}
+
+extension FlowEngineTests {
+    @Test("Untagged queries and VLAN replies share one worker, including through cancellation")
+    func parallelRouting() async throws {
+        var response = PcapFixture.dnsResponseFrame()
+        response.insert(contentsOf: [0x81, 0x00, 0x00, 0x01], at: 12)
+        let input = AsyncThrowingStream<CapturedPacket, Error> { continuation in
+            continuation.yield(PcapFixture.captured(PcapFixture.dnsQueryFrame()))
+            continuation.yield(PcapFixture.captured(response))
+            continuation.finish(throwing: CancellationError())
+        }
+        let sink = Sink()
+        var bus = FlowEventBus()
+        bus.subscribe { sink.events.append($0) }
+        let engine = FlowEngine(analyzers: .init())
+        let result = try await engine.runParallel(input, bus: bus, workers: 8)
+        #expect(result.packets == 2)
+        #expect(result.flows == 1)
+        #expect(result.transactions == 1)
+        #expect(sink.transactions.first?.0.uid == sink.flows.first?.uid)
+    }
+}

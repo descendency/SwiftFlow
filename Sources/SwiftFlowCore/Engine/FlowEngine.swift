@@ -115,7 +115,7 @@ public struct FlowEngine: Sendable {
     /// transfers exclusive `inout` ownership to its read queue for the duration
     /// of one batch and moves it back before returning — never accessing it
     /// concurrently from two threads.
-    private struct RunState: @unchecked Sendable {
+    struct RunState: @unchecked Sendable {
         var session: DecodedSession
         var clock = CaptureClock()
         var flows: FlowTable
@@ -129,7 +129,7 @@ public struct FlowEngine: Sendable {
         /// reassembler gave it.
         var connections: [Connection] = []
         let configuration: Configuration
-        let bus: FlowEventBus
+        var bus: FlowEventBus
 
         struct Connection {
             var analysis = ConnectionAnalysis()
@@ -389,8 +389,8 @@ public struct FlowEngine: Sendable {
         }
     }
 
-    private let analyzers: AnalyzerRegistry
-    private let configuration: Configuration
+    let analyzers: AnalyzerRegistry
+    let configuration: Configuration
 
     public init(analyzers: AnalyzerRegistry, configuration: Configuration = Configuration()) {
         self.analyzers = analyzers

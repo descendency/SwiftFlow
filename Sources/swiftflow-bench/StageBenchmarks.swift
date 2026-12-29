@@ -313,7 +313,7 @@ func loopEngine(_ name: String, seconds: Double) async throws {
 
 /// Prints the fastest whole-engine run of each workload in nanoseconds per
 /// packet, taking `seconds` for each. Quick enough to alternate two builds.
-func timeEngine(only name: String?, seconds: Double) async throws {
+func timeEngine(only name: String?, seconds: Double, workers: Int? = nil, listen: Bool = false) async throws {
     for workload in Workload.allCases where name == nil || workload.rawValue == name {
         let packets = workload.packets
         let source = PacketArray(packets)
@@ -321,8 +321,15 @@ func timeEngine(only name: String?, seconds: Double) async throws {
         var best = Double.infinity
         repeat {
             let engine = FlowEngine(analyzers: registry(), configuration: configuration())
+            var bus = FlowEventBus()
+            let sink = Sink()
+            if listen { bus.subscribe { _ in sink.add(1) } }
             let elapsed = try await nanoseconds {
-                _ = try await engine.run(source, bus: FlowEventBus())
+                if let workers {
+                    _ = try await engine.runParallel(source, bus: bus, workers: workers)
+                } else {
+                    _ = try await engine.run(source, bus: bus)
+                }
             }
             best = min(best, elapsed)
         } while ContinuousClock.now < end
@@ -363,5 +370,50 @@ func fingerprintOutput() async throws {
             }
         }
         print("\(String(hash, radix: 16))  \(sink.storage.events.count) events  \(workload.rawValue)")
+    }
+}
+
+/// Compare rendered content independently of cross-worker timeout/EOF order.
+/// Keep duplicates and replace only the random identifiers on each event.
+func compareOutput(workers: Int) async throws {
+    enum Mismatch: Error { case workload(String) }
+    for workload in Workload.allCases {
+        let source = PacketArray(workload.packets)
+        func lines(parallel: Bool) async throws -> [String] {
+            let sink = Sink()
+            var bus = FlowEventBus()
+            bus.subscribe { sink.storage.events.append($0) }
+            let engine = FlowEngine(analyzers: registry(), configuration: configuration())
+            if parallel {
+                _ = try await engine.runParallel(source, bus: bus, workers: workers)
+            } else {
+                _ = try await engine.run(source, bus: bus)
+            }
+            let zeek = ZeekEventRenderer(), eve = EveEventRenderer()
+            var output: [String] = []
+            for event in sink.storage.events {
+                let ids: [String?]
+                switch event {
+                case .flow(let f): ids = [f.uid]
+                case .transaction(let t, _): ids = [t.uid] + t.files.map(\.fuid)
+                case .file(let f): ids = [f.uid, f.file.fuid]
+                default: ids = []
+                }
+                for var line in zeek.lines(for: event).map(\.line) + (try eve.jsonLines(for: event)) {
+                    for (i, id) in ids.enumerated() {
+                        if let id { line = line.replacingOccurrences(of: id, with: "id\(i)") }
+                    }
+                    output.append(line)
+                }
+            }
+            return output.sorted()
+        }
+        let baseline = try await lines(parallel: false)
+        let candidate = try await lines(parallel: true)
+        guard baseline == candidate else {
+            print(zip(baseline, candidate).first(where: { $0 != $1 }) as Any)
+            throw Mismatch.workload(workload.rawValue)
+        }
+        print("\(workload.rawValue): \(baseline.count) matching lines")
     }
 }
