@@ -1,5 +1,10 @@
 # SwiftFlow — plan of action for the middle library
 
+> **Reporting ownership update.** This is a historical plan. SwiftFlow owns
+> neutral observations. SwiftBeat owns Zeek and EVE schemas and delivery.
+> The original SwiftFlow renderer products remain available during migration.
+
+
 *Working name: **SwiftFlow** (alternatives: SwiftMonitor, SwiftStream).
 Drafted 2026-07-09 after building SwiftBeat phases 0–33 on SwiftPacket
 0.1.0 → 0.2.0-dev. This document is grounded in what SwiftBeat actually

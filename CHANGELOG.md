@@ -3,6 +3,13 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## Unreleased
+
+- The fingerprint and compare commands now check neutral observations,
+  including buffers, certificates, answers and files. Recreate old fingerprint
+  baselines. Renderer stage timings and both public renderer products remain
+  available during the SwiftBeat migration.
+
 ## 0.10.0
 
 ### Added
