@@ -3,6 +3,7 @@ import SwiftPacket
 import Testing
 
 @testable import SwiftFlow
+@testable import SwiftFlowCore
 
 /// Deterministic RNG (SplitMix64) so fuzz corpora are reproducible.
 struct SeededRNG: RandomNumberGenerator {
@@ -71,6 +72,34 @@ struct DecodedSessionTests {
         #expect(query.flowKey != nil)
         #expect(query.flowKey == response.flowKey)
         #expect(query.sourceEndpoint == response.destinationEndpoint)
+    }
+
+    @Test("Datagram bytes leave out Ethernet, VLAN tags and padding")
+    func datagramBytes() throws {
+        let frame = PcapFixture.dnsQueryFrame()
+        let raw = CapturedPacket(
+            data: Data(frame.dropFirst(14)),
+            info: CaptureInfo(
+                timestamp: Date(timeIntervalSince1970: 1), captureLength: frame.count - 14,
+                originalLength: frame.count - 14),
+            linkType: .raw)
+        let packets = [
+            PcapFixture.captured(frame, at: Date(timeIntervalSince1970: 1)),
+            PcapFixture.captured(PcapFixture.vlanTagged(frame), at: Date(timeIntervalSince1970: 1)),
+            PcapFixture.captured(frame + [0, 0, 0, 0, 0, 0], at: Date(timeIntervalSince1970: 1)), raw,
+        ]
+        var table = FlowTable()
+        for (index, packet) in packets.enumerated() {
+            var session = DecodedSession()
+            session.decode(packet)
+            let sample = try #require(session.flowPacket)
+            #expect(sample.datagramBytes == frame.count - 14, "packet \(index)")
+            _ = table.observe(sample)
+        }
+        let flow = try #require(table.flush().first)
+        #expect(flow.originatorDatagramBytes == 4 * (frame.count - 14))
+        #expect(flow.originatorIPBytes == 4 * frame.count + 4 + 6 - 14)
+        #expect(flow.withService("dns").originatorDatagramBytes == flow.originatorDatagramBytes)
     }
 
     @Test("A flow packet carries accounting facts from one decode")

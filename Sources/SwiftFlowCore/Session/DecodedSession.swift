@@ -145,6 +145,19 @@ public struct DecodedSession {
         return min(max(0, declared), truncatedByteCount)
     }
 
+    /// Length of the IP packet that carries the flow.
+    private var datagramByteCount: Int? {
+        if let ip = stack.ipv4 {
+            // Offloaded segments can carry a zero length.
+            return ip.totalLength > 0
+                ? ip.totalLength : ip.headerLength + ip.payload.count + truncatedByteCount
+        }
+        if let ip = stack.ipv6 {
+            return 40 + (ip.payloadLength > 0 ? ip.payloadLength : ip.payload.count + truncatedByteCount)
+        }
+        return nil
+    }
+
     /// Whether the packet is one fragment of a larger IP datagram.
     private var isFragment: Bool {
         if let ip = stack.ipv4 { return ip.moreFragments || ip.fragmentOffset > 0 }
@@ -486,7 +499,8 @@ public struct DecodedSession {
             ja4ts: ja4ts,
             vlanIDs: stack.vlan == nil ? [] : vlans.map(\.vlanID),
             tunnel: isTunneled ? tunnelInfo : nil,
-            sequence: stack.tcp?.sequenceNumber)
+            sequence: stack.tcp?.sequenceNumber,
+            datagramBytes: datagramByteCount)
     }
 
     /// The per-packet header summary published on the event bus, or `nil`

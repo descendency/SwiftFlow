@@ -5,9 +5,12 @@ before 1.0, a minor version can change the API.
 
 ## Unreleased
 
-- Name DNS type 251 `IXFR` instead of `TYPE251`, and report an incremental zone
-  transfer in several messages as one transaction. Its later messages were
-  reported as unmatched.
+- Report an incremental zone transfer in several messages as one transaction. Its
+  later messages were reported as unmatched.
+- Use the IANA names of all common DNS types and response codes in summaries and
+  answers, such as `IXFR` instead of `TYPE251` and `YXDOMAIN` instead of `RCODE-6`.
+- Add `originatorDatagramBytes` and `responderDatagramBytes` to `Flow`, which count
+  IP packets without link-layer headers. The `IPBytes` fields still count frames.
 
 ## 0.12.0
 

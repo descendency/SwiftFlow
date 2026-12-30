@@ -79,6 +79,10 @@ public struct Flow: Sendable, Equatable, Codable {
     /// On-wire frame bytes, per direction.
     public let originatorIPBytes: Int
     public let responderIPBytes: Int
+    /// Bytes of the IP packets, per direction, without link-layer headers or
+    /// padding. Nil in records that were stored by older versions.
+    public let originatorDatagramBytes: Int?
+    public let responderDatagramBytes: Int?
 
     public let state: ConnState
     /// The Zeek history string (one letter per first-seen packet kind:
@@ -144,7 +148,9 @@ public struct Flow: Sendable, Equatable, Codable {
             ja4ts: ja4ts,
             ja4ssh: ja4ssh,
             vlanIDs: vlanIDs,
-            tunnel: tunnel
+            tunnel: tunnel,
+            originatorDatagramBytes: originatorDatagramBytes,
+            responderDatagramBytes: responderDatagramBytes
         )
     }
 
@@ -172,7 +178,9 @@ public struct Flow: Sendable, Equatable, Codable {
             ja4ts: ja4ts,
             ja4ssh: fingerprints,
             vlanIDs: vlanIDs,
-            tunnel: tunnel
+            tunnel: tunnel,
+            originatorDatagramBytes: originatorDatagramBytes,
+            responderDatagramBytes: responderDatagramBytes
         )
     }
 
@@ -199,7 +207,9 @@ public struct Flow: Sendable, Equatable, Codable {
         ja4ts: String? = nil,
         ja4ssh: [String] = [],
         vlanIDs: [UInt16] = [],
-        tunnel: TunnelInfo? = nil
+        tunnel: TunnelInfo? = nil,
+        originatorDatagramBytes: Int? = nil,
+        responderDatagramBytes: Int? = nil
     ) {
         self.start = start
         self.uid = uid
@@ -224,5 +234,7 @@ public struct Flow: Sendable, Equatable, Codable {
         self.ja4ssh = ja4ssh
         self.vlanIDs = vlanIDs
         self.tunnel = tunnel
+        self.originatorDatagramBytes = originatorDatagramBytes
+        self.responderDatagramBytes = responderDatagramBytes
     }
 }

@@ -12,6 +12,8 @@ public struct FlowPacket: Sendable {
     public let transport: TransportProtocol
     /// On-wire frame length.
     public let ipBytes: Int
+    /// Length of the IP packet, without link-layer headers or padding.
+    public let datagramBytes: Int
     /// L4 payload length (accurate for TCP/UDP/ICMP).
     public let payloadBytes: Int
     public let syn: Bool
@@ -55,7 +57,8 @@ public struct FlowPacket: Sendable {
         ja4ts: String? = nil,
         vlanIDs: [UInt16] = [],
         tunnel: TunnelInfo? = nil,
-        sequence: UInt32? = nil
+        sequence: UInt32? = nil,
+        datagramBytes: Int? = nil
     ) {
         self.key = key
         self.source = source
@@ -75,5 +78,6 @@ public struct FlowPacket: Sendable {
         self.vlanIDs = vlanIDs
         self.tunnel = tunnel
         self.sequence = sequence
+        self.datagramBytes = datagramBytes ?? ipBytes
     }
 }
