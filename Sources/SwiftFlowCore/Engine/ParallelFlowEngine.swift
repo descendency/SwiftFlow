@@ -144,7 +144,7 @@ private final class ParallelRun {
         for (i, packet) in packets.enumerated() {
             _ = clock.note(nanoseconds: packet.info.timestampNanoseconds)
             let key = MonitorRoute.hash(packet, scratch: &routingStack, fallback: router)
-            let lane = Int(UInt(bitPattern: key.hashValue) % UInt(workers.count))
+            let lane = Int(key.multipliedFullWidth(by: UInt64(workers.count)).high)
             lanes[lane].append(i)
             if listening { owners.append(lane) }
         }
