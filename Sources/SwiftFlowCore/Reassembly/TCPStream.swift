@@ -92,13 +92,18 @@ struct TCPStream: Sendable {
         if !data.isEmpty, let expected = nextSeq {
             let end = dataSeq &+ UInt32(data.count)
             if dataSeq == expected {
-                // Under `.lastWins`, new contiguous bytes overwrite any
-                // overlapping head of buffered segments before delivery.
-                if overlapPolicy == .lastWins, !buffered.isEmpty {
-                    replaceBuffered(from: dataSeq, to: end, with: nil)
+                // A hole filler may also cover bytes that arrived earlier.
+                // Resolve those conflicts before emitting the contiguous run.
+                if overlapPolicy == .firstWins, let first = buffered.first, TCPSeq.lt(first.seq, end) {
+                    insertUncovered(from: dataSeq, to: end, data: data)
+                    release(toFit: .max, emit: emit)
+                } else {
+                    if overlapPolicy == .lastWins, !buffered.isEmpty {
+                        replaceBuffered(from: dataSeq, to: end, with: nil)
+                    }
+                    emit(.data(data))
+                    nextSeq = end
                 }
-                emit(.data(data))
-                nextSeq = end
                 skipTruncated(upTo: wireEnd, emit: emit)
                 release(toFit: .max, emit: emit)
             } else {

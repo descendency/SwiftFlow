@@ -1,8 +1,6 @@
 import Foundation
 import SwiftFlowCapture
 import SwiftFlowCore
-import SwiftFlowEVE
-import SwiftFlowZeek
 import SwiftPacketCore
 
 // Times each pipeline stage alone. A stage's input is computed before timing
@@ -27,8 +25,6 @@ private enum Stage: String, CaseIterable {
     case engine = "Full engine"
     // After the engine.
     case anomalies = "Anomaly checks"
-    case zeek = "Zeek output"
-    case eve = "EVE output"
 
     /// Whether the full engine runs this stage by default.
     var isInsideEngine: Bool {
@@ -136,13 +132,6 @@ private func measure(
         }
     }
     for event in reassembler.flush(at: end.wallClock) { streamEvents.append((event, end.offset)) }
-    var recorder = FlowEventBus()
-    recorder.subscribe { sink.storage.events.append($0) }
-    _ = try await FlowEngine(analyzers: registry(), configuration: configuration())
-        .run(PacketArray(packets), bus: recorder)
-    let events = sink.storage.events
-    let zeek = ZeekEventRenderer(), eve = EveEventRenderer()
-
     func run(_ stage: Stage) async throws -> Double {
         switch stage {
         case .readFile:
@@ -222,14 +211,6 @@ private func measure(
                     analyzers: registry(), configuration: configuration()
                 ).run(PacketArray(packets), bus: FlowEventBus())
                 sink.add(summary.flows)
-            }
-        case .zeek:
-            return await nanoseconds {
-                for event in events { sink.add(zeek.lines(for: event).count) }
-            }
-        case .eve:
-            return try await nanoseconds {
-                for event in events { sink.add(try eve.jsonLines(for: event).count) }
             }
         }
     }

@@ -2,7 +2,7 @@
 
 > **Reporting ownership update.** This is a historical plan. SwiftFlow owns
 > neutral observations. SwiftBeat owns Zeek and EVE schemas and delivery.
-> The original SwiftFlow renderer products remain available during migration.
+> SwiftFlow 0.11 deprecated both renderer products and 0.12 removed them.
 
 
 *Working name: **SwiftFlow** (alternatives: SwiftMonitor, SwiftStream).

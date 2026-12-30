@@ -3,8 +3,6 @@ import SwiftPacket
 import Testing
 
 @testable import SwiftFlow
-@testable import SwiftFlowEVE
-@testable import SwiftFlowZeek
 
 #if canImport(CryptoKit)
     import CryptoKit
@@ -193,7 +191,7 @@ struct SwiftPacket03IntegrationTests {
         return Array(wire)
     }
 
-    @Test("QUIC v1 Initial flows end-to-end through FlowEngine, Zeek quic.log, and EVE quic")
+    @Test("QUIC v1 Initial flows end-to-end through FlowEngine")
     func quicEndToEnd() async throws {
         let initial = try Self.quicV1InitialFrame(serverName: "quic.example.com", alpn: "h3")
 
@@ -232,25 +230,6 @@ struct SwiftPacket03IntegrationTests {
         #expect(flow.service == "quic")
         #expect(tx.uid == flow.uid)
         #expect(tx.communityID == flow.communityID)
-
-        // Zeek quic.log rendering.
-        let zeek = ZeekEventRenderer()
-        let zeekLines = zeek.lines(for: .transaction(tx, txTuple.1))
-        #expect(zeekLines.count == 1)
-        #expect(zeekLines[0].log == "quic")
-        #expect(zeekLines[0].line.contains("quic.example.com"))
-        #expect(zeekLines[0].line.contains("q13d"))
-        let headerCols = try #require(ZeekEventRenderer.header(for: "quic")).split(separator: "\t").count
-        #expect(zeekLines[0].line.split(separator: "\t", omittingEmptySubsequences: false).count == headerCols)
-
-        // Suricata EVE quic rendering.
-        let eve = EveEventRenderer()
-        let eveLines = try eve.jsonLines(for: .transaction(tx, txTuple.1))
-        #expect(eveLines.count == 1)
-        #expect(eveLines[0].contains("\"event_type\":\"quic\""))
-        #expect(eveLines[0].contains("\"app_proto\":\"quic\""))
-        #expect(eveLines[0].contains("\"sni\":\"quic.example.com\""))
-        #expect(eveLines[0].contains("\"alpn\":\"h3\""))
     }
 
     // MARK: - DNS-over-TCP & EDNS0

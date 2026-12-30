@@ -62,8 +62,7 @@ struct HTTPDirectionParser: Sendable {
     private let maxFinalChunkBytes = HTTPChunkFramer.maximumSizeLineBytes + 16_384 + 2
     private var bytes: [UInt8] = []
     private var readOffset = 0
-    /// Unread bytes already searched for the end of the header block.
-    private var headScanned = 0
+    private var headProgress = HTTPFramer.HeadProgress()
     private var state: State = .head
     /// The head of the message whose body is still arriving.
     private(set) var pendingHead: HTTPMessage?
@@ -183,7 +182,7 @@ struct HTTPDirectionParser: Sendable {
             // A start may be split across deliveries.
             readOffset = max(readOffset, bytes.count - 16)
         }
-        headScanned = 0
+        headProgress = HTTPFramer.HeadProgress()
     }
 
     /// Discards buffered state once the byte stream can no longer be trusted
@@ -191,7 +190,7 @@ struct HTTPDirectionParser: Sendable {
     mutating func reset() {
         bytes.removeAll()
         readOffset = 0
-        headScanned = 0
+        headProgress = HTTPFramer.HeadProgress()
         state = .head
         pendingHead = nil
         messageBytes = 0
@@ -208,17 +207,15 @@ struct HTTPDirectionParser: Sendable {
             case .head:
                 guard !isResyncing else { return nil }
                 // An empty line before a message is ignored (RFC 9112 §2.2).
-                while readOffset < bytes.count, headScanned == 0,
+                while readOffset < bytes.count,
                     bytes[readOffset] == 13 || bytes[readOffset] == 10
                 {
                     readOffset += 1
                 }
-                guard let headerLength = findHeaderEnd() else {
-                    if availableCount > maxHeadBytes { reset() }
-                    return nil
+                let result = bytes.withUnsafeBytes { buffer in
+                    HTTPFramer.parse(UnsafeRawBufferPointer(rebasing: buffer[readOffset...]), resuming: &headProgress)
                 }
-                let headSliceEnd = readOffset + headerLength
-                switch HTTPFramer.parse(Data(bytes[readOffset..<headSliceEnd])) {
+                switch result {
                 case .incomplete:
                     if availableCount > maxHeadBytes { reset() }
                     return nil
@@ -227,6 +224,7 @@ struct HTTPDirectionParser: Sendable {
                     reset()
                     return nil
                 case .message(let head):
+                    headProgress = HTTPFramer.HeadProgress()
                     guard head.headerLength >= 4, head.headerLength <= availableCount else {
                         reset()
                         return nil
@@ -268,7 +266,7 @@ struct HTTPDirectionParser: Sendable {
 
             case .chunkStart:
                 guard availableCount > 0 else { return nil }
-                switch parseChunkSizeLine() {
+                switch HTTPChunkFramer.parseSizeLine(bytes[readOffset...]) {
                 case .incomplete:
                     return nil
                 case .malformed:
@@ -397,69 +395,6 @@ struct HTTPDirectionParser: Sendable {
         data.prefix(count).withUnsafeBytes { note(body: $0) }
         messageBytes += count
         return data.dropFirst(count)
-    }
-
-    private enum ChunkSizeLine {
-        case incomplete
-        case malformed
-        /// The chunk's size and the length of its size line, CRLF included.
-        case size(Int, lineLength: Int)
-    }
-
-    /// Parses the chunk-size line at the front of the unread bytes, under the
-    /// same rules as SwiftPacket's `HTTPChunkFramer` (which only accepts whole
-    /// chunks, so using it here would mean buffering and re-reading each one).
-    private func parseChunkSizeLine() -> ChunkSizeLine {
-        let window = bytes[readOffset...].prefix(HTTPChunkFramer.maximumSizeLineBytes)
-        guard let lineFeed = window.firstIndex(of: 10) else {
-            return window.count == HTTPChunkFramer.maximumSizeLineBytes ? .malformed : .incomplete
-        }
-        guard lineFeed > readOffset, bytes[lineFeed - 1] == 13 else { return .malformed }
-
-        let line = bytes[readOffset..<(lineFeed - 1)]
-        var size = 0
-        var index = line.startIndex
-        digits: while index < line.endIndex {
-            let digit: Int
-            switch line[index] {
-            case let byte where (0x30...0x39).contains(byte): digit = Int(byte) - 0x30
-            case let byte where (0x41...0x46).contains(byte): digit = Int(byte) - 0x41 + 10
-            case let byte where (0x61...0x66).contains(byte): digit = Int(byte) - 0x61 + 10
-            default: break digits
-            }
-            guard size <= (Int.max - digit) >> 4 else { return .malformed }
-            size = size << 4 | digit
-            index += 1
-        }
-        guard index > line.startIndex else { return .malformed }
-        // Only optional whitespace and an extension may follow the size.
-        let suffix = line[index...].drop { $0 == 0x20 || $0 == 0x09 }
-        guard suffix.isEmpty || suffix.first == 0x3B else { return .malformed }
-        return .size(size, lineLength: lineFeed + 1 - readOffset)
-    }
-
-    /// Length of the header block at the front of the unread bytes, through the
-    /// empty line that ends it. Lines may end in a bare LF, which servers (and
-    /// `HTTPFramer`) accept: requiring CRLF would let a request go unseen.
-    /// Remembers how far it looked, so a header block arriving in many small
-    /// pieces is searched once.
-    private mutating func findHeaderEnd() -> Int? {
-        let found = bytes.withUnsafeBytes { buffer -> Int? in
-            guard let base = buffer.baseAddress else { return nil }
-            var index = readOffset + headScanned
-            while index < buffer.count,
-                let lineFeed = memchr(base + index, 10, buffer.count - index)
-            {
-                index = UnsafeRawPointer(lineFeed) - base + 1
-                if index < buffer.count, buffer[index] == 10 { return index + 1 - readOffset }
-                if index + 1 < buffer.count, buffer[index] == 13, buffer[index + 1] == 10 {
-                    return index + 2 - readOffset
-                }
-            }
-            return nil
-        }
-        headScanned = found == nil ? max(0, availableCount - 2) : 0
-        return found
     }
 }
 
