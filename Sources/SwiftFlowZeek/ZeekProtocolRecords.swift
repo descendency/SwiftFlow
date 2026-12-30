@@ -3,6 +3,7 @@ import SwiftFlowCore
 
 /// One `http.log` line: a request/response paired by the HTTP analyzer,
 /// linked to its connection by `uid`.
+@available(*, deprecated, message: "Use SwiftBeatZeek from SwiftBeat 0.37.0 or later. SwiftFlowZeek will be removed in 0.12.0.")
 public struct HTTPLogRecord: Codable, Sendable, Equatable {
     public var ts: Double
     public var uid: String?
@@ -68,6 +69,7 @@ public struct HTTPLogRecord: Codable, Sendable, Equatable {
 /// One `dns.log` line. The bus carries paired DNS transactions with
 /// structured answers, so this includes the query name and type, the
 /// response code, and — Zeek-style — the answer rdata and TTL vectors.
+@available(*, deprecated, message: "Use SwiftBeatZeek from SwiftBeat 0.37.0 or later. SwiftFlowZeek will be removed in 0.12.0.")
 public struct DNSLogRecord: Codable, Sendable, Equatable {
     public var ts: Double
     public var uid: String?
@@ -138,6 +140,7 @@ public struct DNSLogRecord: Codable, Sendable, Equatable {
 /// One `ssl.log` line: the negotiated TLS handshake — version, cipher, SNI,
 /// the ALPN protocol the server selected (Zeek's `next_protocol`), and
 /// JA3/JA3S fingerprints. No decryption — handshake metadata only.
+@available(*, deprecated, message: "Use SwiftBeatZeek from SwiftBeat 0.37.0 or later. SwiftFlowZeek will be removed in 0.12.0.")
 public struct SSLLogRecord: Codable, Sendable, Equatable {
     public var ts: Double
     public var uid: String?
@@ -223,6 +226,7 @@ public struct SSLLogRecord: Codable, Sendable, Equatable {
 
 /// One `ssh.log` line: the cleartext SSH identification exchange and the
 /// HASSH/HASSHServer fingerprints derived from the KEXINIT algorithm lists.
+@available(*, deprecated, message: "Use SwiftBeatZeek from SwiftBeat 0.37.0 or later. SwiftFlowZeek will be removed in 0.12.0.")
 public struct SSHLogRecord: Codable, Sendable, Equatable {
     public var ts: Double
     public var uid: String?
@@ -280,6 +284,7 @@ public struct SSHLogRecord: Codable, Sendable, Equatable {
 /// One `quic.log` line: a decrypted QUIC v1/v2 Initial handshake carrying
 /// version, SNI (`server_name`), ALPN (`next_protocol`), and FoxIO QUIC JA4
 /// (`q13d...`).
+@available(*, deprecated, message: "Use SwiftBeatZeek from SwiftBeat 0.37.0 or later. SwiftFlowZeek will be removed in 0.12.0.")
 public struct QUICLogRecord: Codable, Sendable, Equatable {
     public var ts: Double
     public var uid: String?

@@ -6,6 +6,7 @@ import SwiftFlowCore
 /// (detection is the application's job); this type exists so a detection
 /// layer can render its alerts through the same EVE renderer as every
 /// other record, instead of hand-rolling the envelope.
+@available(*, deprecated, message: "Use SwiftBeatEVE from SwiftBeat 0.37.0 or later. SwiftFlowEVE will be removed in 0.12.0.")
 public struct EveAlert: Sendable, Equatable, Codable {
     /// Suricata's verdict label: `"allowed"` (alert-only) or `"blocked"`.
     public var action: String
@@ -56,6 +57,7 @@ public struct EveAlert: Sendable, Equatable, Codable {
 /// Encoded by hand (rather than one Codable per type) so the records share
 /// the envelope and each contributes only its own object. This module never
 /// imports SwiftPacket.
+@available(*, deprecated, message: "Use SwiftBeatEVE from SwiftBeat 0.37.0 or later. SwiftFlowEVE will be removed in 0.12.0.")
 public struct EveRecord: Encodable, Sendable {
     public enum Payload: Sendable {
         /// An externally-supplied detection alert; `appProto` names the
@@ -534,6 +536,7 @@ extension EveRecord {
 ///     for line in try! renderer.jsonLines(for: event) { write(line) }
 /// }
 /// ```
+@available(*, deprecated, message: "Use SwiftBeatEVE from SwiftBeat 0.37.0 or later. SwiftFlowEVE will be removed in 0.12.0.")
 public struct EveEventRenderer: Sendable {
     public init() {}
 
