@@ -70,7 +70,9 @@ extension DNSMessageView {
         // The root has no labels, and is written as a dot.
         let queryName = dns.questions.first.map { $0.name.isEmpty ? "." : $0.name }
         let questionSummary = dns.questions.first.map { question in
-            "\(question.typeName) \(queryName ?? "")"
+            // SwiftPacket has no name for incremental zone transfers (RFC 1995).
+            let type = question.type == 251 ? "IXFR" : question.typeName
+            return "\(type) \(queryName ?? "")"
         }
         var responseSummary: String?
         var isError = false

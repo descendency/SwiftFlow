@@ -97,8 +97,10 @@ struct SessionRobustnessTests {
         return Data([0, UInt8(message.count)]) + message
     }
 
-    @Test("DNS over TCP survives a bad message and joins a zone transfer")
-    func dnsTCP() {
+    @Test(
+        "DNS over TCP survives a bad message and joins a zone transfer",
+        arguments: [(UInt8(252), "AXFR a"), (251, "IXFR a")])
+    func dnsTCP(type: UInt8, query: String) {
         // Claims a question that is not there.
         let bad = Data([0, 12, 0, 9, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0])
         let out = play(
@@ -107,12 +109,12 @@ struct SessionRobustnessTests {
             [
                 .client(bad + dnsMessage(id: 1, type: 1, response: false)),
                 .server(dnsMessage(id: 1, type: 1, response: true)),
-                .client(dnsMessage(id: 2, type: 252, response: false)),
-                .server(dnsMessage(id: 2, type: 252, response: true)),
-                .server(dnsMessage(id: 2, type: 252, response: true)),
-                .server(dnsMessage(id: 2, type: 252, response: true)), .close,
+                .client(dnsMessage(id: 2, type: type, response: false)),
+                .server(dnsMessage(id: 2, type: type, response: true)),
+                .server(dnsMessage(id: 2, type: type, response: true)),
+                .server(dnsMessage(id: 2, type: type, response: true)), .close,
             ])
-        #expect(out.map(\.query) == ["A a", "AXFR a"])
+        #expect(out.map(\.query) == ["A a", query])
         #expect(out.map(\.status) == [.ok, .ok])
     }
 
