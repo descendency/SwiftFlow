@@ -2,6 +2,7 @@ import Foundation
 import SwiftFlowCore
 
 /// One rendered Zeek log line and the log it belongs to.
+@available(*, deprecated, message: "Use SwiftBeatZeek from SwiftBeat 0.37.0 or later. SwiftFlowZeek will be removed in 0.12.0.")
 public struct ZeekLine: Sendable, Equatable {
     /// The log name: `"conn"`, `"http"`, `"dns"`, `"ssl"`, `"x509"`,
     /// `"ssh"`, `"files"`, or `"weird"`.
@@ -24,6 +25,7 @@ public struct ZeekLine: Sendable, Equatable {
 ///     for line in renderer.lines(for: event) { write(line) }
 /// }
 /// ```
+@available(*, deprecated, message: "Use SwiftBeatZeek from SwiftBeat 0.37.0 or later. SwiftFlowZeek will be removed in 0.12.0.")
 public struct ZeekEventRenderer: Sendable {
     public init() {}
 

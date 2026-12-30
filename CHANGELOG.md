@@ -5,6 +5,11 @@ before 1.0, a minor version can change the API.
 
 ## Unreleased
 
+## 0.11.0
+
+- Deprecate SwiftFlowZeek and SwiftFlowEVE ahead of removal in 0.12.
+  See the README for compatible SwiftBeat products and versions.
+
 - The fingerprint and compare commands now check neutral observations,
   including buffers, certificates, answers and files. Recreate old fingerprint
   baselines. Renderer stage timings and both public renderer products remain

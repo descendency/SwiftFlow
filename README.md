@@ -6,6 +6,15 @@ stateless decode) and applications like SwiftBeat (detection rules, policy,
 logs). SwiftFlow owns the machinery every passive monitor re-invents: flows,
 streams, transactions, and files.
 
+## Migrating Zeek and EVE output
+
+SwiftFlow 0.11 is the last version with `SwiftFlowZeek` and `SwiftFlowEVE`.
+Add [SwiftBeat](https://github.com/descendency/SwiftBeat) to your package,
+replace the product dependencies and imports with `SwiftBeatZeek` and
+`SwiftBeatEVE`, and keep the same renderer type names. SwiftBeat 0.37.x
+pairs with SwiftFlow 0.10.x. Use that pair to migrate before upgrading
+to SwiftFlow 0.12. Native event consumers need no renderer dependency.
+
 | Layer | Responsibility | Statefulness |
 | --- | --- | --- |
 | SwiftPacket | Capture I/O + stateless per-packet decode | none |

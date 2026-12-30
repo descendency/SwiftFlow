@@ -14,6 +14,7 @@ func zeekName(_ transport: TransportProtocol) -> String {
 /// One `conn.log` line — a completed flow with Zeek's field names and
 /// semantics (ICMP type/code in the port columns, `conn_state`, history,
 /// Community ID).
+@available(*, deprecated, message: "Use SwiftBeatZeek from SwiftBeat 0.37.0 or later. SwiftFlowZeek will be removed in 0.12.0.")
 public struct ConnLogRecord: Codable, Sendable, Equatable {
     public var ts: Double
     public var uid: String
@@ -102,6 +103,7 @@ public struct ConnLogRecord: Codable, Sendable, Equatable {
 }
 
 /// One `weird.log` line — a protocol anomaly.
+@available(*, deprecated, message: "Use SwiftBeatZeek from SwiftBeat 0.37.0 or later. SwiftFlowZeek will be removed in 0.12.0.")
 public struct WeirdLogRecord: Codable, Sendable, Equatable {
     public var ts: Double
     public var uid: String?
@@ -154,6 +156,7 @@ public struct WeirdLogRecord: Codable, Sendable, Equatable {
 }
 
 /// One `files.log` line — a carved file, linked to its flow by `conn_uid`.
+@available(*, deprecated, message: "Use SwiftBeatZeek from SwiftBeat 0.37.0 or later. SwiftFlowZeek will be removed in 0.12.0.")
 public struct FilesLogRecord: Codable, Sendable, Equatable {
     public var ts: Double
     public var fuid: String
@@ -210,6 +213,7 @@ public struct FilesLogRecord: Codable, Sendable, Equatable {
 
 /// One `x509.log` line — one certificate seen in a TLS handshake, linked to
 /// its connection by `uid` (Zeek emits one line per chain element too).
+@available(*, deprecated, message: "Use SwiftBeatZeek from SwiftBeat 0.37.0 or later. SwiftFlowZeek will be removed in 0.12.0.")
 public struct X509LogRecord: Codable, Sendable, Equatable {
     public var ts: Double
     public var uid: String?
