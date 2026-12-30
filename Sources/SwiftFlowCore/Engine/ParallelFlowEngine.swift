@@ -110,7 +110,8 @@ private final class ParallelRun {
     let workers: [FlowWorker]
     let bus: FlowEventBus
     var clock = CaptureClock()
-    var router: DecodedSession
+    let router: StackDecoder
+    var routingStack = DecodedStack()
 
     init(engine: FlowEngine, bus: FlowEventBus, count: Int, size: Int) throws {
         let c = engine.configuration
@@ -121,7 +122,7 @@ private final class ParallelRun {
         else { throw FlowEngine.ParallelError.invalidConfiguration }
         guard c.activeFlowInterval == nil else { throw FlowEngine.ParallelError.activeSnapshotsUnsupported }
         self.bus = bus
-        router = DecodedSession(registry: c.decoders.selectingApplications(.none))
+        router = StackDecoder(registry: c.decoders.selectingApplications(.none))
         workers = (0..<count).map { id in
             func share(_ n: Int) -> Int { n / count + (id < n % count ? 1 : 0) }
             var local = c
@@ -142,8 +143,8 @@ private final class ParallelRun {
         if listening { owners.reserveCapacity(packets.count) }
         for (i, packet) in packets.enumerated() {
             _ = clock.note(nanoseconds: packet.info.timestampNanoseconds)
-            let key = route(packet)
-            let lane = Int(UInt(bitPattern: key.hashValue) % UInt(workers.count))
+            let key = MonitorRoute.hash(packet, scratch: &routingStack, fallback: router)
+            let lane = Int(key.multipliedFullWidth(by: UInt64(workers.count)).high)
             lanes[lane].append(i)
             if listening { owners.append(lane) }
         }
@@ -168,35 +169,6 @@ private final class ParallelRun {
                 next[id] += 1
             }
         }
-    }
-
-    // Symmetric host-pair routing. Read only fixed offsets for plain Ethernet
-    // TCP, DNS and UDP/443. Other link types, tunnels, extension headers and VLANs use the
-    // decoder's inner addresses to land on the same worker.
-    private func route(_ packet: CapturedPacket) -> UInt64 {
-        if packet.linkType == .ethernet, let pair = packet.data.withUnsafeBytes({ raw -> UInt64? in
-            guard raw.count >= 34 else { return nil }
-            func direct(_ proto: UInt8, _ start: Int) -> Bool {
-                if proto == 6 { return true }
-                guard proto == 17, raw.count >= start + 8 else { return false }
-                let src = raw.loadUnaligned(fromByteOffset: start, as: UInt16.self).bigEndian
-                let dst = raw.loadUnaligned(fromByteOffset: start + 2, as: UInt16.self).bigEndian
-                return src == 53 || dst == 53 || src == 443 || dst == 443
-            }
-            if raw[12] == 8, raw[13] == 0, raw[14] == 0x45, direct(raw[23], 34) {
-                let a = raw.loadUnaligned(fromByteOffset: 26, as: UInt32.self)
-                let b = raw.loadUnaligned(fromByteOffset: 30, as: UInt32.self)
-                return UInt64((a ^ b).bigEndian)
-            }
-            if raw.count >= 54, raw[12] == 0x86, raw[13] == 0xdd, raw[14] >> 4 == 6, direct(raw[20], 54) {
-                let a = raw.loadUnaligned(fromByteOffset: 30, as: UInt64.self)
-                let b = raw.loadUnaligned(fromByteOffset: 46, as: UInt64.self)
-                return (a ^ b).bigEndian
-            }
-            return nil
-        }) { return pair }
-        router.decode(packet)
-        return (router.sourceAddress?.low ?? 0) ^ (router.destinationAddress?.low ?? 0)
     }
 
     func finish() async -> FlowEngine.Summary {

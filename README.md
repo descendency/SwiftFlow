@@ -8,11 +8,11 @@ streams, transactions, and files.
 
 ## Migrating Zeek and EVE output
 
-SwiftFlow 0.11 is the last version with `SwiftFlowZeek` and `SwiftFlowEVE`.
+SwiftFlow 0.11 was the last version with `SwiftFlowZeek` and `SwiftFlowEVE`.
 Add [SwiftBeat](https://github.com/descendency/SwiftBeat) to your package,
 replace the product dependencies and imports with `SwiftBeatZeek` and
 `SwiftBeatEVE`, and keep the same renderer type names. SwiftBeat 0.37.x
-pairs with SwiftFlow 0.10.x. Use that pair to migrate before upgrading
+pairs with SwiftFlow 0.10.x. Upgrade SwiftBeat to 0.38.x when moving
 to SwiftFlow 0.12. Native event consumers need no renderer dependency.
 
 | Layer | Responsibility | Statefulness |
@@ -37,7 +37,7 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
 | F6 | File carver: streaming hashes, MIME sniffing, uploads + downloads | ✅ |
 | F7 | `FlowEvent` facade + one-pass `FlowEngine` publishing to a bus | ✅ |
 | F8 | `CaptureClock`, userspace-BPF stage, live capture + loss stats, pcapng/SLL input | ✅ |
-| F9 | `SwiftFlowZeek` (TSV) and `SwiftFlowEVE` (JSON) renderer companions | ✅ |
+| F9 | `SwiftBeatZeek` (TSV) and `SwiftBeatEVE` (JSON) in SwiftBeat | ✅ |
 
 ## What's here
 
@@ -123,17 +123,6 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
   link types via `MultiLinkBPFProgram`; the bridge opens pcap, pcapng (incl.
   Linux SLL and multi-interface captures), and live interfaces, with kernel
   drop-count reporting.
-- **Renderer companions** — `SwiftFlowZeek` emits Zeek-style TSV
-  (`conn` / `http` / `dns` / `ssl` / `x509` / `ssh` / `quic` / `files` /
-  `weird`, with DTLS mapped into `ssl`/`x509`) and `SwiftFlowEVE` emits
-  Suricata EVE JSON (`flow` / `http` / `dns` / `tls` / `dtls` / `ssh` /
-  `quic` / `fileinfo`, including `ja4h`, `ja4x`, `ja4t`/`ja4ts`, `cyu`, and
-  SSH host keys), each as one bus subscription. `SwiftFlowEVE` also renders
-  externally-supplied detection `alert` records (`EveAlert` + a transaction or
-  explicit 5-tuple envelope), so a rule engine's alerts share the same renderer
-  — and the same `eve.json` — as everything else. They live outside the core,
-  which stays schema-agnostic — and they import only SwiftFlow's neutral types,
-  proving the boundary holds.
 - **Neutral value types** — `Flow`, `Transaction`, `FileObject`, `Weird`,
   `FlowEvent`, `FlowKey`, `FlowEndpoint`, `IPAddress` carry no SwiftPacket
   types, so downstream consumers never inherit the capture stack.
@@ -142,14 +131,17 @@ Everything stateful is a **value type driven by injected packet timestamps**
 (deterministic, replay-correct, no wall-clock flakiness), and every stateful
 structure is **bounded** (idle timeouts, byte caps, datagram caps).
 
-## Usage
+## TCP and packet processing
 
-Use the event bus directly for application logic. For new Zeek and EVE
-integrations, the successor products are `SwiftBeatZeek` and `SwiftBeatEVE`
-in [SwiftBeat](https://github.com/descendency/SwiftBeat). Until those
-products are released, keep using the existing SwiftFlow companions.
-They remain available for compatibility. SwiftFlow has no dependency on
-SwiftBeat.
+SwiftPacket supplies worker routing and HTTP head parsing. SwiftFlow keeps
+connection state, pairs requests and responses, and chooses when to report
+gaps. Its TCP stream tracks disjoint buffered bytes, capture truncation and
+SYN changes. SwiftPacket tracks segment arrivals and handles stream eviction
+and resets separately. The two engines share conformance tests for overlap
+policy, retransmissions, sequence wraparound and FIN delivery. Their buffer
+limits and connection lifecycle policies are independent.
+
+## Usage
 
 ```swift
 import SwiftFlow
@@ -202,7 +194,7 @@ See the [benchmark comparison](Docs/ParallelFlowEngine.md) for the tradeoffs.
 
 ## Building
 
-Requires Swift 6. SwiftPM resolves SwiftPacket from GitHub with a minimum version of 0.6.0.
+Requires Swift 6. SwiftPM resolves SwiftPacket from GitHub with a minimum version of 0.7.0.
 
 ```sh
 swift build

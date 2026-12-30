@@ -2,8 +2,6 @@ import Foundation
 import Testing
 
 @testable import SwiftFlow
-@testable import SwiftFlowEVE
-@testable import SwiftFlowZeek
 
 /// The bus-level exposure of the migration primitives: `.activeFlows`
 /// snapshots on a configured cadence, and `.stream` delivery events feeding
@@ -157,32 +155,5 @@ struct EngineExposureTests {
             return false
         }
         #expect(closedEnded)
-    }
-
-    @Test("Renderers ignore the new event cases")
-    func renderersIgnoreNewCases() throws {
-        let flow = SwiftFlow.Flow(
-            start: Date(timeIntervalSince1970: 0), uid: "Cx",
-            originator: FlowEndpoint(address: IPAddress("10.0.0.2")!, port: 1),
-            responder: FlowEndpoint(address: IPAddress("10.0.0.3")!, port: 2),
-            transport: .tcp, service: nil, duration: 0,
-            originatorBytes: 0, responderBytes: 0,
-            originatorPackets: 1, responderPackets: 0,
-            originatorIPBytes: 0, responderIPBytes: 0,
-            state: .attempted, history: "S", communityID: nil)
-        let time = CaptureTime(wallClock: Date(timeIntervalSince1970: 0), offset: .zero)
-        let id = TCPConnectionID(
-            client: FlowEndpoint(address: IPAddress("10.0.0.2")!, port: 1),
-            server: FlowEndpoint(address: IPAddress("10.0.0.3")!, port: 2))
-        let events: [FlowEvent] = [
-            .activeFlows([flow], time),
-            .stream(.data(id, .clientToServer, Data("x".utf8)), time),
-        ]
-        let zeek = ZeekEventRenderer()
-        let eve = EveEventRenderer()
-        for event in events {
-            #expect(zeek.lines(for: event).isEmpty)
-            #expect(try eve.jsonLines(for: event).isEmpty)
-        }
     }
 }

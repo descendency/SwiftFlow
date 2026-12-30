@@ -3,8 +3,6 @@ import SwiftPacket
 import Testing
 
 @testable import SwiftFlow
-@testable import SwiftFlowEVE
-@testable import SwiftFlowZeek
 
 #if canImport(CryptoKit)
     import CryptoKit
@@ -244,13 +242,6 @@ struct SwiftPacket04IntegrationTests {
         #expect(tx.bufferText(.quicCyu)?.count == 32)
         #expect(tx.latency != nil)
         #expect(tx.bytesIn > 0)
-
-        let eve = EveEventRenderer()
-        let lines = try eve.jsonLines(for: .transaction(tx, txTuple.1))
-        #expect(lines.count == 1)
-        #expect(lines[0].contains("\"ja4s\":\"q13"))
-        #expect(lines[0].contains("\"cyu\":\""))
-        #expect(lines[0].contains("\"cipher\":\"TLS_AES_256_GCM_SHA384\""))
     }
 
     @Test("QUIC tracker follows the connection ID change a Retry causes")
@@ -420,18 +411,6 @@ struct SwiftPacket04IntegrationTests {
         #expect(leaf.subject.contains("test.swiftpacket.example"))
         #expect(leaf.ja4x?.split(separator: "_").count == 3)
         #expect(tx.bufferText(.tlsCertJa4x) == leaf.ja4x)
-
-        // Zeek emits ssl.log + x509.log for DTLS.
-        let zeek = ZeekEventRenderer()
-        let zeekLines = zeek.lines(for: .transaction(tx, txTuple.1))
-        #expect(zeekLines.map(\.log) == ["ssl", "x509"])
-
-        // EVE emits event_type: dtls with ja4x.
-        let eve = EveEventRenderer()
-        let eveLines = try eve.jsonLines(for: .transaction(tx, txTuple.1))
-        #expect(eveLines.count == 1)
-        #expect(eveLines[0].contains("\"event_type\":\"dtls\""))
-        #expect(eveLines[0].contains("\"ja4x\":\"\(leaf.ja4x!)\""))
     }
 
     // MARK: - 3. HTTP 0.4: JA4H, multi-Cookie, chunk extensions/trailers, smuggling weirds
@@ -489,11 +468,6 @@ struct SwiftPacket04IntegrationTests {
         }.first)
         #expect(weird.detail?.contains("cl_te_conflict") == true)
         #expect(weird.uid == tx.uid)
-
-        // EVE HTTP record carries ja4h.
-        let eve = EveEventRenderer()
-        let lines = try eve.jsonLines(for: .transaction(tx, txTuple.1))
-        #expect(lines[0].contains("\"ja4h\":\"\(ja4h)\""))
     }
 
     // MARK: - 4. SSH 0.4: Skip SSH_MSG_IGNORE before KEXINIT & parse KEXDH_REPLY host key
@@ -553,12 +527,6 @@ struct SwiftPacket04IntegrationTests {
         #expect(tx.bufferText(.sshHasshServer)?.count == 32)
         #expect(tx.bufferText(.sshHostKeyAlgorithm) == "ssh-ed25519")
         #expect(tx.bufferText(.sshHostKeyFingerprint)?.hasPrefix("SHA256:") == true)
-
-        let eve = EveEventRenderer()
-        let time = CaptureTime(wallClock: Date(timeIntervalSince1970: 1_700_000_000), offset: .zero)
-        let line = try #require(try eve.jsonLines(for: .transaction(tx, time)).first)
-        #expect(line.contains("\"host_key_alg\":\"ssh-ed25519\""))
-        #expect(line.contains("\"host_key_fingerprint\":\"SHA256:"))
     }
 
     // MARK: - 5. DecodedSession 0.4: VLAN fast slots, outer tunnel IP, failedLayerType, JA4T/JA4TS
@@ -652,11 +620,6 @@ struct SwiftPacket04IntegrationTests {
         let flow = try #require(sink.flows.first)
         #expect(flow.ja4t == "65535_2-3-0_1460_6")
         #expect(flow.ja4ts == "29200_2-3-0_1460_7")
-
-        let eve = EveEventRenderer()
-        let line = try eve.jsonLine(for: EveRecord(flow: flow))
-        #expect(line.contains("\"ja4t\":\"65535_2-3-0_1460_6\""))
-        #expect(line.contains("\"ja4ts\":\"29200_2-3-0_1460_7\""))
     }
 
     // MARK: - 6. Lossless nanosecond CaptureClock + zero-copy FlowEngine.run(source:)

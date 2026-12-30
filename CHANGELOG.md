@@ -5,6 +5,14 @@ before 1.0, a minor version can change the API.
 
 ## Unreleased
 
+## 0.12.0
+
+- Preserve previously buffered TCP bytes when a gap filler overlaps them under firstWins.
+- Remove the deprecated SwiftFlowZeek and SwiftFlowEVE products and their
+  output timings. Use SwiftBeatZeek and SwiftBeatEVE for reporting.
+- Require SwiftPacket 0.7 for shared worker routing, including IPv6 prefixes,
+  incremental HTTP head parsing, and shared validation of chunk size lines.
+
 ## 0.11.0
 
 - Deprecate SwiftFlowZeek and SwiftFlowEVE ahead of removal in 0.12.

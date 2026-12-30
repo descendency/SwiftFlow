@@ -19,18 +19,14 @@ let package = Package(
         // Capture I/O bridge (libpcap, live interfaces, kernel stats, and
         // multi-link userspace BPF filtering) layered over SwiftFlowCore.
         .library(name: "SwiftFlowCapture", targets: ["SwiftFlowCapture"]),
-        // Optional renderer companions consuming only SwiftFlowCore's neutral
-        // event types (zero SwiftPacket / zero libpcap dependencies).
-        .library(name: "SwiftFlowZeek", targets: ["SwiftFlowZeek"]),
-        .library(name: "SwiftFlowEVE", targets: ["SwiftFlowEVE"]),
         // Times each pipeline stage alone (`stages`), and DecodedSession
         // against per-consumer Packet.decode (`decode`).
         .executable(name: "swiftflow-bench", targets: ["swiftflow-bench"]),
     ],
     dependencies: [
-        // SwiftPacket 0.6.0: modular SwiftPacketCore (C-free),
+        // SwiftPacket 0.7.0: modular SwiftPacketCore (C-free),
         // SwiftPacketReassembly, and SwiftPacketCapture (libpcap/BPF).
-        .package(url: "https://github.com/descendency/SwiftPacket.git", from: "0.6.0"),
+        .package(url: "https://github.com/descendency/SwiftPacket.git", from: "0.7.0"),
         // Hashing/crypto on Linux (Apple platforms use CryptoKit).
         .package(url: "https://github.com/apple/swift-crypto.git", from: "3.0.0"),
     ],
@@ -60,17 +56,11 @@ let package = Package(
                 "SwiftFlowCapture",
             ]
         ),
-        // Renderers consume only SwiftFlowCore's neutral event types — they
-        // never import SwiftPacket or libpcap, proving the boundary holds.
-        .target(name: "SwiftFlowZeek", dependencies: ["SwiftFlowCore"]),
-        .target(name: "SwiftFlowEVE", dependencies: ["SwiftFlowCore"]),
         .executableTarget(
             name: "swiftflow-bench",
             dependencies: [
                 "SwiftFlowCore",
                 "SwiftFlowCapture",
-                "SwiftFlowZeek",
-                "SwiftFlowEVE",
                 .product(name: "SwiftPacketCore", package: "SwiftPacket"),
             ]
         ),
@@ -82,9 +72,9 @@ let package = Package(
                 "SwiftFlow",
                 "SwiftFlowCore",
                 "SwiftFlowCapture",
-                "SwiftFlowZeek",
-                "SwiftFlowEVE",
                 .product(name: "SwiftPacket", package: "SwiftPacket"),
+                .product(name: "SwiftPacketCore", package: "SwiftPacket"),
+                .product(name: "SwiftPacketReassembly", package: "SwiftPacket"),
             ]
         ),
     ],

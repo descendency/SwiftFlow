@@ -2,7 +2,6 @@ import Foundation
 import Testing
 
 @testable import SwiftFlow
-@testable import SwiftFlowEVE
 
 /// Community ID stamping on transactions, the file accessors, and the
 /// engine-level TCP/UDP checksum weirds.
@@ -100,26 +99,6 @@ struct TransactionStampingTests {
         #expect(decoded.communityID == "1:stamped=")
     }
 
-    @Test("EVE prefers the stamped communityID over recomputing")
-    func evePrefersStamp() throws {
-        var transaction = Transaction(
-            type: "http", transport: .tcp,
-            client: FlowEndpoint(address: IPAddress("10.0.0.2")!, port: 49152),
-            server: FlowEndpoint(address: IPAddress("93.184.216.34")!, port: 80),
-            start: .zero, latency: nil, status: .ok,
-            query: "GET /", response: "200 OK", bytesOut: 0, bytesIn: 0)
-        let time = CaptureTime(wallClock: Date(timeIntervalSince1970: 0), offset: .zero)
-
-        // Unstamped: EVE falls back to computing from the 5-tuple.
-        let computed = try #require(EveRecord(transaction: transaction, time: time))
-        #expect(computed.communityID?.hasPrefix("1:") == true)
-
-        // Stamped (e.g. with a non-default seed): EVE uses it verbatim.
-        transaction.communityID = "1:seeded-stamp="
-        let stamped = try #require(EveRecord(transaction: transaction, time: time))
-        #expect(stamped.communityID == "1:seeded-stamp=")
-    }
-
     @Test("requestFile/responseFile pick files by direction")
     func fileAccessors() {
         var transaction = Transaction(
@@ -210,6 +189,5 @@ struct TransactionStampingTests {
             if case .file(let f) = $0 { f } else { nil }
         }.first)
         #expect(fileEvent.communityID == flow.communityID)
-        #expect(EveRecord(file: fileEvent).communityID == flow.communityID)
     }
 }

@@ -2,8 +2,6 @@ import Foundation
 import Testing
 
 @testable import SwiftFlow
-import SwiftFlowEVE
-import SwiftFlowZeek
 
 #if canImport(CryptoKit)
     import CryptoKit
@@ -96,23 +94,6 @@ struct FilesTests {
         #expect(shaOnly.sha256 == both.sha256)
         #expect(shaOnly.mimeType == both.mimeType)
         #expect(shaOnly.totalBytes == both.totalBytes)
-    }
-
-    @Test("Renderers leave a missing MD5 unset")
-    func missingMD5Rendering() throws {
-        let file = FileObject(
-            fuid: "Fabc", source: "HTTP", fromClient: false, mimeType: nil,
-            totalBytes: 3, md5: "", sha256: "cafe")
-        let event = FileEvent(
-            file: file, uid: "C1",
-            time: CaptureTime(wallClock: Date(timeIntervalSince1970: 0), offset: .zero),
-            client: id.client, server: id.server, transport: .tcp)
-        #expect(FilesLogRecord(event: event).logLine.hasSuffix("\t3\t-\tcafe"))
-        let json = try JSONEncoder().encode(EveRecord(file: event))
-        let object = try #require(JSONSerialization.jsonObject(with: json) as? [String: Any])
-        let fileinfo = try #require(object["fileinfo"] as? [String: Any])
-        #expect(fileinfo["md5"] == nil)
-        #expect(fileinfo["sha256"] as? String == "cafe")
     }
 
     @Test("The full body is hashed even past the 4 KiB inspect limit")

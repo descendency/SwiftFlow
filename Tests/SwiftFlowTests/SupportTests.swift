@@ -3,7 +3,6 @@ import Testing
 
 @testable import SwiftFlow
 @testable import SwiftFlowCore
-@testable import SwiftFlowZeek
 
 @Suite("Support types")
 struct SupportTests {
@@ -197,14 +196,6 @@ struct SupportTests {
         let removed = map.removeAll { $0.isEmpty }
         #expect(removed.count == 2)
         #expect(map.isEmpty)
-    }
-
-    @Test("Zeek fields escape control characters and a literal dash")
-    func zeekEscaping() {
-        #expect(tsv("a\tb\u{1B}[0m\u{0}\\é") == "a\\x09b\\x1b[0m\\x00\\\\é")
-        #expect(tsv("-") == "\\x2d")
-        #expect(tsv(nil) == "-")
-        #expect(tsv("a-b") == "a-b")
     }
 
     @Test("Equal addresses hash alike; different ones do not")
