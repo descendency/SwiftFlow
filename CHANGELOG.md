@@ -3,7 +3,7 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
-## Unreleased
+## 0.13.0
 
 - Report an incremental zone transfer in several messages as one transaction. Its
   later messages were reported as unmatched.
