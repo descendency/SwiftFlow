@@ -118,6 +118,21 @@ struct SessionRobustnessTests {
         #expect(out.map(\.status) == [.ok, .ok])
     }
 
+    @Test("DNS types and codes use their registered names")
+    func dnsNames() {
+        #expect([13, 60, 251, 256, 65280].map(DNSNames.type) == ["HINFO", "CDNSKEY", "IXFR", "URI", "TYPE65280"])
+        #expect([0, 6, 23, 99].map(DNSNames.responseCode) == ["NOERROR", "YXDOMAIN", "BADCOOKIE", "RCODE-99"])
+        // One pair from the wire, with YXDOMAIN in the answer.
+        var answer = dnsMessage(id: 1, type: 13, response: true)
+        answer[5] = 6
+        let out = play(
+            DNSTCPConnectionAnalyzer(
+                connection: TCPConnectionID(client: Self.client, server: Self.server(53))),
+            [.client(dnsMessage(id: 1, type: 13, response: false)), .server(answer), .close])
+        #expect(out.map(\.query) == ["HINFO a"])
+        #expect(out.map(\.response) == ["YXDOMAIN, 0 answer(s)"])
+    }
+
     // MARK: - TLS
 
     private func tls() -> TLSConnectionAnalyzer {

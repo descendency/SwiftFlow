@@ -56,8 +56,8 @@ public struct FlowTable {
         let firstSeen: Date
         var lastSeen: Date
 
-        var origPackets = 0, origBytes = 0, origIPBytes = 0
-        var respPackets = 0, respBytes = 0, respIPBytes = 0
+        var origPackets = 0, origBytes = 0, origIPBytes = 0, origDatagramBytes = 0
+        var respPackets = 0, respBytes = 0, respIPBytes = 0, respDatagramBytes = 0
 
         // TCP handshake / teardown state.
         var origSyn = false, respSynAck = false
@@ -242,10 +242,12 @@ public struct FlowTable {
                 entry.origPackets += 1
                 entry.origBytes += packet.payloadBytes
                 entry.origIPBytes += packet.ipBytes
+                entry.origDatagramBytes += packet.datagramBytes
             } else {
                 entry.respPackets += 1
                 entry.respBytes += packet.payloadBytes
                 entry.respIPBytes += packet.ipBytes
+                entry.respDatagramBytes += packet.datagramBytes
             }
             if packet.timestamp > entry.lastSeen {
                 entry.lastSeen = packet.timestamp
@@ -532,7 +534,9 @@ public struct FlowTable {
             ja4t: entry.ja4t,
             ja4ts: entry.ja4ts,
             vlanIDs: entry.vlanIDs,
-            tunnel: entry.tunnel
+            tunnel: entry.tunnel,
+            originatorDatagramBytes: entry.origDatagramBytes,
+            responderDatagramBytes: entry.respDatagramBytes
         )
     }
 
