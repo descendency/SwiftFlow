@@ -5,6 +5,10 @@ before 1.0, a minor version can change the API.
 
 ## Unreleased
 
+- Name DNS type 251 `IXFR` instead of `TYPE251`, and report an incremental zone
+  transfer in several messages as one transaction. Its later messages were
+  reported as unmatched.
+
 ## 0.12.0
 
 - Preserve previously buffered TCP bytes when a gap filler overlaps them under firstWins.
