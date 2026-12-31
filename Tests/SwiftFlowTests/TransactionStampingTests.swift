@@ -1,4 +1,5 @@
 import Foundation
+import SwiftPacket
 import Testing
 
 @testable import SwiftFlow
@@ -68,6 +69,30 @@ struct TransactionStampingTests {
         #expect(dns.communityID == "1:N57djTfSBnsMHb6PN5Wdd38OkaI=")
         let udpFlow = try #require(sink.flows.first { $0.transport == .udp })
         #expect(dns.communityID == udpFlow.communityID)
+    }
+
+    @Test("An unanswered lookup on another port names the service of its flow")
+    func unansweredLookupNamesService() async throws {
+        // Bytes 36 and 37 hold the destination port. Without a checksum,
+        // only the port says LLMNR.
+        var query = PcapFixture.dnsQueryFrame()
+        query.replaceSubrange(36..<38, with: [UInt8(5355 >> 8), UInt8(5355 & 255)])
+        query.replaceSubrange(40..<42, with: [0, 0])
+        // Two minutes later, another flow makes the first one time out.
+        let later = PcapFixture.tcpFrame(fromClient: true, seq: 1000, flags: .init(syn: true))
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let packets = AsyncStream<CapturedPacket> { stream in
+            stream.yield(PcapFixture.captured(query, at: start))
+            stream.yield(PcapFixture.captured(later, at: start.addingTimeInterval(120)))
+            stream.finish()
+        }
+        let sink = Sink()
+        var bus = FlowEventBus()
+        bus.subscribe { sink.events.append($0) }
+        _ = try await FlowEngine(analyzers: AnalyzerRegistry()).run(packets, bus: bus)
+        let flow = try #require(sink.flows.first { $0.transport == .udp })
+        #expect(flow.service == "dns")
+        #expect(sink.transactions.map(\.status) == [.unanswered])
     }
 
     @Test("A custom seed flows through to both flow and transaction stamps")

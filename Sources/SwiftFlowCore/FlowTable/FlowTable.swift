@@ -140,6 +140,17 @@ public struct FlowTable {
         flows.read(key, hash: hash) { $0.uid } ?? recentlyClosed.read(key, hash: hash) { $0.uid }
     }
 
+    /// ``uid(for:hash:)`` that also records the service of an open flow that
+    /// has none, for protocols that one packet identifies.
+    mutating func uid(for key: FlowKey, hash: UInt32, identifiedAs service: String) -> String? {
+        var uid: String?
+        flows.modify(key, hash: hash) { entry in
+            if entry.service == nil { entry.service = service }
+            uid = entry.uid
+        }
+        return uid ?? recentlyClosed.read(key, hash: hash) { $0.uid }
+    }
+
     /// Records an analyzer-derived service (e.g. `http`, `ssl`) on an open
     /// flow, so its record reflects the real protocol rather than the port
     /// heuristic. A no-op once closed.
