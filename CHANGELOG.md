@@ -3,7 +3,7 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
-## Unreleased
+## 0.16.0
 
 ### Added
 - `FlowEngine` reports Kerberos over UDP as `krb5` transactions. Before, only Kerberos over
