@@ -38,6 +38,9 @@ public struct FlowPacket: Sendable {
     /// new connection on the same 4-tuple; without it (`nil`), only a SYN
     /// after a close starts a new flow.
     public let sequence: UInt32?
+    /// TCP acknowledgment number, `nil` without the ACK flag. It shows that
+    /// bytes arrived which the capture lacks.
+    public let acknowledgment: UInt32?
 
     public init(
         key: FlowKey,
@@ -58,7 +61,8 @@ public struct FlowPacket: Sendable {
         vlanIDs: [UInt16] = [],
         tunnel: TunnelInfo? = nil,
         sequence: UInt32? = nil,
-        datagramBytes: Int? = nil
+        datagramBytes: Int? = nil,
+        acknowledgment: UInt32? = nil
     ) {
         self.key = key
         self.source = source
@@ -78,6 +82,7 @@ public struct FlowPacket: Sendable {
         self.vlanIDs = vlanIDs
         self.tunnel = tunnel
         self.sequence = sequence
+        self.acknowledgment = acknowledgment
         self.datagramBytes = datagramBytes ?? ipBytes
     }
 }

@@ -71,7 +71,7 @@ public struct Flow: Sendable, Equatable, Codable {
     /// Seconds between the first and last packet.
     public let duration: TimeInterval
 
-    /// L4 payload bytes sent by the originator (accurate for TCP/ICMP).
+    /// L4 payload bytes of the originator's packets, with retransmissions.
     public let originatorBytes: Int
     public let responderBytes: Int
     public let originatorPackets: Int
@@ -83,6 +83,16 @@ public struct Flow: Sendable, Equatable, Codable {
     /// padding. Nil in records that were stored by older versions.
     public let originatorDatagramBytes: Int?
     public let responderDatagramBytes: Int?
+
+    /// Payload bytes per direction according to the TCP sequence numbers: a
+    /// retransmitted byte counts once, and a byte missing from the capture
+    /// still counts. Zeek's `orig_bytes` and `resp_bytes`. Nil for other
+    /// transports, and in records that were stored by older versions.
+    public let originatorStreamBytes: Int?
+    public let responderStreamBytes: Int?
+    /// Payload bytes of both directions that were sent but never captured.
+    /// Zeek's `missed_bytes`.
+    public let missedBytes: Int?
 
     public let state: ConnState
     /// The Zeek history string (one letter per first-seen packet kind:
@@ -150,7 +160,10 @@ public struct Flow: Sendable, Equatable, Codable {
             vlanIDs: vlanIDs,
             tunnel: tunnel,
             originatorDatagramBytes: originatorDatagramBytes,
-            responderDatagramBytes: responderDatagramBytes
+            responderDatagramBytes: responderDatagramBytes,
+            originatorStreamBytes: originatorStreamBytes,
+            responderStreamBytes: responderStreamBytes,
+            missedBytes: missedBytes
         )
     }
 
@@ -180,7 +193,10 @@ public struct Flow: Sendable, Equatable, Codable {
             vlanIDs: vlanIDs,
             tunnel: tunnel,
             originatorDatagramBytes: originatorDatagramBytes,
-            responderDatagramBytes: responderDatagramBytes
+            responderDatagramBytes: responderDatagramBytes,
+            originatorStreamBytes: originatorStreamBytes,
+            responderStreamBytes: responderStreamBytes,
+            missedBytes: missedBytes
         )
     }
 
@@ -209,7 +225,10 @@ public struct Flow: Sendable, Equatable, Codable {
         vlanIDs: [UInt16] = [],
         tunnel: TunnelInfo? = nil,
         originatorDatagramBytes: Int? = nil,
-        responderDatagramBytes: Int? = nil
+        responderDatagramBytes: Int? = nil,
+        originatorStreamBytes: Int? = nil,
+        responderStreamBytes: Int? = nil,
+        missedBytes: Int? = nil
     ) {
         self.start = start
         self.uid = uid
@@ -236,5 +255,8 @@ public struct Flow: Sendable, Equatable, Codable {
         self.tunnel = tunnel
         self.originatorDatagramBytes = originatorDatagramBytes
         self.responderDatagramBytes = responderDatagramBytes
+        self.originatorStreamBytes = originatorStreamBytes
+        self.responderStreamBytes = responderStreamBytes
+        self.missedBytes = missedBytes
     }
 }

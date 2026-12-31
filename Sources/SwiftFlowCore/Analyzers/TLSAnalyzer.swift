@@ -328,6 +328,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     public static func matchesContent(_ data: Data) -> Bool {
         TLSDecoder.looksLikeTLSRecord(data)
     }
+    public static func claims(_ data: Data) -> Bool { matchesContent(data) }
 
     /// Applies to the files in decrypted HTTP.
     private let computesMD5: Bool

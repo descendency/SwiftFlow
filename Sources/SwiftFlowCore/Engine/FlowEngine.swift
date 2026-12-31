@@ -197,7 +197,9 @@ public struct FlowEngine: Sendable {
 
             // Paired DNS: query↔response correlated by transaction ID.
             if var sample = session.dnsSample(for: identity) {
-                sample.uid = flows.uid(for: sample.flowKey, hash: hash)
+                // An unanswered query can outlast its flow, too late to name
+                // the service.
+                sample.uid = flows.uid(for: sample.flowKey, hash: hash, identifiedAs: "dns")
                 for transaction in dnsTracker.observe(sample, at: time.offset) {
                     publishTransaction(
                         transaction, at: time, pendingClosedFlows: &closedFlows)

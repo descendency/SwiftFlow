@@ -152,6 +152,7 @@ public struct SSHConnectionAnalyzer: ProtocolAnalyzer {
     public static func matchesContent(_ data: Data) -> Bool {
         data.hasPrefix("SSH-")
     }
+    public static func claims(_ data: Data) -> Bool { matchesContent(data) }
 
     private let id: TCPConnectionID
     private var clientParser = SSHDirectionParser()

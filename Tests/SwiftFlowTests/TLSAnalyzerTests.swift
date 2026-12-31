@@ -340,6 +340,39 @@ struct DPDTests {
         #expect(events.contains { $0.type == "http" && $0.query == "GET /x" })
     }
 
+    /// Sends one opening to a port and returns the analyzer types that reported it.
+    private func types(port: UInt16, client: String, server: String) -> [String] {
+        var registry = AnalyzerRegistry()
+        registry.register(HTTPConnectionAnalyzer.self)
+        registry.register(TLSConnectionAnalyzer.self)
+        registry.register(SSHConnectionAnalyzer.self)
+        registry.register(RESPConnectionAnalyzer.self)
+        registry.register(POP3ConnectionAnalyzer.self)
+        let id = TCPConnectionID(
+            client: endpoint("10.0.0.2", 40000), server: endpoint("1.2.3.4", port))
+        var events = registry.observe(.opened(id), at: .zero)
+        events += registry.observe(.data(id, .clientToServer, Data(client.utf8)), at: .zero)
+        events += registry.observe(
+            .data(id, .serverToClient, Data(server.utf8)), at: .milliseconds(10))
+        events += registry.observe(.closed(id, .finished), at: .milliseconds(20))
+        return events.map(\.type)
+    }
+
+    @Test("An opening that can only be one protocol overrides the port")
+    func claimedPort() {
+        let http = ("GET /x HTTP/1.1\r\nHost: h\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        #expect(types(port: 443, client: http.0, server: http.1) == ["http"])
+        #expect(types(port: 22, client: http.0, server: http.1) == ["http"])
+        #expect(
+            types(port: 443, client: "SSH-2.0-a\r\n", server: "SSH-2.0-b\r\n").allSatisfy { $0 == "ssh" })
+        #expect(!types(port: 443, client: "SSH-2.0-a\r\n", server: "SSH-2.0-b\r\n").isEmpty)
+    }
+
+    @Test("A command that two protocols share stays with the port")
+    func sharedOpening() {
+        #expect(types(port: 6379, client: "GET x\r\n", server: "+OK\r\n") == ["redis"])
+    }
+
     @Test("TLS on a non-standard port is detected by content")
     func tlsOffPort() {
         var registry = AnalyzerRegistry()

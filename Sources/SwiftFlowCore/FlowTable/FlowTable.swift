@@ -69,6 +69,7 @@ public struct FlowTable {
         /// (the responder's in the high byte).
         var historySeen: UInt16 = 0
         var sequence = TCPSequenceTracker()
+        var origAccount = TCPByteAccount(), respAccount = TCPByteAccount()
 
         // ICMP type/code from the first packet (reported in the port columns
         // Zeek-style; the flow key itself carries no ports).
@@ -137,6 +138,17 @@ public struct FlowTable {
 
     func uid(for key: FlowKey, hash: UInt32) -> String? {
         flows.read(key, hash: hash) { $0.uid } ?? recentlyClosed.read(key, hash: hash) { $0.uid }
+    }
+
+    /// ``uid(for:hash:)`` that also records the service of an open flow that
+    /// has none, for protocols that one packet identifies.
+    mutating func uid(for key: FlowKey, hash: UInt32, identifiedAs service: String) -> String? {
+        var uid: String?
+        flows.modify(key, hash: hash) { entry in
+            if entry.service == nil { entry.service = service }
+            uid = entry.uid
+        }
+        return uid ?? recentlyClosed.read(key, hash: hash) { $0.uid }
     }
 
     /// Records an analyzer-derived service (e.g. `http`, `ssl`) on an open
@@ -238,6 +250,9 @@ public struct FlowTable {
             }
 
             let fromOriginator = packet.source == entry.initiator
+            if let sequence = packet.sequence, !packet.rst {
+                Self.count(packet, sequence, fin: isFIN, fromOriginator: fromOriginator, in: &entry)
+            }
             if fromOriginator {
                 entry.origPackets += 1
                 entry.origBytes += packet.payloadBytes
@@ -258,6 +273,20 @@ public struct FlowTable {
             }
             Self.appendHistory(&entry, packet: packet, fromOriginator: fromOriginator)
             return packet.transport == .tcp && Self.isTerminated(entry) ? .terminated : .open
+        }
+    }
+
+    private static func count(
+        _ packet: FlowPacket, _ sequence: UInt32, fin: Bool, fromOriginator: Bool, in entry: inout Entry
+    ) {
+        if fromOriginator {
+            entry.origAccount.note(
+                sequence: sequence, payloadCount: packet.payloadBytes, syn: packet.syn, fin: fin)
+            if let number = packet.acknowledgment { entry.respAccount.noteAcknowledgment(number) }
+        } else {
+            entry.respAccount.note(
+                sequence: sequence, payloadCount: packet.payloadBytes, syn: packet.syn, fin: fin)
+            if let number = packet.acknowledgment { entry.origAccount.noteAcknowledgment(number) }
         }
     }
 
@@ -511,7 +540,10 @@ public struct FlowTable {
     }
 
     private func record(for entry: Entry) -> Flow {
-        Flow(
+        let isCounted = entry.origAccount.isUsed || entry.respAccount.isUsed
+        let sent = isCounted ? entry.origAccount.totals : nil
+        let received = isCounted ? entry.respAccount.totals : nil
+        return Flow(
             start: entry.firstSeen,
             uid: entry.uid,
             originator: entry.initiator,
@@ -536,7 +568,10 @@ public struct FlowTable {
             vlanIDs: entry.vlanIDs,
             tunnel: entry.tunnel,
             originatorDatagramBytes: entry.origDatagramBytes,
-            responderDatagramBytes: entry.respDatagramBytes
+            responderDatagramBytes: entry.respDatagramBytes,
+            originatorStreamBytes: sent?.sent,
+            responderStreamBytes: received?.sent,
+            missedBytes: sent.flatMap { sent in received.map { sent.missing + $0.missing } }
         )
     }
 
