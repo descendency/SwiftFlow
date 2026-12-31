@@ -602,7 +602,7 @@ public struct POP3ConnectionAnalyzer: ProtocolAnalyzer {
                     expectingAuthResponse = false
                     continue
                 }
-                guard let msg = POP3Framer.parse(clientBuffer.unread) else {
+                guard let msg = Self.parseCommand(clientBuffer.unread) else {
                     if clientBuffer.removeLine() { continue }
                     break
                 }
@@ -704,8 +704,21 @@ public struct POP3ConnectionAnalyzer: ProtocolAnalyzer {
 
     private static let verbs: Set<String> = [
         "USER", "PASS", "APOP", "AUTH", "STAT", "LIST", "RETR", "DELE", "NOOP", "RSET", "QUIT",
-        "TOP", "UIDL", "CAPA", "STLS",
+        "TOP", "UIDL", "CAPA", "STLS", "UTF8", "LANG",
     ]
+
+    /// SwiftPacket reads commands of letters only, which leaves out `UTF8`
+    /// (RFC 6856 §2.1).
+    private static func parseCommand(_ data: Data) -> POP3Message? {
+        if let message = POP3Framer.parse(data) { return message }
+        guard let end = data.firstIndex(of: 0x0A) else { return nil }
+        let line = String(decoding: data[..<end], as: UTF8.self)
+        guard line.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "UTF8" else {
+            return nil
+        }
+        return .command(
+            verb: "UTF8", argument: "", consumed: data.distance(from: data.startIndex, to: end) + 1)
+    }
 
     private mutating func unanswered() -> [Transaction] {
         pending.removeAll().map { cmd in
@@ -743,7 +756,20 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer {
         var requestsTLS: Bool {
             verb == "AUTH" && ["TLS", "SSL"].contains(argument.uppercased())
         }
+        /// Whether the command moves data over a connection of its own.
+        var isTransfer: Bool { FTPConnectionAnalyzer.transferCommands.contains(verb) }
     }
+
+    /// The first reply to a transfer, which only says that it begins.
+    private struct PreliminaryReply: Sendable {
+        let code: Int
+        let text: String
+        let bytes: Int
+    }
+
+    static let transferCommands: Set<String> = [
+        "RETR", "STOR", "APPE", "STOU", "LIST", "NLST", "MLSD",
+    ]
 
     private let id: TCPConnectionID
     private let keyLog: SSLKeyLog?
@@ -756,9 +782,8 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer {
     /// The code of the multi-line reply being read; it ends at a line with
     /// the same code and no hyphen (RFC 959 §4.2).
     private var multilineCode: Int?
-    /// Transfers already reported at their preliminary reply whose final
-    /// reply is still to come.
-    private var transfersAwaitingCompletion = 0
+    /// What the server said first about the transfer it answers now.
+    private var preliminary: PreliminaryReply?
     private var upgradedTLS: TLSConnectionAnalyzer?
     private let maxBufferBytes = 65_536
 
@@ -795,8 +820,9 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer {
                 clientBuffer.removeFirst(msg.bytesConsumed)
                 guard case let .command(verb, arg, consumed) = msg else { continue }
                 if verb == "USER" { currentUser = arg }
-                let portEp = msg.passiveEndpoint.map { "\($0.address):\($0.port)" }
-                if let portEp { lastDataEndpoint = portEp }
+                let portEp =
+                    msg.passiveEndpoint.map { "\($0.address):\($0.port)" }
+                    ?? (verb == "EPRT" ? Self.extendedEndpoint(arg) : nil)
                 pending.append(
                     PendingCommand(
                         verb: verb, argument: arg, start: now,
@@ -830,14 +856,6 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer {
                     continue
                 }
                 greetingSeen = true
-                // A transfer was reported at its preliminary reply, so that
-                // FTPDataChannelTracker knows the file before the data
-                // connection finishes. Its final reply answers no other
-                // command.
-                if code >= 200, transfersAwaitingCompletion > 0 {
-                    transfersAwaitingCompletion -= 1
-                    continue
-                }
                 guard !pending.isEmpty else { continue }
 
                 let advertisedEndpoint: String?
@@ -853,27 +871,23 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer {
                 }
 
                 if (100..<200).contains(code) {
-                    if let cmd = pending.first,
-                        cmd.verb == "RETR" || cmd.verb == "STOR" || cmd.verb == "APPE"
-                    {
-                        out.append(
-                            makeTransaction(
-                                cmd: cmd, code: code, text: text,
-                                dataEndpoint: lastDataEndpoint, bytesIn: consumed, at: now))
-                        _ = pending.removeFirst()
-                        transfersAwaitingCompletion += 1
+                    // Whether the transfer works shows in the reply after it.
+                    if pending.first?.isTransfer == true, preliminary == nil {
+                        preliminary = PreliminaryReply(code: code, text: text, bytes: consumed)
                     }
                     continue
                 }
 
+                let first = preliminary
+                preliminary = nil
                 guard let cmd = pending.removeFirst() else { continue }
-                let ep = advertisedEndpoint ?? cmd.portEndpoint ?? (
-                    (cmd.verb == "RETR" || cmd.verb == "STOR" || cmd.verb == "APPE")
-                    ? lastDataEndpoint : nil)
+                if let port = cmd.portEndpoint, code < 400 { lastDataEndpoint = port }
+                let ep = advertisedEndpoint ?? cmd.portEndpoint
+                    ?? (cmd.isTransfer ? lastDataEndpoint : nil)
                 out.append(
                     makeTransaction(
                         cmd: cmd, code: code, text: text,
-                        dataEndpoint: ep, bytesIn: consumed, at: now))
+                        dataEndpoint: ep, bytesIn: consumed + (first?.bytes ?? 0), at: now))
 
                 if cmd.requestsTLS && code == 234 {
                     upgradedTLS = .takingOver(
@@ -891,7 +905,6 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer {
             serverBuffer.removeAll()
             greetingSeen = true
             multilineCode = nil
-            transfersAwaitingCompletion = 0
             return unanswered(at: now)
         case .closed:
             return unanswered(at: now)
@@ -899,11 +912,29 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer {
     }
 
     private mutating func unanswered(at now: Duration) -> [Transaction] {
-        pending.removeAll().map { cmd in
-            makeTransaction(
-                cmd: cmd, code: nil, text: nil,
-                dataEndpoint: cmd.portEndpoint, bytesIn: 0, at: now)
+        // Only the oldest command can have a first reply. How its transfer
+        // ended is not known.
+        var first = preliminary
+        preliminary = nil
+        return pending.removeAll().map { cmd in
+            defer { first = nil }
+            if let port = cmd.portEndpoint { lastDataEndpoint = port }
+            return makeTransaction(
+                cmd: cmd, code: first?.code, text: first?.text,
+                dataEndpoint: cmd.portEndpoint ?? (first == nil ? nil : lastDataEndpoint),
+                bytesIn: first?.bytes ?? 0, at: now)
         }
+    }
+
+    /// The endpoint in the argument of `EPRT`, such as `|2|2001:db8::1|5282|`
+    /// (RFC 2428 §2).
+    private static func extendedEndpoint(_ argument: String) -> String? {
+        guard let delimiter = argument.first else { return nil }
+        let fields = argument.split(separator: delimiter, omittingEmptySubsequences: false)
+        guard fields.count == 5, let address = IPAddress(String(fields[2])),
+            let port = UInt16(fields[3])
+        else { return nil }
+        return "\(address):\(port)"
     }
 
     private func makeTransaction(
@@ -926,14 +957,14 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer {
             return t.isEmpty ? "\(c)" : "\(c) \(t)"
         }
         let status: Transaction.Status =
-            if let code { code >= 400 ? .error : .ok } else { .unanswered }
+            if let code, code >= 200 { code >= 400 ? .error : .ok } else { .unanswered }
         return Transaction(
             type: "ftp",
             transport: .tcp,
             client: id.client,
             server: id.server,
             start: cmd.start,
-            latency: code != nil ? (now >= cmd.start ? now - cmd.start : .zero) : nil,
+            latency: status != .unanswered ? (now >= cmd.start ? now - cmd.start : .zero) : nil,
             status: status,
             query: query,
             response: response,
@@ -947,6 +978,11 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer {
 /// subsequent `ftp-data` TCP connections, linking them to the control flow's
 /// UID and streaming the transferred file through `FileHasher` for full
 /// SHA-256/MD5 + MIME file carving.
+///
+/// The control connection reports a transfer once it is over, which is often
+/// after the data connection has closed. Such a data connection is held until
+/// then, and returned by ``noteControlTransaction(_:at:)``. Call ``flush()`` at
+/// the end of a capture for those that no command claimed.
 public struct FTPDataChannelTracker: Sendable {
     public struct Configuration: Sendable {
         public var expectationTimeout: Duration
@@ -984,6 +1020,16 @@ public struct FTPDataChannelTracker: Sendable {
         var hasher: FileHasher
         var bytesOut = 0
         var bytesIn = 0
+        /// The command that used the connection is known.
+        var isClaimed = false
+        var end: Duration?
+
+        mutating func claim(filename: String?, isUpload: Bool, controlUID: String?) {
+            isClaimed = true
+            self.isUpload = isUpload
+            if let filename { self.filename = filename }
+            if let controlUID { self.controlUID = controlUID }
+        }
 
         mutating func receive(_ data: Data, from direction: StreamDirection) {
             if direction == .clientToServer {
@@ -999,6 +1045,8 @@ public struct FTPDataChannelTracker: Sendable {
     private var expected = LRUMap<FlowEndpoint, Expectation>()
     private var active: [TCPConnectionID: ActiveTransfer] = [:]
     private var activeByEndpoint: [FlowEndpoint: TCPConnectionID] = [:]
+    /// Closed connections whose command is still to be reported.
+    private var held = LRUMap<FlowEndpoint, ActiveTransfer>()
 
     public init(configuration: Configuration = Configuration()) {
         self.configuration = configuration
@@ -1007,24 +1055,34 @@ public struct FTPDataChannelTracker: Sendable {
     public var expectedChannelCount: Int { expected.count }
     public var activeTransferCount: Int { active.count }
 
-    /// Inspects an FTP control transaction for `PASV`/`EPSV`/`PORT` or
-    /// `RETR`/`STOR` data-channel metadata and records the expectation.
-    public mutating func noteControlTransaction(_ transaction: Transaction, at now: Duration) {
+    /// Inspects an FTP control transaction for `PASV`/`EPSV`/`PORT`/`EPRT` or
+    /// `RETR`/`STOR` data-channel metadata and records the expectation. Returns
+    /// the `"ftp-data"` transaction of a connection that closed before.
+    @discardableResult
+    public mutating func noteControlTransaction(
+        _ transaction: Transaction, at now: Duration
+    ) -> [Transaction] {
         guard transaction.type == "ftp",
             let raw = transaction.bufferText(.ftpDataEndpoint),
             let endpoint = Self.parseEndpoint(raw)
-        else { return }
+        else { return [] }
 
         let cmd = transaction.bufferText(.ftpCommand)?.uppercased()
         let filename = transaction.bufferText(.ftpFilename)
-        let isUpload = (cmd == "STOR" || cmd == "APPE")
+        let isUpload = (cmd == "STOR" || cmd == "APPE" || cmd == "STOU")
 
-        // A passive-mode client may connect before it names the file.
-        if let filename, let id = activeByEndpoint[endpoint], active[id]?.filename == nil {
-            active[id]?.filename = filename
-            active[id]?.isUpload = isUpload
-            if let uid = transaction.uid { active[id]?.controlUID = uid }
-            return
+        if let cmd, FTPConnectionAnalyzer.transferCommands.contains(cmd) {
+            if var transfer = held.remove(endpoint) {
+                transfer.claim(filename: filename, isUpload: isUpload, controlUID: transaction.uid)
+                return [finalize(transfer, at: transfer.end ?? now)]
+            }
+            if let id = activeByEndpoint[endpoint], active[id]?.isClaimed == false {
+                active[id]?.claim(
+                    filename: filename, isUpload: isUpload, controlUID: transaction.uid)
+                return []
+            }
+            // Without a name there is nothing to add to an expectation.
+            if filename == nil { return [] }
         }
 
         if var existing = expected[endpoint] {
@@ -1034,7 +1092,7 @@ public struct FTPDataChannelTracker: Sendable {
             if cmd == "RETR" { existing.isUpload = false }
             existing.createdAt = now
             expected.upsert(endpoint, value: existing)
-            return
+            return []
         }
 
         // Sweep expired expectations before inserting.
@@ -1050,6 +1108,7 @@ public struct FTPDataChannelTracker: Sendable {
                 filename: filename,
                 isUpload: isUpload,
                 createdAt: now))
+        return []
     }
 
     /// Processes a TCP stream event, claiming any connection whose server or
@@ -1078,7 +1137,8 @@ public struct FTPDataChannelTracker: Sendable {
                 filename: exp.filename,
                 isUpload: exp.isUpload,
                 start: now,
-                hasher: FileHasher(computesMD5: configuration.computesMD5))
+                hasher: FileHasher(computesMD5: configuration.computesMD5),
+                isClaimed: exp.filename != nil)
             return []
 
         case .data(let id, let direction, let data):
@@ -1090,12 +1150,28 @@ public struct FTPDataChannelTracker: Sendable {
             return []
 
         case .closed(let id, _):
-            guard !active.isEmpty, let transfer = active.removeValue(forKey: id) else { return [] }
+            guard !active.isEmpty, var transfer = active.removeValue(forKey: id) else { return [] }
             if activeByEndpoint[transfer.endpoint] == id {
                 activeByEndpoint[transfer.endpoint] = nil
             }
-            return [finalize(transfer, at: now)]
+            guard !transfer.isClaimed else { return [finalize(transfer, at: now)] }
+            // Its command is reported after it, unless that was lost.
+            let timeout = configuration.expectationTimeout
+            var released = held.removeAll { now - ($0.end ?? now) > timeout }
+            if let earlier = held.remove(transfer.endpoint) { released.append(earlier) }
+            if held.count >= configuration.maxExpectedChannels, let oldest = held.popLRU()?.value {
+                released.append(oldest)
+            }
+            transfer.end = now
+            held.upsert(transfer.endpoint, value: transfer)
+            return released.map { finalize($0, at: $0.end ?? now) }
         }
+    }
+
+    /// Returns the closed connections that still wait for their command.
+    public mutating func flush() -> [Transaction] {
+        held.removeAll { _ in true }.map { finalize($0, at: $0.end ?? $0.start) }
+            .sorted { $0.start < $1.start }
     }
 
     /// Returns whether `id` is currently tracked as an FTP data channel.

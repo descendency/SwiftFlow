@@ -174,9 +174,11 @@ private struct QUICCryptoReassembler: Sendable {
     }
 
     /// Extracts the body of the first complete TLS handshake message of type
-    /// `expectedType` (`1` = ClientHello, `2` = ServerHello) once its full
-    /// contiguous range has arrived.
-    func extractHandshakeBody(messageType expectedType: UInt8) -> Data? {
+    /// `expectedType` (`1` = ClientHello, `2` = ServerHello) that `isWanted`,
+    /// once its full contiguous range has arrived.
+    func extractHandshakeBody(
+        messageType expectedType: UInt8, where isWanted: (Data) -> Bool = { _ in true }
+    ) -> Data? {
         let bytes = received.prefix
         let contiguousEnd = bytes.count
         var cursor = 0
@@ -187,7 +189,8 @@ private struct QUICCryptoReassembler: Sendable {
             let msgEnd = cursor + 4 + bodyLen
             guard msgEnd <= contiguousEnd else { return nil }
             if msgType == expectedType {
-                return Data(bytes[(cursor + 4)..<msgEnd])
+                let body = Data(bytes[(cursor + 4)..<msgEnd])
+                if isWanted(body) { return body }
             }
             cursor = msgEnd
         }
@@ -196,6 +199,64 @@ private struct QUICCryptoReassembler: Sendable {
 
     mutating func release() {
         received.removeAll()
+    }
+}
+
+/// Finds the CONNECTION_CLOSE frame with which a server refuses a handshake.
+private enum QUICCloseFrame {
+    /// The transport errors of RFC 9000 §20.1, by code.
+    private static let transportErrors = [
+        "NO_ERROR", "INTERNAL_ERROR", "CONNECTION_REFUSED", "FLOW_CONTROL_ERROR",
+        "STREAM_LIMIT_ERROR", "STREAM_STATE_ERROR", "FINAL_SIZE_ERROR", "FRAME_ENCODING_ERROR",
+        "TRANSPORT_PARAMETER_ERROR", "CONNECTION_ID_LIMIT_ERROR", "PROTOCOL_VIOLATION",
+        "INVALID_TOKEN", "APPLICATION_ERROR", "CRYPTO_BUFFER_EXCEEDED", "KEY_UPDATE_ERROR",
+        "AEAD_LIMIT_REACHED", "NO_VIABLE_PATH",
+    ]
+
+    /// The error of the first CONNECTION_CLOSE among the frames of a decrypted
+    /// Initial packet: a TLS alert, or a transport error.
+    static func errorName(in frames: Data) -> String? {
+        var rest = frames[...]
+        func number() -> UInt64? {
+            guard let first = rest.first else { return nil }
+            let length = 1 << Int(first >> 6)
+            guard rest.count >= length else { return nil }
+            let value = rest.dropFirst().prefix(length - 1).reduce(UInt64(first & 0x3F)) {
+                $0 << 8 | UInt64($1)
+            }
+            rest = rest.dropFirst(length)
+            return value
+        }
+        while let type = number() {
+            switch type {
+            case 0x00, 0x01:  // PADDING, PING
+                continue
+            case 0x02, 0x03:  // ACK
+                guard number() != nil, number() != nil, let ranges = number(), number() != nil,
+                    ranges <= 4096
+                else { return nil }
+                for _ in 0..<(2 * ranges + (type == 0x03 ? 3 : 0)) where number() == nil {
+                    return nil
+                }
+            case 0x06:  // CRYPTO
+                guard number() != nil, let length = number(), length <= UInt64(rest.count)
+                else { return nil }
+                rest = rest.dropFirst(Int(length))
+            case 0x1C, 0x1D:  // CONNECTION_CLOSE
+                return number().map(name)
+            default:
+                return nil
+            }
+        }
+        return nil
+    }
+
+    private static func name(_ code: UInt64) -> String {
+        switch code {
+        case 0..<UInt64(transportErrors.count): transportErrors[Int(code)]
+        case 0x100...0x1FF: tlsAlertName(UInt8(code & 0xFF))
+        default: "0x" + String(code, radix: 16)
+        }
     }
 }
 
@@ -279,6 +340,8 @@ public struct QUICConnectionTracker: Sendable {
         var serverCrypto: QUICCryptoReassembler
         var clientHello: ClientHandshake?
         var serverHello: ServerHandshake?
+        /// The error with which the server refused the handshake.
+        var refusal: String?
         var emitted: Bool
     }
 
@@ -311,7 +374,8 @@ public struct QUICConnectionTracker: Sendable {
                 // Client Initials that answer the server do not decrypt on
                 // their own; one that does, under a new connection ID, opens
                 // another connection on the same ports.
-                guard sample.sourceEndpoint == state.client, state.serverHello != nil,
+                guard sample.sourceEndpoint == state.client,
+                    state.serverHello != nil || state.refusal != nil,
                     !sample.message.cryptoFragments.isEmpty,
                     sample.message.destinationConnectionIDBytes != state.clientDCID
                 else { return nil }
@@ -373,6 +437,7 @@ public struct QUICConnectionTracker: Sendable {
             serverCrypto: QUICCryptoReassembler(maxBytes: configuration.maxCryptoBufferBytes),
             clientHello: nil,
             serverHello: nil,
+            refusal: nil,
             emitted: false
         )
     }
@@ -459,9 +524,12 @@ public struct QUICConnectionTracker: Sendable {
         if !decrypted.cryptoFragments.isEmpty {
             state.serverCrypto.add(
                 decrypted.cryptoFragments.map { QUICCryptoSlice(offset: $0.offset, data: $0.data) })
-            if let body = state.serverCrypto.extractHandshakeBody(messageType: 2),
-                let sh = TLSServerHello.parse(body), !sh.isHelloRetryRequest
-            {
+            // A HelloRetryRequest is a ServerHello too, and comes before the
+            // real one.
+            let body = state.serverCrypto.extractHandshakeBody(messageType: 2) {
+                TLSServerHello.parse($0)?.isHelloRetryRequest == false
+            }
+            if let body, let sh = TLSServerHello.parse(body) {
                 state.serverHello = ServerHandshake(
                     cipherName: sh.cipherSuiteName,
                     ja3s: sh.ja3s,
@@ -469,17 +537,20 @@ public struct QUICConnectionTracker: Sendable {
                 state.serverCrypto.release()
             }
         }
+        if state.serverHello == nil {
+            state.refusal = QUICCloseFrame.errorName(in: decrypted.plaintext)
+        }
     }
 
     private static func completeIfReady(_ state: inout FlowState, at now: Duration) -> Transaction? {
-        guard !state.emitted, state.clientHello != nil, state.serverHello != nil else {
-            return nil
-        }
+        guard !state.emitted, state.clientHello != nil,
+            state.serverHello != nil || state.refusal != nil
+        else { return nil }
         state.emitted = true
         state.clientCrypto.release()
         state.serverCrypto.release()
         let latency = now >= state.start ? (now - state.start) : .zero
-        return makeTransaction(state, latency: latency)
+        return makeTransaction(state, latency: state.refusal == nil ? latency : nil)
     }
 
     private static func makeTransaction(_ state: FlowState, latency: Duration?) -> Transaction? {
@@ -512,6 +583,14 @@ public struct QUICConnectionTracker: Sendable {
         if let alpn = client.alpnProtocols.first { responseParts.append(alpn) }
         if let server = state.serverHello { responseParts.append(server.cipherName) }
 
+        let status: Transaction.Status =
+            if state.refusal != nil {
+                .error
+            } else if state.serverHello == nil, state.bytesIn == 0 {
+                .unanswered
+            } else {
+                .ok
+            }
         return Transaction(
             type: "quic",
             transport: .udp,
@@ -519,9 +598,9 @@ public struct QUICConnectionTracker: Sendable {
             server: state.server,
             start: state.start,
             latency: latency,
-            status: state.serverHello == nil && state.bytesIn == 0 ? .unanswered : .ok,
+            status: status,
             query: client.serverName ?? state.versionName,
-            response: responseParts.joined(separator: ", "),
+            response: state.refusal ?? responseParts.joined(separator: ", "),
             bytesOut: state.bytesOut,
             bytesIn: state.bytesIn,
             uid: state.uid,

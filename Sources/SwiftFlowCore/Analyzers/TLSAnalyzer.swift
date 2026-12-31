@@ -104,6 +104,49 @@ struct TLSDirectionParser: Sendable {
     }
 }
 
+/// Follows the client's records up to TLS 1.2, to see whether it accepts the
+/// server's certificate: it then turns encryption on, and otherwise it sends an
+/// alert in cleartext.
+private struct TLSClientVerdict: Sendable {
+    private(set) var isDecided = false
+    private(set) var isRejection = false
+    /// The record header, and the content of an alert.
+    private var bytes: [UInt8] = []
+    private var bytesToSkip = 0
+
+    mutating func consume(_ data: Data) {
+        var rest = data[...]
+        while !isDecided, !rest.isEmpty {
+            if bytesToSkip > 0 {
+                let count = min(bytesToSkip, rest.count)
+                bytesToSkip -= count
+                rest = rest.dropFirst(count)
+                continue
+            }
+            bytes.append(rest.removeFirst())
+            guard bytes.count >= 5 else { continue }
+            let length = Int(bytes[3]) << 8 | Int(bytes[4])
+            switch bytes[0] {
+            case 21 where length == 2:
+                guard bytes.count == 7 else { continue }
+                // Fatal, or a warning that the client gives up: close_notify
+                // or user_canceled.
+                if bytes[5] == 2 || bytes[6] == 0 || bytes[6] == 90 {
+                    (isDecided, isRejection) = (true, true)
+                }
+            case 21, 22:
+                bytesToSkip = length
+            default:
+                isDecided = true
+            }
+            bytes.removeAll(keepingCapacity: true)
+        }
+    }
+
+    /// Nothing more can be learned from this direction.
+    mutating func finish() { isDecided = true }
+}
+
 /// Per-direction record-framing & decryption engine for offline TLS 1.2 / 1.3
 /// decryption using `SSLKeyLog`.
 private struct TLSDecryptDirection: Sendable {
@@ -301,6 +344,12 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     /// arrived, a non-handshake record followed the hello, or the
     /// negotiated version is 1.3 (whose certificates are encrypted).
     private var serverSettled = false
+    /// The server turned encryption on, so the handshake went past the
+    /// certificates.
+    private var serverMovedOn = false
+    private var clientVerdict = TLSClientVerdict()
+    /// When the server's part was complete.
+    private var settledAt: Duration?
     private var alerted = false
     private var alertDescription: String?
     /// A warning the server sent. It fails the handshake only if no ServerHello
@@ -360,6 +409,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
                     clientParser.release()
                 }
             }
+            if !emitted { clientVerdict.consume(data) }
             if keyLog != nil {
                 if !decryptionInitialized {
                     Self.hold(data, in: &pendingClientRaw, broken: &clientRawBroken)
@@ -401,7 +451,9 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             if clientHello == nil { clientParser.release() }
             clientDecryptor?.fail()
             if !decryptionInitialized { clientRawBroken = true }
-            return innerAnalyzer?.handle(.gap(.clientToServer, length), at: now) ?? []
+            clientVerdict.finish()
+            return complete(at: now)
+                + (innerAnalyzer?.handle(.gap(.clientToServer, length), at: now) ?? [])
 
         case .gap(.serverToClient, let length):
             var out: [Transaction] = []
@@ -413,6 +465,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
 
         case .closed(let reason):
             var out: [Transaction] = []
+            clientVerdict.finish()
             if !emitted {
                 out += settle(at: now)
                 if !emitted, clientHello != nil {
@@ -608,6 +661,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             let flightMovedOn = tls.records.contains {
                 $0.isApplicationData || $0.isChangeCipherSpec
             }
+            serverMovedOn = flightMovedOn
             serverSettled = negotiatedTLS13 || !certificates.isEmpty || flightMovedOn
         }
     }
@@ -633,10 +687,19 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             return [handshakeEvent(client: client, server: serverHello, status: .error, at: now)]
         }
         if let client = clientHello, let server = serverHello, serverSettled {
+            let settled = settledAt ?? now
+            settledAt = settled
+            // The client may still reject the certificates. TLS 1.3 encrypts
+            // its answer.
+            let awaitsClient =
+                !certificates.isEmpty && !serverMovedOn && server.negotiatedVersion < 0x0304
+            guard !awaitsClient || clientVerdict.isDecided else { return [] }
             emitted = true
             clientParser.release()
             serverParser.release()
-            return [handshakeEvent(client: client, server: server, status: .ok, at: now)]
+            let status: Transaction.Status =
+                awaitsClient && clientVerdict.isRejection ? .error : .ok
+            return [handshakeEvent(client: client, server: server, status: status, at: settled)]
         }
         return []
     }
@@ -759,6 +822,15 @@ extension CertificateInfo {
 /// Human-readable TLS/DTLS version name (delegates to SwiftPacket 0.4).
 func tlsVersionName(_ version: UInt16) -> String {
     TLS.versionName(for: version)
+}
+
+/// The name of a TLS alert. SwiftPacket names those of the records it parses.
+func tlsAlertName(_ code: UInt8) -> String {
+    var parser = TLSDirectionParser()
+    guard case .parsed(let tls) = parser.consume(Data([21, 3, 3, 0, 2, 2, code])),
+        let alert = tls.alerts.first
+    else { return "alert-\(code)" }
+    return alert.descriptionName
 }
 
 /// Human-readable IANA TLS cipher-suite name (delegates to SwiftPacket 0.4).

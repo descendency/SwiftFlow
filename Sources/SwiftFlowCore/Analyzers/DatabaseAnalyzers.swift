@@ -18,15 +18,26 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer {
     public static let defaultPorts: [UInt16] = [5432]
 
     private struct PendingQuery: Sendable {
-        /// Whether this came from an extended-protocol Parse, which completes
-        /// with ParseComplete rather than CommandComplete.
-        let isParse: Bool
+        enum Kind: Sendable {
+            case query
+            /// An extended-protocol Parse, which completes with ParseComplete
+            /// rather than CommandComplete.
+            case parse
+            /// Not a statement: the first message of a run that starts by using
+            /// an earlier one.
+            case use
+        }
+
+        let kind: Kind
         let sql: String
         let start: Duration
         let bytesOut: Int
         /// Which run of messages up to a Sync this belongs to. An error makes
         /// the server skip the rest of the run.
         let run: Int
+        /// The messages before this one in its run that are answered and not
+        /// tracked: Bind, Describe, Execute and Close.
+        var usesBefore = 0
     }
 
     private enum Encryption: Sendable { case tls, gss }
@@ -45,6 +56,12 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer {
     private var pending = ReplyQueue<PendingQuery>(capacity: 256)
     private var clientRun = 0
     private var serverRun = -1
+    /// Those messages in the run that the client is sending.
+    private var clientUses = 0
+    private var isClientInRun = false
+    /// How many of them the server has answered in its current run.
+    private var serverUses = 0
+    private var isServerInRun = false
     /// The simple query being answered is reported; what else it returns
     /// belongs to its other statements.
     private var isQueryReported = false
@@ -83,8 +100,7 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer {
             return []
         case .gap(.serverToClient, let length):
             server.lose(length)
-            isQueryReported = false
-            isExecuting = false
+            endServerRun()
             var out = unanswered(at: now)
             if requestedEncryption != nil {
                 // What the client does next shows which answer was lost.
@@ -95,6 +111,39 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer {
         case .closed:
             return unanswered(at: now)
         }
+    }
+
+    private mutating func endServerRun() {
+        isQueryReported = false
+        isExecuting = false
+        isServerInRun = false
+        serverUses = 0
+    }
+
+    /// Notes the answer to a Bind, Describe, Execute or Close.
+    private mutating func noteUse() {
+        if !isServerInRun, pending.first?.kind == .use, let use = pending.removeFirst() {
+            serverRun = use.run
+        }
+        isServerInRun = true
+        serverUses += 1
+    }
+
+    /// Takes the statement that an error is about, `nil` if it is about
+    /// something else.
+    private mutating func removeFailed() -> PendingQuery? {
+        guard let first = pending.first else { return pending.removeFirst() }
+        switch first.kind {
+        case .query:
+            // Otherwise a later statement of a query, or an Execute, failed.
+            guard !isQueryReported, !isExecuting else { return nil }
+        case .use:
+            guard !isServerInRun else { return nil }
+        case .parse:
+            guard first.usesBefore == serverUses, !isServerInRun || first.run == serverRun
+            else { return nil }
+        }
+        return pending.removeFirst()
     }
 
     private mutating func unanswered(at now: Duration) -> [Transaction] {
@@ -184,23 +233,37 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer {
             case UInt8(ascii: "Q"):
                 pending.append(
                     PendingQuery(
-                        isParse: false, sql: Self.text(frame.body), start: now,
+                        kind: .query, sql: Self.text(frame.body), start: now,
                         bytesOut: frame.bytes, run: clientRun))
-                clientRun += 1
+                endClientRun()
             case UInt8(ascii: "P"):
                 // Statement name, then the SQL.
                 let sql = frame.body.firstIndex(of: 0).map { frame.body[($0 + 1)...] } ?? Data()
                 pending.append(
                     PendingQuery(
-                        isParse: true, sql: Self.text(sql), start: now,
-                        bytesOut: frame.bytes, run: clientRun))
+                        kind: .parse, sql: Self.text(sql), start: now,
+                        bytesOut: frame.bytes, run: clientRun, usesBefore: clientUses))
+                isClientInRun = true
+            case UInt8(ascii: "B"), UInt8(ascii: "D"), UInt8(ascii: "E"), UInt8(ascii: "C"):
+                if !isClientInRun {
+                    pending.append(
+                        PendingQuery(kind: .use, sql: "", start: now, bytesOut: 0, run: clientRun))
+                }
+                isClientInRun = true
+                clientUses += 1
             case UInt8(ascii: "S"):
-                clientRun += 1
+                endClientRun()
             default:
                 break
             }
         }
         return []
+    }
+
+    private mutating func endClientRun() {
+        clientRun += 1
+        clientUses = 0
+        isClientInRun = false
     }
 
     /// The bytes up to the first NUL.
@@ -233,10 +296,10 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer {
         {
             switch frame.type {
             case UInt8(ascii: "E"):
-                // Otherwise a later statement of a query, or an Execute, failed.
-                guard !isQueryReported, !isExecuting, let q = pending.removeFirst() else { break }
+                guard let q = removeFailed() else { break }
                 serverRun = q.run
-                isQueryReported = !q.isParse
+                isQueryReported = q.kind == .query
+                isServerInRun = true
                 guard !q.sql.isEmpty else { break }
                 out.append(
                     makeTransaction(
@@ -244,12 +307,17 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer {
                         bytesIn: frame.bytes, at: now))
             case UInt8(ascii: "C"), UInt8(ascii: "I"), UInt8(ascii: "1"):
                 // The server answers in order. A completion of the other kind
-                // belongs to a message we do not track (Execute).
+                // belongs to an Execute.
                 let isParse = frame.type == UInt8(ascii: "1")
                 guard isParse || !(isQueryReported || isExecuting),
-                    pending.first?.isParse == isParse, let q = pending.removeFirst()
-                else { break }
+                    pending.first?.kind == (isParse ? .parse : .query),
+                    let q = pending.removeFirst()
+                else {
+                    if !isParse, !isQueryReported { noteUse() }
+                    break
+                }
                 serverRun = q.run
+                isServerInRun = true
                 isExecuting = false
                 isQueryReported = !isParse
                 guard !q.sql.isEmpty else { break }
@@ -259,11 +327,15 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer {
                         query: q, response: tag.isEmpty ? "OK" : tag, errorText: nil,
                         bytesIn: frame.bytes, at: now))
             case UInt8(ascii: "2"):  // BindComplete
+                noteUse()
                 isExecuting = true
+            case UInt8(ascii: "3"), UInt8(ascii: "n"), UInt8(ascii: "s"), UInt8(ascii: "T"):
+                // CloseComplete, NoData, PortalSuspended, and RowDescription,
+                // which a simple query returns too.
+                if !isQueryReported, isServerInRun || pending.first?.kind != .query { noteUse() }
             case UInt8(ascii: "Z"):
                 // Ready for the next run: what is left of this one was skipped.
-                isQueryReported = false
-                isExecuting = false
+                endServerRun()
                 while let skipped = pending.first, skipped.run <= serverRun {
                     _ = pending.removeFirst()
                     guard !skipped.sql.isEmpty else { continue }
@@ -624,6 +696,9 @@ public struct RESPConnectionAnalyzer: ProtocolAnalyzer {
     public static let defaultPorts: [UInt16] = [6379]
 
     private struct PendingCommand: Sendable {
+        enum Kind: Sendable { case other, reset, subscription(String) }
+
+        let kind: Kind
         let summary: String
         let start: Duration
         let bytesOut: Int
@@ -639,6 +714,11 @@ public struct RESPConnectionAnalyzer: ProtocolAnalyzer {
     private var clientLost = false
     private var serverLost = false
     private var pending = ReplyQueue<PendingCommand>(capacity: 512)
+    /// The channels and patterns, and the shard channels, that the client
+    /// listens to.
+    private var subscriptions = 0
+    private var shardSubscriptions = 0
+    private var isMonitoring = false
 
     public init(connection: TCPConnectionID) {
         self.id = connection
@@ -667,7 +747,8 @@ public struct RESPConnectionAnalyzer: ProtocolAnalyzer {
                     guard !value.arguments.isEmpty || value.text != "[0 items]" else { continue }
                     pending.append(
                         PendingCommand(
-                            summary: Self.summary(of: value), start: now, bytesOut: value.bytes))
+                            kind: noteCommand(value.arguments), summary: Self.summary(of: value),
+                            start: now, bytesOut: value.bytes))
                 }
             }
             return []
@@ -686,8 +767,12 @@ public struct RESPConnectionAnalyzer: ProtocolAnalyzer {
                 case .malformed:
                     return out + loseServer()
                 case .value(let value):
-                    if value.isPush { continue }
-                    out.append(makeTransaction(pending.removeFirst(), reply: value, at: now))
+                    if answersNoCommand(value) { continue }
+                    let command = pending.removeFirst()
+                    if case .reset? = command?.kind, !value.isError {
+                        (subscriptions, shardSubscriptions, isMonitoring) = (0, 0, false)
+                    }
+                    out.append(makeTransaction(command, reply: value, at: now))
                 }
             }
             return out
@@ -700,6 +785,75 @@ public struct RESPConnectionAnalyzer: ProtocolAnalyzer {
         case .closed:
             return unanswered()
         }
+    }
+
+    /// Notes a command after which the server sends messages by itself.
+    private mutating func noteCommand(_ arguments: [String]) -> PendingCommand.Kind {
+        // Few commands do that, so look at the first letter before the name.
+        guard let name = arguments.first, let first = name.utf8.first,
+            "mprsu".utf8.contains(first | 0x20)
+        else { return .other }
+        switch name.lowercased() {
+        case "reset":
+            return .reset
+        case "monitor":
+            isMonitoring = true
+        case let name where Self.confirmations.contains(name):
+            replies.keepsElements = true
+            // Until the server confirms with the real number.
+            switch name {
+            case "subscribe", "psubscribe": subscriptions = max(1, subscriptions)
+            case "ssubscribe": shardSubscriptions = max(1, shardSubscriptions)
+            default: break
+            }
+            return .subscription(name)
+        default:
+            break
+        }
+        return .other
+    }
+
+    private static let confirmations: Set<String> = [
+        "subscribe", "psubscribe", "ssubscribe", "unsubscribe", "punsubscribe", "sunsubscribe",
+    ]
+
+    /// Whether the server sent `value` by itself: a published message, a report
+    /// to `MONITOR`, or a push. The confirmation of a subscription answers the
+    /// command, but each further channel gets one more.
+    private mutating func answersNoCommand(_ value: RESPReader.Value) -> Bool {
+        if isMonitoring, value.elements.isEmpty, Self.isMonitorReport(value.text) { return true }
+        guard let kind = value.elements.first else { return value.isPush }
+        if Self.confirmations.contains(kind), value.elements.count == 3,
+            let count = Int(value.elements[2])
+        {
+            let expected: String? =
+                if case .subscription(let name)? = pending.first?.kind { name } else { nil }
+            guard value.isPush || expected != nil || subscriptions + shardSubscriptions > 0 else {
+                return false  // an ordinary array
+            }
+            if kind.hasPrefix("s") && kind != "subscribe" {
+                shardSubscriptions = count
+            } else {
+                subscriptions = count
+            }
+            return expected != kind
+        }
+        guard !value.isPush else { return true }
+        return switch kind {
+        case "message": subscriptions > 0 && value.elements.count == 3
+        case "pmessage": subscriptions > 0 && value.elements.count == 4
+        case "smessage": shardSubscriptions > 0 && value.elements.count == 3
+        default: false
+        }
+    }
+
+    /// Whether `text` looks like `1700000000.123456 [0 10.0.0.9:41000] "GET" "a"`.
+    private static func isMonitorReport(_ text: String) -> Bool {
+        let parts = text.split(separator: " ", maxSplits: 2)
+        guard parts.count == 3, parts[1].hasPrefix("["), let time = Double(parts[0]) else {
+            return false
+        }
+        return time > 0 && parts[0].contains(".")
     }
 
     private mutating func loseClient() {

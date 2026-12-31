@@ -9,7 +9,10 @@ import SwiftPacketCore
 extension KerberosMessage {
     static func parseChecked(_ data: Data) -> KerberosMessage? {
         // [APPLICATION n] SEQUENCE { pvno [0] or [1] INTEGER, ... }
-        guard let message = BERGuard.first(in: data),
+        // Over TCP the length comes first (RFC 4120 §7.2.2). It is below 2^24, so
+        // its first byte is zero, which no message starts with.
+        let body = data.first == 0 ? data.dropFirst(4) : data
+        guard let message = BERGuard.first(in: body),
             let sequence = BERGuard.first(in: message.content)
         else { return nil }
         var rest = sequence.content

@@ -1,7 +1,9 @@
 import Foundation
+import SwiftPacketCore
 import Testing
 
 @testable import SwiftFlow
+@testable import SwiftFlowCore
 
 /// Correlation and framing behavior of the per-connection TCP analyzers on
 /// realistic dialogues.
@@ -135,11 +137,91 @@ struct StreamAnalyzerTests {
         #expect(
             summary(transactions) == [
                 "USER bob = 331 pw", "PASS *** = 230 in", "FEAT = 211 End",
-                "RETR a.txt = 150 opening", "PWD = 257 \"/\"",
+                "RETR a.txt = 226 complete", "PWD = 257 \"/\"",
             ])
     }
 
+    @Test("An FTP transfer is reported with its outcome and its endpoint")
+    func ftpTransferOutcome() {
+        let transactions = play(
+            FTPConnectionAnalyzer.self,
+            [
+                "< 220 hi", "> EPRT |1|10.0.0.2|5000|", "< 200 ok", "> RETR a", "< 150 opening",
+                "> ABOR", "< 426 aborted", "< 226 abort done",
+                "> EPRT |2|2001:db8::1|5001|", "< 200 ok", "> LIST", "< 150 here", "< 226 sent",
+                // Refused, so the endpoint before stays.
+                "> EPRT |3|x|1|", "< 522 no", "> NLST", "< 425 cannot connect",
+            ])
+        #expect(
+            summary(transactions) == [
+                "EPRT |1|10.0.0.2|5000| = 200 ok", "RETR a = 426 aborted", "ABOR = 226 abort done",
+                "EPRT |2|2001:db8::1|5001| = 200 ok", "LIST = 226 sent", "EPRT |3|x|1| = 522 no",
+                "NLST = 425 cannot connect",
+            ])
+        #expect(transactions.map(\.status) == [.ok, .error, .ok, .ok, .ok, .error, .error])
+        #expect(transactions[1].latency == .seconds(3))
+        #expect(
+            transactions.map { $0.bufferText(.ftpDataEndpoint) } == [
+                "10.0.0.2:5000", "10.0.0.2:5000", nil, "2001:db8::1:5001", "2001:db8::1:5001", nil,
+                "2001:db8::1:5001",
+            ])
+    }
+
+    @Test("POP3 reports the command UTF8")
+    func pop3UTF8() {
+        let transactions = play(
+            POP3ConnectionAnalyzer.self,
+            ["< +OK hi", "> utf8", "< +OK in UTF-8", "> UTF8", "< -ERR again", "> STAT", "< +OK 1 9"])
+        #expect(
+            summary(transactions) == ["UTF8 = +OK in UTF-8", "UTF8 = -ERR again", "STAT = +OK 1 9"])
+    }
+
     // MARK: Databases
+
+    @Test("What Redis sends by itself answers no command")
+    func redisMessages() {
+        func array(_ marker: String = "*", _ items: String...) -> String {
+            "\(marker)\(items.count)\r\n"
+                + items.map { Int($0) == nil ? "$\($0.utf8.count)\r\n\($0)\r\n" : ":\($0)\r\n" }.joined()
+        }
+        func outcomes(_ steps: [(StreamDirection, String)]) -> [String] {
+            let transactions = play(
+                RESPConnectionAnalyzer.self, steps.map { ($0.0, Data($0.1.utf8)) })
+            #expect(transactions.allSatisfy { $0.status == .ok })
+            return summary(transactions)
+        }
+        #expect(
+            outcomes([
+                (.clientToServer, "SUBSCRIBE a b\r\nPSUBSCRIBE c*\r\n"),
+                (.serverToClient, array("*", "subscribe", "a", "1")),
+                (.serverToClient, array("*", "message", "a", "hi")),
+                (.serverToClient, array("*", "subscribe", "b", "2") + array("*", "psubscribe", "c*", "3")),
+                (.serverToClient, array("*", "pmessage", "c*", "cd", "hi")),
+                (.clientToServer, "PING\r\n"), (.serverToClient, array("*", "message", "b", "x")),
+                (.serverToClient, array("*", "pong", "")),
+                (.clientToServer, "UNSUBSCRIBE\r\nPUNSUBSCRIBE\r\nLRANGE l 0 2\r\n"),
+                (.serverToClient, array("*", "unsubscribe", "a", "2") + array("*", "unsubscribe", "b", "1")),
+                (.serverToClient, array("*", "punsubscribe", "c*", "0")),
+                // A list with the same words is a reply.
+                (.serverToClient, array("*", "message", "b", "x")),
+            ]) == [
+                "SUBSCRIBE a b = [3 items]", "PSUBSCRIBE c* = [3 items]", "PING = [2 items]",
+                "UNSUBSCRIBE = [3 items]", "PUNSUBSCRIBE = [3 items]", "LRANGE l 0 2 = [3 items]",
+            ])
+        // With RESP3, the confirmation is a push too.
+        #expect(
+            outcomes([
+                (.clientToServer, "SUBSCRIBE a\r\nGET k\r\n"),
+                (.serverToClient, array(">", "subscribe", "a", "1") + array(">", "message", "a", "hi")),
+                (.serverToClient, "$1\r\nv\r\n"),
+            ]) == ["SUBSCRIBE a = [3 items]", "GET k = v"])
+        let report = "+1700000000.123456 [0 10.0.0.9:41000] \"GET\" \"k\"\r\n"
+        #expect(
+            outcomes([
+                (.clientToServer, "MONITOR\r\n"), (.serverToClient, "+OK\r\n" + report),
+                (.clientToServer, "RESET\r\n"), (.serverToClient, report + "+RESET\r\n"),
+            ]) == ["MONITOR = OK", "RESET = RESET"])
+    }
 
     @Test("Pipelined PostgreSQL extended queries pair Parse with ParseComplete")
     func postgresPipelining() {
@@ -171,13 +253,14 @@ struct StreamAnalyzerTests {
     // MARK: Enterprise
 
     private func smb(
-        command: UInt16, status: UInt32 = 0, response: Bool, messageID: UInt8
+        command: UInt16, status: UInt32 = 0, response: Bool, messageID: UInt64, body: [UInt8] = []
     ) -> Data {
         var message: [UInt8] = [0xFE, 0x53, 0x4D, 0x42, 64, 0, 0, 0]
         message += (0..<4).map { UInt8(truncatingIfNeeded: status >> (8 * $0)) }
         message += [UInt8(command), 0, 1, 0, response ? 1 : 0, 0, 0, 0, 0, 0, 0, 0]
-        message += [messageID, 0, 0, 0, 0, 0, 0, 0]
+        message += (0..<8).map { UInt8(truncatingIfNeeded: messageID >> (8 * $0)) }
         message += [UInt8](repeating: 0, count: 64 - message.count + 4)
+        message.replaceSubrange(64..., with: body.isEmpty ? [0, 0, 0, 0] : body)
         return Data([0, 0, 0, UInt8(message.count)] + message)
     }
 
@@ -196,6 +279,63 @@ struct StreamAnalyzerTests {
         #expect(transactions.first?.status == .ok)
         #expect(transactions.first?.latency == .seconds(4))
         #expect(transactions.first?.bufferText(.smbCommand) != "CANCEL")
+    }
+
+    @Test("An SMB break from the server answers no request")
+    func smbOplockBreak() {
+        let transactions = play(
+            SMB2ConnectionAnalyzer.self,
+            [
+                (.serverToClient, smb(command: 18, response: true, messageID: .max)),
+                (.clientToServer, smb(command: 18, response: false, messageID: 7)),
+                (.serverToClient, smb(command: 18, response: true, messageID: 7)),
+            ])
+        #expect(transactions.map(\.status) == [.ok])
+        #expect(transactions.first?.bufferText(.smbCommand) == "OPLOCK_BREAK")
+    }
+
+    @Test("An SMB1 negotiation that goes on in SMB2 has no unmatched reply")
+    func smbMultiProtocolNegotiation() {
+        let smb1 = Data([0, 0, 0, 64, 0xFF, 0x53, 0x4D, 0x42, 0x72] + [UInt8](repeating: 0, count: 59))
+        func answer(_ dialect: UInt16) -> Data {
+            let body = [65, 0, 1, 0, UInt8(dialect & 0xFF), UInt8(dialect >> 8)]
+            return smb(
+                command: 0, response: true, messageID: 0, body: body + [UInt8](repeating: 0, count: 59))
+        }
+        let direct = play(SMB2ConnectionAnalyzer.self, [(.clientToServer, smb1), (.serverToClient, answer(0x0202))])
+        #expect(direct.map(\.status) == [.ok])
+        #expect(direct.first?.query == "NEGOTIATE")
+        let second = smb(command: 0, response: false, messageID: 1)
+        let staged = play(
+            SMB2ConnectionAnalyzer.self,
+            [
+                (.clientToServer, smb1), (.serverToClient, answer(0x02FF)), (.clientToServer, second),
+                (.serverToClient, smb(command: 0, response: true, messageID: 1)),
+            ])
+        #expect(staged.map(\.status) == [.ok])
+    }
+
+    @Test("Kerberos over TCP is reported")
+    func kerberosTCP() {
+        func element(_ tag: UInt8, _ body: [UInt8]) -> [UInt8] { [tag, UInt8(body.count)] + body }
+        func framed(_ message: [UInt8]) -> Data { Data([0, 0, 0, UInt8(message.count)] + message) }
+        func number(_ tag: UInt8, _ value: UInt8) -> [UInt8] { element(tag, element(2, [value])) }
+        let realm = element(0x1B, Array("EXAMPLE".utf8))
+        let request = element(
+            0x6A,
+            element(0x30, number(0xA1, 5) + number(0xA2, 10) + element(0xA4, element(0x30, element(0xA2, realm)))))
+        let error = element(
+            0x7E,
+            element(0x30, number(0xA0, 5) + number(0xA1, 30) + number(0xA6, 6) + element(0xA9, realm)))
+        let transactions = play(
+            KerberosConnectionAnalyzer.self,
+            [(.clientToServer, framed(request)), (.serverToClient, framed(error))])
+        #expect(transactions.map(\.status) == [.error])
+        #expect(transactions.first?.type == "krb5")
+        #expect(transactions.first?.bufferText(.krbErrorCode)?.contains("6") == true)
+        // The guard against huge version numbers works behind the length too.
+        let huge = element(0x6A, element(0x30, element(0xA1, element(2, [UInt8](repeating: 0x7F, count: 9)))))
+        #expect(KerberosMessage.parseChecked(framed(huge)) == nil)
     }
 
     @Test("LDAP referrals and unparseable elements do not end or block a search")
@@ -223,6 +363,40 @@ struct StreamAnalyzerTests {
     }
 
     // MARK: HTTP
+
+    @Test("HTTP/2 on an HTTP port is told apart however it starts")
+    func http2OnHTTPPort() {
+        let preface = Data("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".utf8)
+        let settings = Data([0, 0, 0, 4, 0, 0, 0, 0, 0])
+        // GET / by the static table, and 200.
+        let request = Data([0, 0, 3, 1, 5, 0, 0, 0, 1, 0x82, 0x84, 0x86])
+        let response = Data([0, 0, 1, 1, 5, 0, 0, 0, 1, 0x88])
+        for cut in [1, 3, 18, 23, 24] {
+            for serverFirst in [false, true] {
+                var steps: [(StreamDirection, Data)] = [
+                    (.clientToServer, preface[..<cut]),
+                    (.clientToServer, preface[cut...] + settings + request), (.serverToClient, response),
+                ]
+                steps.insert((.serverToClient, settings), at: serverFirst ? 0 : 2)
+                let transactions = play(HTTPConnectionAnalyzer.self, steps)
+                #expect(transactions.map(\.type) == ["http2"])
+                #expect(transactions.first?.query == "GET /")
+                #expect(transactions.first?.status == .ok)
+            }
+        }
+        // A method that starts alike, and a server that speaks first.
+        let http1 = play(
+            HTTPConnectionAnalyzer.self,
+            [
+                (.clientToServer, Data("P".utf8)), (.clientToServer, Data("UT /a HTTP/1.1\r\nHost: a\r\n\r\n".utf8)),
+                (.serverToClient, Data("HTTP/1.1 204 No Content\r\n\r\n".utf8)),
+            ])
+        #expect(summary(http1) == ["PUT /a = 204 No Content"])
+        #expect(http1.first?.start == .seconds(1))
+        var analyzer = HTTPConnectionAnalyzer(connection: Self.id)
+        let timeout = Data("HTTP/1.1 408 Timeout\r\nContent-Length: 0\r\n\r\n".utf8)
+        #expect(analyzer.handle(.data(.serverToClient, timeout), at: .zero).map(\.status) == [.unmatched])
+    }
 
     @Test("Chunked bodies parse the same however they are split")
     func chunkedSplits() {
