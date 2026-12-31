@@ -27,6 +27,12 @@ public protocol ProtocolAnalyzer: Sendable {
     /// The default returns false (port-only dispatch).
     static func matchesContent(_ data: Data) -> Bool
 
+    /// Whether the first bytes of a connection can only be this protocol, so
+    /// that it takes the connection from the analyzer of the port. Many
+    /// openings are too short for that: Redis and POP3 both say `+OK`. The
+    /// default returns false.
+    static func claims(_ data: Data) -> Bool
+
     /// Creates an analyzer bound to one connection.
     init(connection: TCPConnectionID)
 
@@ -40,6 +46,7 @@ public protocol ProtocolAnalyzer: Sendable {
 
 extension ProtocolAnalyzer {
     public static func matchesContent(_ data: Data) -> Bool { false }
+    public static func claims(_ data: Data) -> Bool { false }
 }
 
 /// Routes reassembled TCP connections to protocol analyzers, creating one
@@ -49,7 +56,8 @@ extension ProtocolAnalyzer {
 /// Dispatch is by server port first; a connection on an unregistered port is
 /// held pending until its opening client bytes arrive, then matched by
 /// content (`matchesContent`) — so HTTP on 8081 or TLS on 9443 is still
-/// analyzed. Content-based dispatch is built in from day one, not bolted on
+/// analyzed. An opening that can only be another protocol (`claims`) overrides
+/// the port, so SSH on 443 is analyzed too. Content-based dispatch is built in from day one, not bolted on
 /// (design principle 7). The registry consumes the reassembler's
 /// ``TCPStreamEvent``s directly, so a pipeline only has to chain
 /// reassembler → registry.
@@ -73,7 +81,8 @@ public struct AnalyzerRegistry: Sendable {
     private var factories: [UInt16: Factory] = [:]
     /// Content detectors for dynamic protocol detection, in registration
     /// order: `(does this look like my protocol?, make one)`.
-    private var detectors: [(matches: @Sendable (Data) -> Bool, make: Factory)] = []
+    private var detectors:
+        [(matches: @Sendable (Data) -> Bool, claims: @Sendable (Data) -> Bool, make: Factory)] = []
     /// The connections fed to ``observe(_:at:)``. The engine keeps those it
     /// analyzes itself, with everything else it knows about them.
     private var connections: [TCPConnectionID: ConnectionAnalysis] = [:]
@@ -105,7 +114,9 @@ public struct AnalyzerRegistry: Sendable {
         for port in ports ?? A.defaultPorts {
             factories[port] = make
         }
-        detectors.append((matches: { A.matchesContent($0) }, make: make))
+        detectors.append((
+            matches: { A.matchesContent($0) }, claims: { A.claims($0) }, make: make
+        ))
     }
 
     /// Registers `TLSConnectionAnalyzer` configured with an `SSLKeyLog` for
@@ -121,7 +132,10 @@ public struct AnalyzerRegistry: Sendable {
         for port in ports ?? TLSConnectionAnalyzer.defaultPorts {
             factories[port] = make
         }
-        detectors.append((matches: { TLSConnectionAnalyzer.matchesContent($0) }, make: make))
+        detectors.append((
+            matches: { TLSConnectionAnalyzer.matchesContent($0) },
+            claims: { TLSConnectionAnalyzer.claims($0) }, make: make
+        ))
     }
 
     /// Registers a custom analyzer factory for `ports` and an optional DPD
@@ -134,7 +148,7 @@ public struct AnalyzerRegistry: Sendable {
         for port in ports {
             factories[port] = factory
         }
-        detectors.append((matches: matches, make: factory))
+        detectors.append((matches: matches, claims: { _ in false }, make: factory))
     }
 
     /// The set of ports currently claimed by some analyzer.
@@ -179,7 +193,7 @@ public struct AnalyzerRegistry: Sendable {
     /// The analysis of a connection that just opened.
     func analysis(of id: TCPConnectionID) -> ConnectionAnalysis {
         if let factory = factories[id.server.port] {
-            return ConnectionAnalysis(analyzer: factory(id))
+            return ConnectionAnalysis(analyzer: factory(id), isUnproven: true)
         }
         // Decide by content across the opening bytes.
         return ConnectionAnalysis(probe: detectors.isEmpty ? nil : .init())
@@ -190,6 +204,15 @@ public struct AnalyzerRegistry: Sendable {
         _ analysis: inout ConnectionAnalysis, of id: TCPConnectionID,
         with event: ConnectionStreamEvent, at now: Duration
     ) -> [Transaction] {
+        if analysis.isUnproven {
+            analysis.isUnproven = false
+            if case .data(_, let data) = event, let analyzer = analysis.analyzer,
+                !type(of: analyzer).claims(data),
+                let make = detectors.first(where: { $0.claims(data) })?.make
+            {
+                analysis.analyzer = make(id)
+            }
+        }
         guard analysis.probe != nil else {
             return analysis.analyzer?.handle(event, at: now) ?? []
         }
@@ -257,6 +280,8 @@ struct ConnectionAnalysis: Sendable {
 
     var analyzer: (any ProtocolAnalyzer)?
     var probe: Probe?
+    /// Only the port chose the analyzer, and no byte has arrived yet.
+    var isUnproven = false
 }
 
 extension TCPStreamEvent {

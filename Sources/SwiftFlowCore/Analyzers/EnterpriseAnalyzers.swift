@@ -76,6 +76,7 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     public static func matchesContent(_ data: Data) -> Bool {
         SMB2Message.looksLikeSMB2(data)
     }
+    public static func claims(_ data: Data) -> Bool { matchesContent(data) }
 
     private struct PendingRequest: Sendable {
         let commandName: String

@@ -448,6 +448,12 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         }
     }
 
+    /// Redis also has a `GET`, so the version must follow.
+    public static func claims(_ data: Data) -> Bool {
+        guard matchesContent(data), let end = data.firstIndex(of: 0x0D) else { return false }
+        return data[..<end].dropLast().suffix(8).elementsEqual(" HTTP/1.".utf8)
+    }
+
     private struct PendingRequest {
         let method: String
         let target: String

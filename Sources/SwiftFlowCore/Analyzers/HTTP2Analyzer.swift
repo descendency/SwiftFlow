@@ -213,6 +213,7 @@ public struct HTTP2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     public static func matchesContent(_ data: Data) -> Bool {
         data.hasPrefix("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
     }
+    public static func claims(_ data: Data) -> Bool { matchesContent(data) }
 
     private struct StreamState: Sendable {
         let start: Duration
