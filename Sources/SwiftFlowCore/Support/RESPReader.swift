@@ -11,6 +11,9 @@ struct RESPReader: Sendable {
         var text = ""
         /// The elements, when this is an array of strings and nothing else.
         var arguments: [String] = []
+        /// The first strings and numbers in an array that is a reply. Kept only
+        /// if ``RESPReader/keepsElements``.
+        var elements: [String] = []
         var isTruncated = false
         var isError = false
         /// Sent by the server on its own (RESP3), not as a reply.
@@ -28,6 +31,9 @@ struct RESPReader: Sendable {
     /// Reads commands rather than replies: collects ``Value/arguments`` and
     /// accepts commands typed as plain text.
     private let readsCommands: Bool
+    /// Keep the first elements of replies, to tell what the server sends by
+    /// itself.
+    var keepsElements = false
 
     private var value = Value()
     /// Elements still to come in each open aggregate, outermost first.
@@ -48,7 +54,9 @@ struct RESPReader: Sendable {
     }
 
     mutating func reset() {
+        let keepsElements = keepsElements
         self = RESPReader(readsCommands: readsCommands, textLimit: textLimit)
+        self.keepsElements = keepsElements
     }
 
     /// Whether a delivery that starts with `byte` can start a value. Used to
@@ -161,6 +169,8 @@ struct RESPReader: Sendable {
         if open.isEmpty {
             value.text = text
             value.isError = marker == UInt8(ascii: "-") || marker == UInt8(ascii: "!")
+        } else if keepsElements, open.count == 1, value.elements.count < 4 {
+            value.elements.append(text)
         } else if readsCommands, isFlatStrings {
             if marker == UInt8(ascii: "$") || marker == UInt8(ascii: "+") {
                 if value.arguments.count < 1024 {

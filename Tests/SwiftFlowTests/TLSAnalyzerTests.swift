@@ -67,8 +67,11 @@ struct TLSAnalyzerTests {
         let events = run([
             (.data(.clientToServer, Data(TLSFixture.clientHello(serverName: "test.swiftpacket.example"))), 0),
             (.data(.serverToClient, Data(serverFlight)), 0.01),
+            (.data(.clientToServer, Data(TLSFixture.changeCipherSpecRecord())), 0.05),
         ])
         #expect(events.count == 1)
+        #expect(events[0].status == .ok)
+        #expect(events[0].latency == .milliseconds(10))
         let leaf = try #require(events[0].certificates.first)
         #expect(leaf.subject.contains("test.swiftpacket.example"))
         #expect(leaf.isSelfIssued)
@@ -78,6 +81,39 @@ struct TLSAnalyzerTests {
         #expect(
             events[0].bufferText(.tlsCertFingerprint)
                 == leaf.colonSeparatedSHA1)
+    }
+
+    @Test("A certificate that the client rejects makes the handshake fail")
+    func rejectedCertificate() {
+        let hello = Data(TLSFixture.clientHello(serverName: "a.example"))
+        let flight = Data(
+            TLSFixture.serverHello(cipher: 0xC02F, negotiatedVersion: 0x0303)
+                + TLSFixture.certificateRecord())
+        func warning(_ code: UInt8) -> [UInt8] { [21, 3, 3, 0, 2, 1, code] }
+        func outcome(_ answer: [UInt8], split: Int) -> Transaction? {
+            let events = run([
+                (.data(.clientToServer, hello), 0), (.data(.serverToClient, flight), 0.01),
+                (.data(.clientToServer, Data(answer[..<split])), 0.02),
+                (.data(.clientToServer, Data(answer[split...])), 0.03), (.closed(.finished), 1),
+            ])
+            #expect(events.count == 1)
+            return events.first
+        }
+        for split in 0...7 {
+            let event = outcome(TLSFixture.alertRecord(), split: split)
+            #expect(event?.status == .error)
+            #expect(event?.certificates.count == 1)
+        }
+        #expect(outcome(warning(90) + warning(0), split: 3)?.status == .error)
+        // `no_certificate` only answers a request for the client's.
+        let answer = warning(41) + TLSFixture.changeCipherSpecRecord() + TLSFixture.alertRecord()
+        #expect(outcome(answer, split: 9)?.status == .ok)
+        let silent = run([
+            (.data(.clientToServer, hello), 0), (.data(.serverToClient, flight), 0.01),
+            (.closed(.finished), 1),
+        ])
+        #expect(silent.map(\.status) == [.ok])
+        #expect(silent.first?.latency == .milliseconds(10))
     }
 
     @Test("A certificate with an absurd version number is skipped, not a crash")

@@ -157,6 +157,8 @@ struct AnalyzerRobustnessTests {
             summary(transactions) == [
                 "FEAT = -", "PWD = 257 /", "RETR a = 150 opening", "CWD b = 250 there",
             ])
+        // How the transfer ended is not known.
+        #expect(transactions[2].status == .unanswered)
     }
 
     @Test("FTP and SMTP greetings on other ports are told apart")
@@ -192,6 +194,27 @@ struct AnalyzerRobustnessTests {
         let transfer = tracker.observe(.closed(data, .finished), at: .seconds(5)).first
         #expect(transfer?.query == "up.bin")
         #expect(transfer?.files.first?.fromClient == true)
+
+        // The transfer is reported after its connection has closed.
+        tracker.noteControlTransaction(control("PASV"), at: .seconds(6))
+        _ = tracker.observe(.opened(data), at: .seconds(6))
+        _ = tracker.observe(.data(data, .serverToClient, Data("down".utf8)), at: .seconds(7))
+        #expect(tracker.observe(.closed(data, .finished), at: .seconds(7)).isEmpty)
+        let late = tracker.noteControlTransaction(control("RETR", file: "down.bin"), at: .seconds(8))
+        #expect(late.map(\.query) == ["down.bin"])
+        #expect(late.first?.latency == .seconds(1))
+        #expect(late.first?.files.first?.fromClient == false)
+        // A listing has no name, and leaves nothing behind.
+        tracker.noteControlTransaction(control("PASV"), at: .seconds(8))
+        _ = tracker.observe(.opened(data), at: .seconds(8))
+        tracker.noteControlTransaction(control("LIST"), at: .seconds(9))
+        #expect(tracker.observe(.closed(data, .finished), at: .seconds(9)).count == 1)
+        #expect(tracker.expectedChannelCount == 0 && tracker.flush().isEmpty)
+        // Its command never came.
+        tracker.noteControlTransaction(control("PASV"), at: .seconds(9))
+        _ = tracker.observe(.opened(data), at: .seconds(9))
+        #expect(tracker.observe(.closed(data, .finished), at: .seconds(9)).isEmpty)
+        #expect(tracker.flush().count == 1)
 
         // Long after the PASV, the port may serve anything.
         tracker.noteControlTransaction(control("PASV"), at: .seconds(10))
@@ -231,6 +254,32 @@ struct AnalyzerRobustnessTests {
             summary(transactions) == [
                 "BAD = ERROR: syntax", "SECOND = -", "THIRD = ParseComplete", "A = ParseComplete",
                 "B = -", "SELECT 1; SELECT 2 = SELECT 1", "NEXT = OK 9",
+            ])
+    }
+
+    @Test("A PostgreSQL error belongs to the message that the server had reached")
+    func pgErrorPlace() {
+        func parse(_ sql: String) -> Data { pg("P", "\0\(sql)\0\0\0") }
+        let use = pg("B") + pg("D") + pg("E")
+        let used = pg("2") + pg("T") + pg("D") + pg("C", "SELECT 1\0")
+        let error = pg("E", "SERROR\0Mbad\0\0"), ready = pg("Z", "I")
+        let transactions = play(
+            PostgreSQLConnectionAnalyzer(connection: Self.id),
+            [
+                .client(pgStartup()), .server(ready),
+                // The second Parse fails after the first statement ran.
+                .client(parse("A") + use + parse("B") + use + pg("S")),
+                .server(pg("1") + used + error + ready),
+                // A Bind of an earlier statement fails, not the next one.
+                .client(use + pg("S") + parse("C") + pg("S")),
+                .server(error + ready), .server(pg("1") + ready),
+                // The same within one run, and once the use has worked.
+                .client(use + parse("D") + pg("S") + use + parse("E") + pg("S")),
+                .server(error + ready), .server(used + error + ready),
+            ])
+        #expect(
+            summary(transactions) == [
+                "A = ParseComplete", "B = ERROR: bad", "C = ParseComplete", "D = -", "E = ERROR: bad",
             ])
     }
 

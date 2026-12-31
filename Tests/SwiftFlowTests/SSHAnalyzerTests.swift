@@ -31,7 +31,10 @@ struct SSHAnalyzerTests {
         }
         payload += [0]  // first_kex_packet_follows
         payload += [0, 0, 0, 0]  // reserved
+        return packet(payload)
+    }
 
+    private func packet(_ payload: [UInt8]) -> [UInt8] {
         let paddingLength = 4
         let packetLength = 1 + payload.count + paddingLength
         var packet: [UInt8] = [
@@ -75,7 +78,7 @@ struct SSHAnalyzerTests {
 
         let events = run([
             (.data(.clientToServer, Data(clientBytes)), 0),
-            (.data(.serverToClient, Data(serverBytes)), 0.01),
+            (.data(.serverToClient, Data(serverBytes)), 0.01), (.closed(.finished), 1),
         ])
         #expect(events.count == 1)
         let event = events[0]
@@ -88,6 +91,39 @@ struct SSHAnalyzerTests {
         #expect(event.bufferText(.sshHassh) == expected)
     }
 
+    @Test("The host key is read from a reply that comes one round trip later")
+    func laterHostKey() {
+        func string(_ bytes: [UInt8]) -> [UInt8] { [0, 0, 0, UInt8(bytes.count)] + bytes }
+        let key = string(Array("ssh-rsa".utf8)) + string([UInt8](repeating: 7, count: 32))
+        var lists = clientLists
+        lists[1] = "ssh-ed25519,rsa-sha2-256"
+        let client = Data(Array("SSH-2.0-cli\r\n".utf8) + kexInit(lists))
+        lists[1] = "rsa-sha2-512,rsa-sha2-256"
+        let server = Data(Array("SSH-2.0-srv\r\n".utf8) + kexInit(lists))
+        // A group exchange answers twice, first without a key.
+        let group = packet([31] + string([0, 0xFF, 0xFF, 0xFF, 0xFF]) + string([2]))
+        for reply in [packet([31] + string(key)), group + packet([33] + string(key))] {
+            let events = run([
+                (.data(.clientToServer, client), 0), (.data(.serverToClient, server), 0.01),
+                (.data(.serverToClient, Data(reply[..<20])), 0.02),
+                (.data(.serverToClient, Data(reply[20...])), 0.03), (.closed(.finished), 1),
+            ])
+            #expect(events.count == 1)
+            #expect(events.first?.bufferText(.sshHostKeyAlgorithm) == "rsa-sha2-256")
+            #expect(events.first?.bufferText(.sshHostKeyFingerprint)?.hasPrefix("SHA256:") == true)
+            #expect(events.first?.latency == .milliseconds(10))
+        }
+        // Encryption starts without a key, or the reply is lost.
+        for ending in [ConnectionStreamEvent.data(.serverToClient, Data(packet([21]))), .gap(.serverToClient, 9)] {
+            let events = run([
+                (.data(.clientToServer, client), 0), (.data(.serverToClient, server), 0.01),
+                (ending, 0.02),
+            ])
+            #expect(events.count == 1)
+            #expect(events.first?.buffers[.sshHostKeyFingerprint] == nil)
+        }
+    }
+
     @Test("HASSHServer uses the server-to-client algorithm lists")
     func hasshServer() throws {
         let packet = kexInit(clientLists)
@@ -95,7 +131,7 @@ struct SSHAnalyzerTests {
         let serverBytes = Array("SSH-2.0-srv\r\n".utf8) + packet
         let events = run([
             (.data(.clientToServer, Data(clientBytes)), 0),
-            (.data(.serverToClient, Data(serverBytes)), 0.01),
+            (.data(.serverToClient, Data(serverBytes)), 0.01), (.closed(.finished), 1),
         ])
         // The server HASSH uses the s2c lists: enc_s2c, mac_s2c, comp_s2c.
         let expectedServer = md5Hex("curve25519-sha256;aes256-ctr;hmac-sha2-512;none")
@@ -112,8 +148,8 @@ struct SSHAnalyzerTests {
             .data(.clientToServer, Data(Array("OpenSSH_9.6\r\n".utf8) + kexInit(clientLists))),
             at: .seconds(0))
         let serverBytes = Array("SSH-2.0-srv\r\n".utf8) + kexInit(clientLists)
-        let out = analyzer.handle(
-            .data(.serverToClient, Data(serverBytes)), at: .seconds(0.01))
+        _ = analyzer.handle(.data(.serverToClient, Data(serverBytes)), at: .seconds(0.01))
+        let out = analyzer.handle(.closed(.finished), at: .seconds(1))
         #expect(out.first?.bufferText(.sshClientVersion) == "SSH-2.0-OpenSSH_9.6")
     }
 
@@ -128,8 +164,8 @@ struct SSHAnalyzerTests {
         _ = analyzer.handle(
             .data(.clientToServer, Data(packet[mid...])), at: .seconds(0))
         let serverBytes = Array("SSH-2.0-srv\r\n".utf8) + kexInit(clientLists)
-        let out = analyzer.handle(
-            .data(.serverToClient, Data(serverBytes)), at: .seconds(0.01))
+        _ = analyzer.handle(.data(.serverToClient, Data(serverBytes)), at: .seconds(0.01))
+        let out = analyzer.handle(.closed(.finished), at: .seconds(1))
         let expected = md5Hex("curve25519-sha256;aes128-ctr;hmac-sha2-256;none")
         #expect(out.first?.bufferText(.sshHassh) == expected)
     }

@@ -89,6 +89,7 @@ struct SwiftPacket04IntegrationTests {
         packetNumber: UInt32,
         cryptoOffset: Int,
         cryptoData: Data,
+        otherFrames: Data = Data(),
         srcIP: IPv4Address,
         dstIP: IPv4Address,
         srcPort: UInt16,
@@ -101,6 +102,7 @@ struct SwiftPacket04IntegrationTests {
         plaintext.append(UInt8(0x40 | ((cryptoData.count >> 8) & 0x3F)))
         plaintext.append(UInt8(cryptoData.count & 0xFF))
         plaintext.append(cryptoData)
+        plaintext.append(otherFrames)
         plaintext.append(Data(repeating: 0, count: 24))
 
         let keys = QUICDecoder.deriveInitialKeys(
@@ -281,6 +283,58 @@ struct SwiftPacket04IntegrationTests {
         #expect(sink.transactions.count == 1)
         #expect(sink.transactions.first?.bufferText(.tlsCipher) == "TLS_AES_128_GCM_SHA256")
         #expect(sink.transactions.first?.latency != nil)
+    }
+
+    @Test("QUIC tracker reads past a HelloRetryRequest and reports a refusal")
+    func quicRetriedOrRefused() async throws {
+        func handshake(_ type: UInt8, _ random: [UInt8], _ cipher: UInt8, isClient: Bool) -> Data {
+            let extensions: [UInt8] =
+                isClient ? [0, 7, 0, 0x2B, 0, 3, 2, 3, 4] : [0, 6, 0, 0x2B, 0, 2, 3, 4]
+            let body =
+                [3, 3] + random + [0] + (isClient ? [0, 2, 0x13, cipher, 1, 0] : [0x13, cipher, 0]) + extensions
+            return Data([type, 0, UInt8(body.count >> 8), UInt8(body.count & 0xFF)] + body)
+        }
+        let random = [UInt8](repeating: 0x11, count: 32)
+        let dcid = Data([1, 2, 3, 4, 5, 6, 7, 8])
+        let clientIP = IPv4Address(10, 0, 0, 2), serverIP = IPv4Address(93, 184, 216, 34)
+        let hello = try Self.buildQUICInitialFrame(
+            clientDCID: dcid, headerDCID: dcid, headerSCID: Data([0xC1]), isClient: true, packetNumber: 1,
+            cryptoOffset: 0, cryptoData: handshake(1, random, 1, isClient: true),
+            srcIP: clientIP, dstIP: serverIP, srcPort: 54321, dstPort: 443)
+        func server(_ number: UInt32, _ offset: Int, _ data: Data, _ frames: [UInt8] = []) throws -> [UInt8] {
+            try Self.buildQUICInitialFrame(
+                clientDCID: dcid, headerDCID: Data([0xC1]), headerSCID: Data([0x51]), isClient: false,
+                packetNumber: number, cryptoOffset: offset, cryptoData: data, otherFrames: Data(frames),
+                srcIP: serverIP, dstIP: clientIP, srcPort: 443, dstPort: 54321)
+        }
+        func result(_ packets: [[UInt8]]) async throws -> Transaction? {
+            final class Sink: @unchecked Sendable { var transactions: [Transaction] = [] }
+            let sink = Sink()
+            var bus = FlowEventBus()
+            bus.subscribe { if case .transaction(let transaction, _) = $0 { sink.transactions.append(transaction) } }
+            _ = try await FlowEngine(analyzers: AnalyzerRegistry()).run(replay([hello] + packets), bus: bus)
+            #expect(sink.transactions.count == 1)
+            return sink.transactions.first
+        }
+
+        let retry = handshake(2, Array(TLSServerHello.helloRetryRequestRandom), 1, isClient: false)
+        let retried = try await result([
+            server(1, 0, retry), server(2, retry.count, handshake(2, random, 2, isClient: false)),
+        ])
+        #expect(retried?.status == .ok)
+        #expect(retried?.bufferText(.tlsCipher) == "TLS_AES_256_GCM_SHA384")
+        #expect(retried?.bufferText(.tlsJa3s) != nil)
+
+        // An acknowledgment, and CONNECTION_CLOSE with a TLS alert or a transport error.
+        let acknowledgment: [UInt8] = [2, 0, 0, 0, 0]
+        for (code, name) in [([0x41, 0x28], "handshake_failure"), ([2], "CONNECTION_REFUSED"), ([0x5F, 0xFF], "0x1fff")]
+            as [([UInt8], String)]
+        {
+            let refused = try await result([server(1, 0, Data(), acknowledgment + [0x1C] + code + [6, 0])])
+            #expect(refused?.status == .error)
+            #expect(refused?.response == name)
+            #expect(refused?.latency == nil)
+        }
     }
 
     // MARK: - 2. Stateful DTLS 1.2 Handshake Tracker (including fragmented certificates)

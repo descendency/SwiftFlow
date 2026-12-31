@@ -426,6 +426,9 @@ extension HTTPMessage {
 /// request order, including pipelining). Emits the shared ``Transaction``
 /// schema; request and response bodies are carved as ``FileObject``s in
 /// both directions (uploads and downloads).
+///
+/// A connection that opens with the HTTP/2 preface is handed to
+/// ``HTTP2ConnectionAnalyzer``, whose transactions are of type `"http2"`.
 public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     public static let defaultPorts: [UInt16] = [80, 8080, 8000, 8888]
 
@@ -463,6 +466,15 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     }
 
     private let id: TCPConnectionID
+    private let computesMD5: Bool
+    /// What was delivered before the client's first bytes told HTTP/1.x and
+    /// HTTP/2 apart, or `nil` once they did.
+    private var opening: [(event: ConnectionStreamEvent, at: Duration)]? = []
+    private var clientOpening = Data()
+    private var openingBytes = 0
+    private var serverHasOpened = false
+    private static let maxOpeningBytes = 65_536
+    private var http2: HTTP2ConnectionAnalyzer?
     private var requestParser: HTTPDirectionParser
     private var responseParser: HTTPDirectionParser
     private var pending: [PendingRequest] = []
@@ -485,6 +497,7 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     /// ``AnalyzerRegistry/computesMD5``.
     public init(connection: TCPConnectionID, computesMD5: Bool) {
         self.id = connection
+        self.computesMD5 = computesMD5
         self.requestParser = HTTPDirectionParser(role: .request, computesMD5: computesMD5)
         self.responseParser = HTTPDirectionParser(role: .response, computesMD5: computesMD5)
     }
@@ -511,6 +524,50 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     }
 
     public mutating func handle(
+        _ event: ConnectionStreamEvent,
+        at now: Duration
+    ) -> [Transaction] {
+        if opening != nil { return open(with: event, at: now) }
+        if let transactions = http2?.handle(event, at: now) { return transactions }
+        return handleHTTP1(event, at: now)
+    }
+
+    /// Chooses the version by the client's first bytes. An HTTP/2 server may
+    /// send its settings before them, a frame whose first byte is zero.
+    private mutating func open(
+        with event: ConnectionStreamEvent, at now: Duration
+    ) -> [Transaction] {
+        let preface = HTTP2.connectionPreface
+        var isHTTP2 = false
+        if case .data(let direction, let data) = event {
+            if direction == .clientToServer {
+                clientOpening.append(data.prefix(preface.count - clientOpening.count))
+            }
+            openingBytes += data.count
+            let isHTTP1Response =
+                direction == .serverToClient && !serverHasOpened && data.first != 0
+            if direction == .serverToClient { serverHasOpened = true }
+            if preface.starts(with: clientOpening), !isHTTP1Response,
+                openingBytes <= Self.maxOpeningBytes
+            {
+                isHTTP2 = clientOpening.count == preface.count
+                if !isHTTP2 {
+                    opening?.append((event, now))
+                    return []
+                }
+            }
+        }
+        let held = opening ?? []
+        opening = nil
+        clientOpening = Data()
+        if isHTTP2 { http2 = HTTP2ConnectionAnalyzer(connection: id, computesMD5: computesMD5) }
+        guard !held.isEmpty else { return handle(event, at: now) }
+        var transactions: [Transaction] = []
+        for (event, at) in held { transactions += handle(event, at: at) }
+        return transactions + handle(event, at: now)
+    }
+
+    private mutating func handleHTTP1(
         _ event: ConnectionStreamEvent,
         at now: Duration
     ) -> [Transaction] {

@@ -15,11 +15,16 @@ import SwiftPacketCore
 struct SSHDirectionParser {
     private(set) var version: String?
     private(set) var hassh: String?
+    /// The type of the server's key, such as `ssh-rsa`.
     private(set) var hostKeyAlgorithm: String?
+    /// The host key algorithms this side named, best first.
+    private(set) var hostKeyAlgorithms: [String] = []
     private(set) var hostKeyFingerprint: String?
     private var buffer: [UInt8] = []
     private var bannerDone = false
     private var kexDone = false
+    /// The server's KEXINIT was read, and its host key may still come.
+    private(set) var awaitsHostKey = false
 
     /// Guards against unbounded buffering on non-SSH or malformed input.
     private let maxBuffer = 1 << 16
@@ -27,16 +32,20 @@ struct SSHDirectionParser {
     /// Feeds bytes; `isClient` picks the c2s vs s2c algorithm lists for
     /// HASSH. Returns true once both the banner and KEXINIT are parsed.
     mutating func consume(_ data: Data, isClient: Bool) -> Bool {
-        guard !(bannerDone && kexDone) else { return true }
+        guard !(bannerDone && kexDone) || awaitsHostKey else { return true }
         buffer.append(contentsOf: data)
         if buffer.count > maxBuffer {
             release()
             return false
         }
+        if awaitsHostKey {
+            parseHostKey()
+            return true
+        }
 
         if !bannerDone { parseBanner() }
         if bannerDone, !kexDone { parseBinaryPackets(isClient: isClient) }
-        if bannerDone && kexDone {
+        if bannerDone, kexDone, !awaitsHostKey {
             buffer.removeAll(keepingCapacity: false)
         }
         return bannerDone && kexDone
@@ -46,6 +55,7 @@ struct SSHDirectionParser {
         buffer.removeAll(keepingCapacity: false)
         bannerDone = true
         kexDone = true
+        awaitsHostKey = false
     }
 
     /// Parses the RFC 4253 §4.2 identification string (skipping any printable
@@ -64,8 +74,8 @@ struct SSHDirectionParser {
 
     /// Frames SSH binary packets via SwiftPacket 0.4's `SSHBinaryPacket.parse`,
     /// skipping RFC 4253 ignorable messages (`IGNORE`, `DEBUG`, `UNIMPLEMENTED`,
-    /// `EXT_INFO`) that may precede `SSH_MSG_KEXINIT`, and opportunistically
-    /// capturing a coalesced `SSH_MSG_KEXDH_REPLY` server host key.
+    /// `EXT_INFO`) that may precede `SSH_MSG_KEXINIT`. The server's host key is
+    /// read from the key exchange reply that follows.
     private mutating func parseBinaryPackets(isClient: Bool) {
         while !buffer.isEmpty {
             switch SSHBinaryPacket.parse(Data(buffer), maximumPacketLength: maxBuffer) {
@@ -82,13 +92,13 @@ struct SSHDirectionParser {
                 if messageCode == SSHMessageCode.kexInit {
                     if let kexInit = SSHKEXInit.parsePayload(payload) {
                         hassh = isClient ? kexInit.hassh : kexInit.hasshServer
-                    }
-                    // Opportunistically check if a server KEXDH_REPLY is already
-                    // coalesced right after KEXINIT in the same buffer.
-                    if !isClient {
-                        parseOpportunisticHostKey()
+                        hostKeyAlgorithms = kexInit.serverHostKeyAlgorithms
                     }
                     kexDone = true
+                    if !isClient {
+                        awaitsHostKey = true
+                        parseHostKey()
+                    }
                     return
                 }
                 if !isClient, messageCode == SSHMessageCode.kexDHReply,
@@ -105,23 +115,30 @@ struct SSHDirectionParser {
         }
     }
 
-    private mutating func parseOpportunisticHostKey() {
-        while !buffer.isEmpty {
+    /// Reads the server's messages after KEXINIT up to the one with its host
+    /// key. Without one, NEWKEYS ends the search: what follows is encrypted.
+    private mutating func parseHostKey() {
+        while awaitsHostKey {
             switch SSHBinaryPacket.parse(Data(buffer), maximumPacketLength: maxBuffer) {
-            case .incomplete, .malformed:
+            case .incomplete:
                 return
-            case let .packet(messageCode, payload, bytesConsumed):
+            case .malformed:
+                awaitsHostKey = false
+            case .packet(SSHMessageCode.newKeys, _, _), .packet(SSHMessageCode.disconnect, _, _):
+                awaitsHostKey = false
+            case .packet(let messageCode, var payload, let bytesConsumed):
                 buffer.removeFirst(bytesConsumed)
-                if SSHMessageCode.isIgnorable(messageCode) { continue }
-                if messageCode == SSHMessageCode.kexDHReply,
-                    let reply = SSHKEXDHReply.parsePayload(payload)
-                {
+                // SSH_MSG_KEX_DH_GEX_REPLY has the same layout, and follows a
+                // message 31 without a key (RFC 4419 §3).
+                if messageCode == 33 { payload[payload.startIndex] = SSHMessageCode.kexDHReply }
+                if let reply = SSHKEXDHReply.parsePayload(payload) {
                     hostKeyAlgorithm = reply.hostKeyAlgorithm
                     hostKeyFingerprint = reply.sha256Fingerprint
+                    awaitsHostKey = false
                 }
-                return
             }
         }
+        buffer.removeAll(keepingCapacity: false)
     }
 }
 
@@ -142,6 +159,8 @@ public struct SSHConnectionAnalyzer: ProtocolAnalyzer {
     private var clientReady = false
     private var serverReady = false
     private var emitted = false
+    /// When both sides had named their algorithms.
+    private var negotiatedAt: Duration?
     private var firstSeen: Duration?
     private var clientBytes = 0
     private var serverBytes = 0
@@ -167,6 +186,8 @@ public struct SSHConnectionAnalyzer: ProtocolAnalyzer {
             if !serverReady {
                 serverBytes += data.count
                 serverReady = serverParser.consume(data, isClient: false)
+            } else if serverParser.awaitsHostKey {
+                _ = serverParser.consume(data, isClient: false)
             }
             return complete(at: now)
         case .gap(.clientToServer, _):
@@ -179,15 +200,17 @@ public struct SSHConnectionAnalyzer: ProtocolAnalyzer {
             if !serverReady {
                 serverParser.release()
                 serverReady = true
+                return []
             }
-            return []
+            serverParser.release()
+            return negotiatedAt == nil ? [] : complete(at: now)
         case .closed:
             clientParser.release()
             serverParser.release()
             // Emit whatever we recovered if we at least saw both banners.
             if !emitted, clientParser.version != nil, serverParser.version != nil {
                 emitted = true
-                return [makeEvent(at: now)]
+                return [makeEvent(at: negotiatedAt ?? now)]
             }
             return []
         }
@@ -196,8 +219,12 @@ public struct SSHConnectionAnalyzer: ProtocolAnalyzer {
     private mutating func complete(at now: Duration) -> [Transaction] {
         guard !emitted, clientReady, serverReady else { return [] }
         guard clientParser.version != nil || serverParser.version != nil else { return [] }
+        let negotiated = negotiatedAt ?? now
+        negotiatedAt = negotiated
+        // The key comes one round trip later.
+        guard !serverParser.awaitsHostKey else { return [] }
         emitted = true
-        return [makeEvent(at: now)]
+        return [makeEvent(at: negotiated)]
     }
 
     private func makeEvent(at now: Duration) -> Transaction {
@@ -210,7 +237,14 @@ public struct SSHConnectionAnalyzer: ProtocolAnalyzer {
         }
         if let hassh = clientParser.hassh { buffers[.sshHassh] = Array(hassh.utf8) }
         if let hassh = serverParser.hassh { buffers[.sshHasshServer] = Array(hassh.utf8) }
-        if let alg = serverParser.hostKeyAlgorithm {
+        // The first one of the client that the server has too (RFC 4253 §7.1).
+        // It says more than the type of the key: `rsa-sha2-256` uses a key of
+        // type `ssh-rsa`.
+        let agreed = clientParser.hostKeyAlgorithms.first {
+            serverParser.hostKeyAlgorithms.contains($0)
+        }
+        if let type = serverParser.hostKeyAlgorithm {
+            let alg = agreed ?? type
             buffers[.sshHostKeyAlgorithm] = Array(alg.utf8)
         }
         if let fp = serverParser.hostKeyFingerprint {

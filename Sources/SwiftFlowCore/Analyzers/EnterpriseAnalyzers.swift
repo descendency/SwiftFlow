@@ -205,6 +205,13 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             }
             let wireLen = unframed.bytesConsumed
             var tree = Tree(sessionID: 0, treeID: 0)
+            // A client that also speaks SMB1 may ask in that protocol first,
+            // and gets an SMB2 answer (MS-SMB2 §3.3.5.3).
+            if unframed.payload.starts(with: [0xFF, 0x53, 0x4D, 0x42, 0x72]) {
+                pendingByMessageID[0] = PendingRequest(
+                    commandName: Self.commandName(.negotiate, raw: 0), start: now,
+                    bytesOut: wireLen, detail: nil, writeFile: nil, tree: tree, login: nil)
+            }
             for msg in Self.walkCompound(unframed.payload) {
                 // A related request (flag 4) works on what the one before it
                 // did, and may not repeat the IDs.
@@ -315,11 +322,19 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         _ msg: SMB2Message, wireBytes: Int, at now: Duration
     ) -> Transaction? {
         if case let .negotiateResponse(dialect, _, _) = msg.body {
+            // This one means "ask again in SMB2", so the negotiation goes on.
+            if dialect == 0x02FF {
+                pendingByMessageID.removeValue(forKey: msg.messageID)
+                return nil
+            }
             dialectHex = String(format: "0x%04x", dialect)
         }
         // STATUS_PENDING is an interim reply: the request stays open until the
         // final response arrives under the same message ID.
         if msg.status == 0x0000_0103 { return nil }
+        // The server breaks an oplock or a lease by itself, under an ID that no
+        // request has (MS-SMB2 §3.3.4.6).
+        if msg.command == .oplockBreak, msg.messageID == .max { return nil }
 
         let cmdName = Self.commandName(msg.command, raw: msg.commandRaw)
         let req = pendingByMessageID.removeValue(forKey: msg.messageID)
