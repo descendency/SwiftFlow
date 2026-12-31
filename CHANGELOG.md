@@ -3,6 +3,20 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## Unreleased
+
+### Added
+- `FlowEngine` reports Kerberos over UDP as `krb5` transactions. Before, only Kerberos over
+  TCP was reported, although `KerberosUDPTracker` existed.
+
+### Fixed
+- A QUIC flow has the service `quic` even if nobody answers and its record appears before
+  the handshake times out.
+- `TCPReassembler` reports a gap when the last bytes before a FIN are missing. Before, it
+  reported a gap only when later data followed.
+- After a QUIC Retry or HelloRetryRequest, the server has the whole `handshakeTimeout`
+  again. Such a handshake on a slow path was reported without the server's answer.
+
 ## 0.15.0
 
 ### Added

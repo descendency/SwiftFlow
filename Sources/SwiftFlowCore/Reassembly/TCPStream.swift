@@ -160,10 +160,17 @@ struct TCPStream: Sendable {
         nextSeq = limit
     }
 
-    /// Delivers everything still buffered, reporting each gap — for when the
-    /// connection ends and the missing bytes can no longer arrive.
+    /// Delivers everything still buffered, reporting each gap, including one
+    /// just before the FIN — for when the connection ends and the missing
+    /// bytes can no longer arrive.
     mutating func drain(emit: (StreamOutput) -> Void) {
         release(toFit: -1, emit: emit)
+        // A FIN past the last byte delivered proves that the end was lost,
+        // even though no later data shows a hole.
+        if let finSeq, let next = nextSeq, TCPSeq.lt(next, finSeq) {
+            emit(.gap(TCPSeq.distance(from: next, to: finSeq)))
+            nextSeq = finSeq
+        }
     }
 
     /// Delivers buffered segments that are contiguous with `nextSeq`, trimming

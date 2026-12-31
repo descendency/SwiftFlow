@@ -613,7 +613,8 @@ public struct KerberosConnectionAnalyzer: ProtocolAnalyzer {
         start: Duration,
         now: Duration,
         bytesOut: Int,
-        bytesIn: Int
+        bytesIn: Int,
+        uid: String? = nil
     ) -> Transaction {
         let realm = response?.realm ?? request?.realm
         let cname = response?.clientName ?? request?.clientName
@@ -665,6 +666,7 @@ public struct KerberosConnectionAnalyzer: ProtocolAnalyzer {
             response: respLabel,
             bytesOut: bytesOut,
             bytesIn: bytesIn,
+            uid: uid,
             buffers: buffers)
     }
 
@@ -691,6 +693,8 @@ public struct KerberosUDPSample: Sendable {
     public let destinationEndpoint: FlowEndpoint
     public let message: KerberosMessage
     public let bytes: Int
+    /// The UID of the flow that carried the message, set by ``FlowEngine``.
+    public var uid: String?
 }
 
 extension DecodedSession {
@@ -732,6 +736,7 @@ public struct KerberosUDPTracker: Sendable {
         let request: KerberosMessage
         var start: Duration
         let bytesOut: Int
+        let uid: String?
         /// Copies of the request beyond the first. The KDC may answer each.
         var retransmissions = 0
         var isAnswered = false
@@ -771,7 +776,8 @@ public struct KerberosUDPTracker: Sendable {
                     server: sample.destinationEndpoint,
                     request: sample.message,
                     start: now,
-                    bytesOut: sample.bytes))
+                    bytesOut: sample.bytes,
+                    uid: sample.uid))
             return out
         }
 
@@ -787,13 +793,14 @@ public struct KerberosUDPTracker: Sendable {
                 KerberosConnectionAnalyzer.buildTransaction(
                     transport: .udp, client: req.client, server: req.server,
                     request: req.request, response: sample.message,
-                    start: req.start, now: now, bytesOut: req.bytesOut, bytesIn: sample.bytes))
+                    start: req.start, now: now, bytesOut: req.bytesOut, bytesIn: sample.bytes,
+                    uid: req.uid))
         } else {
             out.append(
                 KerberosConnectionAnalyzer.buildTransaction(
                     transport: .udp, client: sample.destinationEndpoint, server: sample.sourceEndpoint,
                     request: nil, response: sample.message,
-                    start: now, now: now, bytesOut: 0, bytesIn: sample.bytes))
+                    start: now, now: now, bytesOut: 0, bytesIn: sample.bytes, uid: sample.uid))
         }
         return out
     }
@@ -820,7 +827,7 @@ public struct KerberosUDPTracker: Sendable {
         KerberosConnectionAnalyzer.buildTransaction(
             transport: .udp, client: request.client, server: request.server,
             request: request.request, response: nil,
-            start: request.start, now: now, bytesOut: request.bytesOut, bytesIn: 0)
+            start: request.start, now: now, bytesOut: request.bytesOut, bytesIn: 0, uid: request.uid)
     }
 
     public mutating func flush(at now: Duration) -> [Transaction] {

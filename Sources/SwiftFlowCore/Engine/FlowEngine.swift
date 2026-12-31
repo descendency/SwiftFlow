@@ -20,6 +20,7 @@ public struct FlowEngine: Sendable {
         public var dns: DNSTransactionTracker.Configuration
         public var quic: QUICConnectionTracker.Configuration
         public var dtls: DTLSConnectionTracker.Configuration
+        public var kerberos: KerberosUDPTracker.Configuration
         /// The decoder registry backing the shared session.
         public var decoders: DecoderRegistry
         /// Publish a `.packet` event for every decoded IP packet. On by
@@ -49,6 +50,7 @@ public struct FlowEngine: Sendable {
             dns: DNSTransactionTracker.Configuration = .init(),
             quic: QUICConnectionTracker.Configuration = .init(),
             dtls: DTLSConnectionTracker.Configuration = .init(),
+            kerberos: KerberosUDPTracker.Configuration = .init(),
             decoders: DecoderRegistry = .standard,
             packetEvents: Bool = true,
             weirdDetection: Bool = false,
@@ -60,6 +62,7 @@ public struct FlowEngine: Sendable {
             self.dns = dns
             self.quic = quic
             self.dtls = dtls
+            self.kerberos = kerberos
             self.decoders = decoders
             self.packetEvents = packetEvents
             self.weirdDetection = weirdDetection
@@ -123,6 +126,7 @@ public struct FlowEngine: Sendable {
         var dnsTracker: DNSTransactionTracker
         var quicTracker: QUICConnectionTracker
         var dtlsTracker: DTLSConnectionTracker
+        var kerberosTracker: KerberosUDPTracker
         var analyzers: AnalyzerRegistry
         var summary = Summary()
         /// What is known about each open TCP connection, by the slot that the
@@ -160,6 +164,7 @@ public struct FlowEngine: Sendable {
             self.dnsTracker = DNSTransactionTracker(configuration: configuration.dns)
             self.quicTracker = QUICConnectionTracker(configuration: configuration.quic)
             self.dtlsTracker = DTLSConnectionTracker(configuration: configuration.dtls)
+            self.kerberosTracker = KerberosUDPTracker(configuration: configuration.kerberos)
             self.analyzers = analyzers
             self.configuration = configuration
             self.bus = bus
@@ -209,7 +214,8 @@ public struct FlowEngine: Sendable {
             // QUIC v1/v2 Initial handshakes (multi-datagram CRYPTO reassembly
             // + Server Initial decryption & JA4S/CYU correlation).
             if var sample = session.quicSample(for: identity) {
-                sample.uid = flows.uid(for: sample.flowKey, hash: hash)
+                // As for DNS: a handshake without an answer can outlast its flow.
+                sample.uid = flows.uid(for: sample.flowKey, hash: hash, identifiedAs: "quic")
                 for transaction in quicTracker.observe(sample, at: time.offset) {
                     publishTransaction(
                         transaction, at: time, pendingClosedFlows: &closedFlows)
@@ -221,6 +227,15 @@ public struct FlowEngine: Sendable {
             if var sample = session.dtlsSample(for: identity) {
                 sample.uid = flows.uid(for: sample.flowKey, hash: hash)
                 for transaction in dtlsTracker.observe(sample, at: time.offset) {
+                    publishTransaction(
+                        transaction, at: time, pendingClosedFlows: &closedFlows)
+                }
+            }
+
+            // Kerberos v5 over UDP. Over TCP it is an ordinary analyzer.
+            if var sample = session.kerberosUDPSample {
+                sample.uid = flows.uid(for: sample.flowKey, hash: hash, identifiedAs: "krb5")
+                for transaction in kerberosTracker.observe(sample, at: time.offset) {
                     publishTransaction(
                         transaction, at: time, pendingClosedFlows: &closedFlows)
                 }
@@ -259,6 +274,9 @@ public struct FlowEngine: Sendable {
                 publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
             }
             for transaction in dtlsTracker.flush(at: end.offset) {
+                publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
+            }
+            for transaction in kerberosTracker.flush(at: end.offset) {
                 publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
             }
             for flow in flows.flush() {

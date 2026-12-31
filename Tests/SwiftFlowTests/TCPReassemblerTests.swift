@@ -124,6 +124,24 @@ struct TCPReassemblerTests {
         #expect(text(events, .clientToServer) == "abcde")
     }
 
+    @Test("Bytes lost just before a FIN are a gap", arguments: [false, true])
+    func gapBeforeFIN(reset: Bool) {
+        var reassembler = TCPReassembler()
+        var events = reassembler.observe(segment(fromClient: true, seq: 1000, syn: true), at: t0)
+        events += reassembler.observe(segment(fromClient: true, seq: 1001, payload: "hello"), at: t(1))
+        // 1006..1009 never arrive.
+        events += reassembler.observe(segment(fromClient: true, seq: 1010, fin: true), at: t(2))
+        func gaps() -> [Int] {
+            events.compactMap { if case let .gap(_, .clientToServer, length) = $0 { length } else { nil } }
+        }
+        #expect(gaps().isEmpty)  // a retransmission may still fill it
+        events += reset
+            ? reassembler.observe(segment(fromClient: false, seq: 5000, rst: true), at: t(3))
+            : reassembler.flush(at: t(3))
+        #expect(gaps() == [4])
+        #expect(text(events, .clientToServer) == "hello")
+    }
+
     @Test("Clean FIN in both directions closes the connection")
     func cleanClose() {
         var reassembler = TCPReassembler()
