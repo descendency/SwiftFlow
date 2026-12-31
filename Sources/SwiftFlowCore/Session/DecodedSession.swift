@@ -500,7 +500,8 @@ public struct DecodedSession {
             vlanIDs: stack.vlan == nil ? [] : vlans.map(\.vlanID),
             tunnel: isTunneled ? tunnelInfo : nil,
             sequence: stack.tcp?.sequenceNumber,
-            datagramBytes: datagramByteCount)
+            datagramBytes: datagramByteCount,
+            acknowledgment: stack.tcp.flatMap { $0.flags.contains(.ack) ? $0.acknowledgmentNumber : nil })
     }
 
     /// The per-packet header summary published on the event bus, or `nil`
