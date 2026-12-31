@@ -283,7 +283,8 @@ public struct QUICConnectionTracker: Sendable {
         /// retransmissions for the same 5-tuple.
         public var inactivityTimeout: Duration
         /// How long to wait for a Server Initial after seeing a complete Client
-        /// Initial before emitting a client-only transaction.
+        /// Initial before emitting a client-only transaction. Starts again when
+        /// the server asks for a retry.
         public var handshakeTimeout: Duration
         /// Hard upper bound on tracked QUIC flows.
         public var maxActiveConnections: Int
@@ -333,6 +334,10 @@ public struct QUICConnectionTracker: Sendable {
         /// client start over with one chosen by the server.
         var clientDCID: Data
         var start: Duration
+        /// When the server's `handshakeTimeout` began: at `start`, and again
+        /// after a Retry or a part of its handshake, such as a
+        /// HelloRetryRequest, because each costs a round trip.
+        var waitingSince: Duration
         var lastSeen: Duration
         var bytesOut: Int
         var bytesIn: Int
@@ -383,10 +388,10 @@ public struct QUICConnectionTracker: Sendable {
             }
             if sample.sourceEndpoint == state.client {
                 state.bytesOut += sample.bytes
-                Self.absorbClientSample(sample, into: &state)
+                Self.absorbClientSample(sample, into: &state, at: now)
             } else if sample.sourceEndpoint == state.server {
                 state.bytesIn += sample.bytes
-                Self.absorbServerSample(sample, into: &state)
+                Self.absorbServerSample(sample, into: &state, at: now)
             }
             return Self.completeIfReady(&state, at: now)
         }
@@ -411,7 +416,7 @@ public struct QUICConnectionTracker: Sendable {
 
         var state = Self.makeState(for: sample, at: now, configuration)
         state.bytesOut = sample.bytes
-        Self.absorbClientSample(sample, into: &state)
+        Self.absorbClientSample(sample, into: &state, at: now)
         flows.upsert(key, value: state)
         return emitted
     }
@@ -430,6 +435,7 @@ public struct QUICConnectionTracker: Sendable {
             versionName: msg.versionName,
             clientDCID: msg.destinationConnectionIDBytes,
             start: now,
+            waitingSince: now,
             lastSeen: now,
             bytesOut: 0,
             bytesIn: 0,
@@ -464,7 +470,9 @@ public struct QUICConnectionTracker: Sendable {
 
     // MARK: - Internal helpers
 
-    private static func absorbClientSample(_ sample: QUICSample, into state: inout FlowState) {
+    private static func absorbClientSample(
+        _ sample: QUICSample, into state: inout FlowState, at now: Duration
+    ) {
         let msg = sample.message
         // Later client Initials address the server's connection ID but keep
         // the original keys, so they do not decrypt on their own. One that
@@ -473,6 +481,7 @@ public struct QUICConnectionTracker: Sendable {
             msg.destinationConnectionIDBytes != state.clientDCID
         {
             state.clientDCID = msg.destinationConnectionIDBytes
+            state.waitingSince = now
         }
         if !msg.cryptoFragments.isEmpty {
             state.version = msg.version
@@ -505,7 +514,9 @@ public struct QUICConnectionTracker: Sendable {
         }
     }
 
-    private static func absorbServerSample(_ sample: QUICSample, into state: inout FlowState) {
+    private static func absorbServerSample(
+        _ sample: QUICSample, into state: inout FlowState, at now: Duration
+    ) {
         guard state.serverHello == nil,
             !state.clientDCID.isEmpty,
             let raw = sample.message.rawInitialPayload,
@@ -522,6 +533,7 @@ public struct QUICConnectionTracker: Sendable {
             return
         }
         if !decrypted.cryptoFragments.isEmpty {
+            state.waitingSince = now
             state.serverCrypto.add(
                 decrypted.cryptoFragments.map { QUICCryptoSlice(offset: $0.offset, data: $0.data) })
             // A HelloRetryRequest is a ServerHello too, and comes before the
@@ -621,6 +633,7 @@ public struct QUICConnectionTracker: Sendable {
         case .rewound:
             flows.updateAll {
                 $0.start = min($0.start, now)
+                $0.waitingSince = min($0.waitingSince, now)
                 $0.lastSeen = min($0.lastSeen, now)
             }
         }
@@ -633,7 +646,7 @@ public struct QUICConnectionTracker: Sendable {
         var emitted: [Transaction] = []
 
         flows.updateAll { state in
-            guard !state.emitted, state.clientHello != nil, now - state.start >= hsTimeout else {
+            guard !state.emitted, state.clientHello != nil, now - state.waitingSince >= hsTimeout else {
                 return
             }
             state.emitted = true

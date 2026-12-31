@@ -90,7 +90,7 @@ struct SwiftPacket03IntegrationTests {
         return Data(mac.prefix(length))
     }
 
-    private static func quicV1InitialFrame(serverName: String, alpn: String = "h3") throws -> [UInt8] {
+    static func quicV1InitialFrame(serverName: String, alpn: String = "h3") throws -> [UInt8] {
         // Build TLS 1.3 ClientHello handshake message (with SNI, ALPN, supported_versions=1.3).
         var body: [UInt8] = [0x03, 0x03]  // legacy_version
         body += [UInt8](repeating: 0, count: 32)  // random

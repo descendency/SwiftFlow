@@ -451,10 +451,10 @@ extension [UInt8] {
 
 /// Replays in-memory frames as an async `CapturedPacket` stream, for pipeline
 /// tests that don't need a file on disk.
-func replay(_ frames: [[UInt8]]) -> AsyncStream<CapturedPacket> {
+func replay(_ frames: [[UInt8]], every seconds: Double = 1) -> AsyncStream<CapturedPacket> {
     let packets = frames.enumerated().map { index, frame in
         PcapFixture.captured(
-            frame, at: Date(timeIntervalSince1970: 1_700_000_000 + Double(index)))
+            frame, at: Date(timeIntervalSince1970: 1_700_000_000 + Double(index) * seconds))
     }
     return AsyncStream { continuation in
         for packet in packets {

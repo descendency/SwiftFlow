@@ -246,8 +246,8 @@ struct SwiftPacket04IntegrationTests {
         #expect(tx.bytesIn > 0)
     }
 
-    @Test("QUIC tracker follows the connection ID change a Retry causes")
-    func quicRetry() async throws {
+    @Test("QUIC tracker follows the connection ID change a Retry causes", arguments: [1.0, 4.0])
+    func quicRetry(roundTrip: Double) async throws {
         func handshake(_ type: UInt8, _ body: [UInt8]) -> Data {
             Data([type, 0, UInt8(body.count >> 8), UInt8(body.count & 0xFF)] + body)
         }
@@ -279,7 +279,9 @@ struct SwiftPacket04IntegrationTests {
         var bus = FlowEventBus()
         bus.subscribe { if case .transaction(let transaction, _) = $0 { sink.transactions.append(transaction) } }
         _ = try await FlowEngine(analyzers: AnalyzerRegistry()).run(
-            replay([client(firstDCID, number: 1), client(retryDCID, number: 2), server]), bus: bus)
+            replay(
+                [client(firstDCID, number: 1), client(retryDCID, number: 2), server], every: roundTrip),
+            bus: bus)
         #expect(sink.transactions.count == 1)
         #expect(sink.transactions.first?.bufferText(.tlsCipher) == "TLS_AES_128_GCM_SHA256")
         #expect(sink.transactions.first?.latency != nil)
@@ -307,23 +309,26 @@ struct SwiftPacket04IntegrationTests {
                 packetNumber: number, cryptoOffset: offset, cryptoData: data, otherFrames: Data(frames),
                 srcIP: serverIP, dstIP: clientIP, srcPort: 443, dstPort: 54321)
         }
-        func result(_ packets: [[UInt8]]) async throws -> Transaction? {
+        func result(_ packets: [[UInt8]], every seconds: Double = 1) async throws -> Transaction? {
             final class Sink: @unchecked Sendable { var transactions: [Transaction] = [] }
             let sink = Sink()
             var bus = FlowEventBus()
             bus.subscribe { if case .transaction(let transaction, _) = $0 { sink.transactions.append(transaction) } }
-            _ = try await FlowEngine(analyzers: AnalyzerRegistry()).run(replay([hello] + packets), bus: bus)
+            _ = try await FlowEngine(analyzers: AnalyzerRegistry()).run(
+                replay([hello] + packets, every: seconds), bus: bus)
             #expect(sink.transactions.count == 1)
             return sink.transactions.first
         }
 
         let retry = handshake(2, Array(TLSServerHello.helloRetryRequestRandom), 1, isClient: false)
-        let retried = try await result([
-            server(1, 0, retry), server(2, retry.count, handshake(2, random, 2, isClient: false)),
-        ])
-        #expect(retried?.status == .ok)
-        #expect(retried?.bufferText(.tlsCipher) == "TLS_AES_256_GCM_SHA384")
-        #expect(retried?.bufferText(.tlsJa3s) != nil)
+        for roundTrip in [1.0, 4.0] {
+            let retried = try await result(
+                [server(1, 0, retry), server(2, retry.count, handshake(2, random, 2, isClient: false))],
+                every: roundTrip)
+            #expect(retried?.status == .ok)
+            #expect(retried?.bufferText(.tlsCipher) == "TLS_AES_256_GCM_SHA384")
+            #expect(retried?.bufferText(.tlsJa3s) != nil)
+        }
 
         // An acknowledgment, and CONNECTION_CLOSE with a TLS alert or a transport error.
         let acknowledgment: [UInt8] = [2, 0, 0, 0, 0]
