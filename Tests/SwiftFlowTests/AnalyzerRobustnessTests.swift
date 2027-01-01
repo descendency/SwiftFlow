@@ -248,12 +248,12 @@ struct AnalyzerRobustnessTests {
                 .client(pg("P", "\0A\0\0\0") + pg("B") + pg("E") + pg("P", "\0B\0\0\0") + pg("S")),
                 .server(pg("1") + pg("2") + pg("E", "SERROR\0Mduplicate\0\0") + pg("Z", "I")),
                 .client(pg("Q", "SELECT 1; SELECT 2\0") + pg("Q", "NEXT\0")),
-                .server(pg("C", "SELECT 1\0") + pg("C", "SELECT 2\0") + pg("Z", "I") + pg("C", "OK 9\0")),
+                .server(pg("C", "SELECT 1\0") + pg("C", "SELECT 2\0") + pg("Z", "I") + pg("C", "OK 9\0") + pg("Z", "I")),
             ])
         #expect(
             summary(transactions) == [
-                "BAD = ERROR: syntax", "SECOND = -", "THIRD = ParseComplete", "A = ParseComplete",
-                "B = -", "SELECT 1; SELECT 2 = SELECT 1", "NEXT = OK 9",
+                "LOGIN = OK", "BAD = ERROR: syntax", "SECOND = -", "THIRD = ParseComplete", "A = ParseComplete",
+                "A = ERROR: duplicate", "B = -", "SELECT 1; SELECT 2 = SELECT 1", "NEXT = OK 9",
             ])
     }
 
@@ -279,18 +279,19 @@ struct AnalyzerRobustnessTests {
             ])
         #expect(
             summary(transactions) == [
-                "A = ParseComplete", "B = ERROR: bad", "C = ParseComplete", "D = -", "E = ERROR: bad",
+                "LOGIN = OK", "A = ParseComplete", "A = SELECT 1", "B = ERROR: bad", "B = ERROR: bad", "C = ParseComplete",
+                "C = ERROR: bad", "D = -", "D = SELECT 1", "E = ERROR: bad",
             ])
     }
 
     @Test("PostgreSQL startup accepts GSSAPI requests and later minor versions")
     func pgStartupVariants() {
-        let query: [Step] = [.client(pg("Q", "SELECT 1\0")), .server(pg("C", "SELECT 1\0"))]
+        let query: [Step] = [.client(pg("Q", "SELECT 1\0")), .server(pg("C", "SELECT 1\0") + pg("Z", "I"))]
         let gss = Data([0, 0, 0, 8, 0x04, 0xD2, 0x16, 0x30])
         let declined = play(
             PostgreSQLConnectionAnalyzer(connection: Self.id),
             [.client(gss), .server(Data("N".utf8)), .client(pgStartup(minor: 2))] + query)
-        #expect(summary(declined) == ["SELECT 1 = SELECT 1"])
+        #expect(summary(declined) == ["LOGIN = OK", "SELECT 1 = SELECT 1"])
         #expect(declined.first?.bufferText(.dbName) == "shop")
         let accepted = play(
             PostgreSQLConnectionAnalyzer(connection: Self.id),
@@ -312,11 +313,11 @@ struct AnalyzerRobustnessTests {
             .server(pg("T", "0123456789").prefix(9)), .serverGap(100), .server(Data("tail".utf8)),
             .client(pg("Q", "NEXT\0")), .server(pg("C", "OK 1\0") + pg("Z", "I")),
             .clientGap(50), .client(Data("rest of it".utf8)), .client(pg("Q", "LAST\0")),
-            .server(pg("C", "OK 2\0")),
+            .server(pg("C", "OK 2\0") + pg("Z", "I")),
         ]
         let transactions = play(
             PostgreSQLConnectionAnalyzer(connection: Self.id), opening + rows + rest)
-        #expect(summary(transactions) == ["BIG = SELECT 1", "LOST = -", "NEXT = OK 1", "LAST = OK 2"])
+        #expect(summary(transactions) == ["LOGIN = OK", "BIG = SELECT 1", "LOST = -", "NEXT = OK 1", "LAST = OK 2"])
     }
 
     // MARK: MySQL
@@ -368,7 +369,7 @@ struct AnalyzerRobustnessTests {
             ])
         #expect(
             summary(transactions) == [
-                "SELECT 1 = RESULTSET", "SELECT 2 = OK", "LOAD DATA LOCAL = OK",
+                "LOGIN = OK", "SELECT 1 = RESULTSET", "SELECT 2 = OK", "LOAD DATA LOCAL = OK",
             ])
         #expect(transactions.first?.bufferText(.dbUser) == "bob")
     }
@@ -402,20 +403,20 @@ struct AnalyzerRobustnessTests {
             ])
         #expect(
             summary(compressed) == [
-                "x = OK", "SELECT '" + String(repeating: "a", count: 40) + "' = RESULTSET", "late = -",
+                "LOGIN = OK", "x = OK", "SELECT '" + String(repeating: "a", count: 40) + "' = RESULTSET", "late = -",
             ])
         let zstandard = play(
             MySQLConnectionAnalyzer(connection: Self.id),
             login + [
                 .server(my(4, [0, 0, 0])), .client(Data([4, 0, 0, 0, 90, 0, 0, 0x28, 0xB5, 0x2F, 0xFD])), .close,
             ])
-        #expect(zstandard.isEmpty)
+        #expect(summary(zstandard) == ["LOGIN = OK"])
         let gaps = play(
             MySQLConnectionAnalyzer(connection: Self.id),
             [
                 .client(myQuery("LOST")), .serverGap(500), .server(Data(repeating: 0x41, count: 200)),
                 .client(myQuery("NEXT")), .server(my(1, [0, 0, 0])), .clientGap(10),
-                .client(Data(repeating: 0x41, count: 90)), .client(myQuery("LAST")), .server(my(1, [1])),
+                .client(Data(repeating: 0x41, count: 90)), .client(myQuery("LAST")), .server(my(1, [1])), .close,
             ])
         #expect(summary(gaps) == ["LOST = -", "NEXT = OK", "LAST = RESULTSET"])
     }

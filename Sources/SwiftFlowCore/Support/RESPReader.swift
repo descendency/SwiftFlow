@@ -19,6 +19,23 @@ struct RESPReader: Sendable {
         /// Sent by the server on its own (RESP3), not as a reply.
         var isPush = false
         var bytes = 0
+        /// Which kinds of values this is made of, a bit for each in
+        /// ``RESPReader/kindNames``.
+        fileprivate var kinds: UInt32 = 0
+        /// Their names, those of lists first.
+        var kindNames: [String] {
+            RESPReader.kindNames.indices.filter { kinds >> UInt32($0) & 1 != 0 }.map { RESPReader.kindNames[$0] }
+        }
+    }
+
+    private static let kindMarkers = Array("*%~>|+-:$_#,(!=".utf8)
+    private static let kindNames = [
+        "array", "map", "set", "push", "attribute", "simple-string", "error", "integer", "bulk-string", "null",
+        "boolean", "double", "big-number", "bulk-error", "verbatim-string", "null-bulk-string", "null-array",
+    ]
+    private mutating func note(_ marker: UInt8) {
+        guard !readsCommands, let index = Self.kindMarkers.firstIndex(of: marker) else { return }
+        value.kinds |= 1 << UInt32(index)
     }
 
     enum Outcome: Sendable, Equatable { case incomplete, malformed, value(Value) }
@@ -127,8 +144,10 @@ struct RESPReader: Sendable {
             case UInt8(ascii: "$"), UInt8(ascii: "="), UInt8(ascii: "!"):
                 guard let length = Self.integer(line), length >= -1 else { return .malformed }
                 if length == -1 {
+                    value.kinds |= 1 << 15
                     if let outcome = finish(UInt8(ascii: "_"), "(nil)") { return outcome }
                 } else {
+                    note(marker)
                     stringMarker = marker
                     stringBytesLeft = length
                     stringLength = length
@@ -140,9 +159,11 @@ struct RESPReader: Sendable {
                     open.count < Self.maximumDepth
                 else { return .malformed }
                 if count == -1 {
+                    value.kinds |= 1 << 16
                     if let outcome = finish(UInt8(ascii: "_"), "(nil)") { return outcome }
                     continue
                 }
+                note(marker)
                 let isMap = marker == UInt8(ascii: "%") || marker == UInt8(ascii: "|")
                 if open.isEmpty {
                     value.text = "[\(count) \(isMap ? "entries" : "items")]"
@@ -159,6 +180,7 @@ struct RESPReader: Sendable {
 
             default:
                 guard let text = Self.scalar(marker, line) else { return .malformed }
+                note(marker)
                 if let outcome = finish(marker, text) { return outcome }
             }
         }
@@ -169,7 +191,7 @@ struct RESPReader: Sendable {
         if open.isEmpty {
             value.text = text
             value.isError = marker == UInt8(ascii: "-") || marker == UInt8(ascii: "!")
-        } else if keepsElements, open.count == 1, value.elements.count < 4 {
+        } else if keepsElements || value.isPush, open.count == 1, value.elements.count < 4 {
             value.elements.append(text)
         } else if readsCommands, isFlatStrings {
             if marker == UInt8(ascii: "$") || marker == UInt8(ascii: "+") {
@@ -196,9 +218,9 @@ struct RESPReader: Sendable {
             open.removeLast()
         }
         if isAttribute {
-            let bytes = value.bytes
+            let (bytes, kinds) = (value.bytes, value.kinds)
             startValue()
-            value.bytes = bytes
+            (value.bytes, value.kinds) = (bytes, kinds)
             return nil
         }
         return complete()

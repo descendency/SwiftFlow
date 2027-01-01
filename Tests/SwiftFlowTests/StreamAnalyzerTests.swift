@@ -242,11 +242,11 @@ struct StreamAnalyzerTests {
                         + message("C", Array("SELECT 1\0".utf8))
                 ),
                 (.clientToServer, message("Q", Array("DELETE\0".utf8))),
-                (.serverToClient, message("C", Array("DELETE 3\0".utf8))),
+                (.serverToClient, message("C", Array("DELETE 3\0".utf8)) + message("Z", [73])),
             ])
         #expect(
             summary(transactions) == [
-                "SELECT 1 = ParseComplete", "SELECT 2 = ParseComplete", "DELETE = DELETE 3",
+                "SELECT 1 = ParseComplete", "SELECT 2 = ParseComplete", "LOGIN = OK", "DELETE = DELETE 3",
             ])
     }
 
