@@ -151,21 +151,23 @@ public struct AnalyzerRegistry: Sendable {
     /// for them.
     public mutating func registerUpgrades(keyLog: SSLKeyLog?) {
         let computesMD5 = computesMD5
-        func add<A: ProtocolAnalyzer>(
-            _ type: A.Type, _ make: @escaping @Sendable (TCPConnectionID) -> A
-        ) {
-            for port in A.defaultPorts { factories[port] = make }
-            detectors.append((
-                matches: { A.matchesContent($0) }, claims: { A.claims($0) }, make: make
-            ))
-        }
         add(SMTPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, computesMD5: computesMD5) }
         add(IMAPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, computesMD5: computesMD5) }
         add(POP3ConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, computesMD5: computesMD5) }
         add(FTPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
         add(LDAPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
-        add(MySQLConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
+        add(MySQLConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, computesMD5: computesMD5) }
         add(PostgreSQLConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
+    }
+
+    /// Registers a protocol whose analyzers `make` creates.
+    mutating func add<A: ProtocolAnalyzer>(
+        _ type: A.Type, _ make: @escaping @Sendable (TCPConnectionID) -> A
+    ) {
+        for port in A.defaultPorts { factories[port] = make }
+        detectors.append((
+            matches: { A.matchesContent($0) }, claims: { A.claims($0) }, make: make
+        ))
     }
 
     /// Every analyzer of a protocol that can be inside TLS, on its own ports

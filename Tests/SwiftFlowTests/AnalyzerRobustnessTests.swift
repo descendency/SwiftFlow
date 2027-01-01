@@ -573,12 +573,15 @@ struct AnalyzerRobustnessTests {
                 .client(data[$0..<min(data.count, $0 + 1_000_000)])
             }
         }
-        let transactions = play(
-            SMB2ConnectionAnalyzer(connection: Self.id),
-            pieces(write(1, 6_000_000)) + [.server(smb(9, 1, response: true))]
-                + pieces(write(2, 12_000_000)) + [.client(smb(13, 3)), .server(smb(13, 3, response: true))])
-        #expect(transactions.map { $0.files.first?.totalBytes } == [6_000_000, nil])
-        #expect(transactions.map(\.status) == [.ok, .ok])
+        let echo: [Step] = [.client(smb(13, 3)), .server(smb(13, 3, response: true)), .close]
+        func files(_ steps: [Step]) -> [String] {
+            play(SMB2ConnectionAnalyzer(connection: Self.id), steps + echo).map {
+                "\($0.query ?? "-") \($0.status.rawValue) \($0.files.first?.totalBytes ?? 0)"
+            }
+        }
+        let first = pieces(write(1, 6_000_000)) + [.server(smb(9, 1, response: true))]
+        #expect(files(first) == ["WRITE ok 0", "ECHO ok 0", "FILE  unanswered 6000000"])
+        #expect(files(first + pieces(write(2, 12_000_000))) == ["WRITE ok 0", "ECHO ok 0"])
     }
 
     // MARK: LDAP
