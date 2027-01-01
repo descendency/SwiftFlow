@@ -280,6 +280,12 @@ public struct AnalyzerRegistry: Sendable {
         return ConnectionAnalysis(probe: detectors.isEmpty ? nil : .init())
     }
 
+    /// The registered TLS analyzer, with its key log.
+    func tlsAnalyzer(of id: TCPConnectionID) -> TLSConnectionAnalyzer? {
+        let hello = Data([0x16, 3, 1, 0, 1, 1])
+        return detectors.lazy.filter { $0.claims(hello) }.compactMap { $0.make(id) as? TLSConnectionAnalyzer }.first
+    }
+
     /// Feeds one event to a connection's analysis.
     func advance(
         _ analysis: inout ConnectionAnalysis, of id: TCPConnectionID,

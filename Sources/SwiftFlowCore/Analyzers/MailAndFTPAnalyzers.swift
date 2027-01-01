@@ -1226,6 +1226,8 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
 /// after the data connection has closed. Such a data connection is held until
 /// then, and returned by ``noteControlTransaction(_:at:)``. Call ``flush()`` at
 /// the end of a capture for those that no command claimed.
+///
+/// ``FlowEngine`` has one of its own; see ``FlowEngine/Configuration/ftpData``.
 public struct FTPDataChannelTracker: Sendable {
     public struct Configuration: Sendable {
         public var expectationTimeout: Duration
@@ -1266,9 +1268,18 @@ public struct FTPDataChannelTracker: Sendable {
         /// The command that used the connection is known.
         var isClaimed = false
         var end: Duration?
+        /// The flow of the data connection itself.
+        var uid: String?
+        /// The command, for a listing that has no file name.
+        var command: String?
+        /// Bytes are missing, so the file has no known hash.
+        var isBroken = false
+        /// The content is inside TLS, and no key log opens it.
+        var isSealed = false
 
-        mutating func claim(filename: String?, isUpload: Bool, controlUID: String?) {
+        mutating func claim(filename: String?, isUpload: Bool, controlUID: String?, command: String?) {
             isClaimed = true
+            self.command = command
             self.isUpload = isUpload
             if let filename { self.filename = filename }
             if let controlUID { self.controlUID = controlUID }
@@ -1316,12 +1327,14 @@ public struct FTPDataChannelTracker: Sendable {
 
         if let cmd, FTPConnectionAnalyzer.transferCommands.contains(cmd) {
             if var transfer = held.remove(endpoint) {
-                transfer.claim(filename: filename, isUpload: isUpload, controlUID: transaction.uid)
+                transfer.claim(filename: filename, isUpload: isUpload, controlUID: transaction.uid,
+                    command: transaction.query)
                 return [finalize(transfer, at: transfer.end ?? now)]
             }
             if let id = activeByEndpoint[endpoint], active[id]?.isClaimed == false {
                 active[id]?.claim(
-                    filename: filename, isUpload: isUpload, controlUID: transaction.uid)
+                    filename: filename, isUpload: isUpload, controlUID: transaction.uid,
+                    command: transaction.query)
                 return []
             }
             // Without a name there is nothing to add to an expectation.
@@ -1357,9 +1370,11 @@ public struct FTPDataChannelTracker: Sendable {
     /// Processes a TCP stream event, claiming any connection whose server or
     /// client endpoint matches an expected FTP data channel. Returns any
     /// completed `"ftp-data"` transaction (with carved `FileObject`).
+    /// - Parameter uid: the flow of the connection, for its transaction.
     public mutating func observe(
         _ event: TCPStreamEvent,
-        at now: Duration
+        at now: Duration,
+        uid: String? = nil
     ) -> [Transaction] {
         switch event {
         case .opened(let id):
@@ -1381,7 +1396,8 @@ public struct FTPDataChannelTracker: Sendable {
                 isUpload: exp.isUpload,
                 start: now,
                 hasher: FileHasher(computesMD5: configuration.computesMD5),
-                isClaimed: exp.filename != nil)
+                isClaimed: exp.filename != nil,
+                uid: uid)
             return []
 
         case .data(let id, let direction, let data):
@@ -1389,7 +1405,8 @@ public struct FTPDataChannelTracker: Sendable {
             active[id]?.receive(data, from: direction)
             return []
 
-        case .gap:
+        case .gap(let id, _, _):
+            if !active.isEmpty { active[id]?.isBroken = true }
             return []
 
         case .closed(let id, _):
@@ -1422,10 +1439,22 @@ public struct FTPDataChannelTracker: Sendable {
         active[id] != nil
     }
 
+    /// Notes encrypted bytes, whose content stays unknown.
+    mutating func noteSealed(_ id: TCPConnectionID, _ direction: StreamDirection, _ count: Int) {
+        active[id]?.isSealed = true
+        if direction == .clientToServer {
+            active[id]?.bytesOut += count
+        } else {
+            active[id]?.bytesIn += count
+        }
+    }
+
     private func finalize(_ transfer: ActiveTransfer, at now: Duration) -> Transaction {
-        let file = transfer.hasher.finalize(
+        var file = transfer.isBroken || transfer.isSealed ? nil : transfer.hasher.finalize(
             source: "FTP-DATA",
-            fromClient: transfer.isUpload)
+            // A server that connects by itself is the client of its connection.
+            fromClient: transfer.bytesOut > 0)
+        file?.name = transfer.filename
         var buffers: [TransactionField: [UInt8]] = [:]
         if let name = transfer.filename { buffers[.ftpFilename] = Array(name.utf8) }
         if let controlUID = transfer.controlUID {
@@ -1439,12 +1468,15 @@ public struct FTPDataChannelTracker: Sendable {
             start: transfer.start,
             latency: now >= transfer.start ? now - transfer.start : .zero,
             status: .ok,
-            query: transfer.filename ?? (transfer.isUpload ? "STOR" : "RETR"),
-            response: file.map { "\($0.totalBytes) bytes" },
+            query: transfer.filename ?? transfer.command ?? (transfer.isUpload ? "STOR" : "RETR"),
+            response: transfer.isSealed ? nil : "\(transfer.hasher.totalBytes) bytes",
             bytesOut: transfer.bytesOut,
             bytesIn: transfer.bytesIn,
+            uid: transfer.uid,
             buffers: buffers)
         if let file { tx.files = [file] }
+        if transfer.isSealed { tx.details.add("protection", "TLS") }
+        if transfer.isBroken { tx.details.add("content", "incomplete") }
         return tx
     }
 
@@ -1458,5 +1490,70 @@ public struct FTPDataChannelTracker: Sendable {
         }
         guard let ip = IPAddress(host) else { return nil }
         return FlowEndpoint(address: ip, port: port)
+    }
+}
+
+/// Reads the connection of one FTP transfer for the tracker: the content as it
+/// is, or what a key log finds inside TLS. Nothing else looks at the content,
+/// which may resemble any protocol.
+struct FTPDataAnalyzer: ProtocolAnalyzer {
+    static let defaultPorts: [UInt16] = []
+    static func matchesContent(_ data: Data) -> Bool { false }
+
+    enum Part: Sendable {
+        case content(StreamDirection, Data)
+        case sealed(StreamDirection, Int)
+        case gap(StreamDirection, Int)
+    }
+
+    private var tls: TLSConnectionAnalyzer?
+    private var isStarted = false
+    private var hasContent = false
+    private var sealed: [(StreamDirection, Int)] = []
+    private var parts: [Part] = []
+
+    init(connection: TCPConnectionID) {}
+    /// `tls` takes the connection over if it starts with a ClientHello.
+    init(tls: TLSConnectionAnalyzer?) {
+        self.tls = tls
+        self.tls?.keepsContents()
+    }
+
+    var connectionDetails: ProtocolDetails { tls?.connectionDetails ?? ProtocolDetails() }
+
+    mutating func handle(_ event: ConnectionStreamEvent, at now: Duration) -> [Transaction] {
+        if !isStarted, case .data(_, let data) = event {
+            isStarted = true
+            if !TLSConnectionAnalyzer.claims(data) { tls = nil }
+        }
+        guard tls != nil else {
+            switch event {
+            case .data(let direction, let data): parts.append(.content(direction, data))
+            case .gap(let direction, let count): parts.append(.gap(direction, count))
+            case .closed: break
+            }
+            return []
+        }
+        let transactions = tls!.handle(event, at: now)
+        for inside in tls!.takeContents() {
+            switch inside {
+            case .data(let direction, let data):
+                hasContent = true
+                parts.append(.content(direction, data))
+            case .gap(let direction, let count): parts.append(.gap(direction, count))
+            case .closed: break
+            }
+        }
+        switch event {
+        case .data(let direction, let data): if !hasContent, sealed.count < 64 { sealed.append((direction, data.count)) }
+        case .gap(let direction, let count): parts.append(.gap(direction, count))
+        case .closed: if !hasContent, !tls!.opensContents { parts += sealed.map { .sealed($0.0, $0.1) } }
+        }
+        return transactions
+    }
+
+    mutating func takeParts() -> [Part] {
+        defer { parts = [] }
+        return parts
     }
 }

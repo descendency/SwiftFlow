@@ -24,6 +24,10 @@ public struct FlowEngine: Sendable {
         public var kerberos: KerberosUDPTracker.Configuration
         /// SIP, DHCP, NTP, CoAP and syslog over UDP.
         public var datagrams: DatagramTracker.Configuration
+        /// Follows the data connections of FTP, and reports each as an
+        /// `ftp-data` transaction with its file. Needs an analyzer for FTP.
+        /// `nil` turns it off.
+        public var ftpData: FTPDataChannelTracker.Configuration?
         /// The decoder registry backing the shared session.
         public var decoders: DecoderRegistry
         /// Publish a `.packet` event for every decoded IP packet. On by
@@ -55,6 +59,7 @@ public struct FlowEngine: Sendable {
             dtls: DTLSConnectionTracker.Configuration = .init(),
             kerberos: KerberosUDPTracker.Configuration = .init(),
             datagrams: DatagramTracker.Configuration = .init(),
+            ftpData: FTPDataChannelTracker.Configuration? = .init(),
             decoders: DecoderRegistry = .standard,
             packetEvents: Bool = true,
             weirdDetection: Bool = false,
@@ -68,6 +73,7 @@ public struct FlowEngine: Sendable {
             self.dtls = dtls
             self.kerberos = kerberos
             self.datagrams = datagrams
+            self.ftpData = ftpData
             self.decoders = decoders
             self.packetEvents = packetEvents
             self.weirdDetection = weirdDetection
@@ -139,6 +145,7 @@ public struct FlowEngine: Sendable {
         var dtlsTracker: DTLSConnectionTracker
         var kerberosTracker: KerberosUDPTracker
         var datagramTracker: DatagramTracker
+        var ftpTracker: FTPDataChannelTracker?
         var analyzers: AnalyzerRegistry
         var summary = Summary()
         /// What is known about each open TCP connection, by the slot that the
@@ -150,6 +157,7 @@ public struct FlowEngine: Sendable {
         struct Connection {
             var analysis = ConnectionAnalysis()
             var flow: FlowReference?
+            var isFTPData = false
         }
 
         /// The flow that something belongs to.
@@ -180,6 +188,11 @@ public struct FlowEngine: Sendable {
             self.dtlsTracker = DTLSConnectionTracker(configuration: configuration.dtls)
             self.kerberosTracker = KerberosUDPTracker(configuration: configuration.kerberos)
             self.datagramTracker = DatagramTracker(configuration: configuration.datagrams)
+            self.ftpTracker = configuration.ftpData.map {
+                var ftp = $0
+                ftp.computesMD5 = ftp.computesMD5 && analyzers.computesMD5
+                return FTPDataChannelTracker(configuration: ftp)
+            }
             self.analyzers = analyzers
             self.configuration = configuration
             self.bus = bus
@@ -322,6 +335,9 @@ public struct FlowEngine: Sendable {
             for transaction in datagramTracker.flush(at: end.offset) {
                 publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
             }
+            for transaction in ftpTracker?.flush() ?? [] {
+                publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
+            }
             for flow in flows.flush() {
                 bus.publish(.flow(flow))
             }
@@ -347,9 +363,20 @@ public struct FlowEngine: Sendable {
             guard let streamEvent = event.streamEvent else {
                 let key = FlowKey(transport: .tcp, between: id.client, and: id.server)
                 let hash = LRUMap<FlowKey, Bool>.hash(key)
-                let connection = Connection(
-                    analysis: analyzers.analysis(of: id),
-                    flow: FlowReference(key: key, hash: hash, uid: flows.uid(for: key, hash: hash)))
+                var connection = Connection()
+                if ftpTracker != nil, ftpTracker!.expectedChannelCount > 0 {
+                    _ = ftpTracker!.observe(event, at: time.offset, uid: flows.uid(for: key, hash: hash))
+                    connection.isFTPData = ftpTracker!.isTracking(id)
+                }
+                let uid: String?
+                if connection.isFTPData {
+                    uid = flows.uid(for: key, hash: hash, identifiedAs: "ftp-data")
+                    connection.analysis = ConnectionAnalysis(analyzer: FTPDataAnalyzer(tls: analyzers.tlsAnalyzer(of: id)))
+                } else {
+                    uid = flows.uid(for: key, hash: hash)
+                    connection.analysis = analyzers.analysis(of: id)
+                }
+                connection.flow = FlowReference(key: key, hash: hash, uid: uid)
                 if slot == connections.count {
                     connections.append(connection)
                 } else {
@@ -371,6 +398,9 @@ public struct FlowEngine: Sendable {
                     transaction, of: connections[slot].flow, at: time,
                     pendingClosedFlows: &pendingClosedFlows)
             }
+            if connections[slot].isFTPData {
+                followTransfer(slot, event, at: time, pendingClosedFlows: &pendingClosedFlows)
+            }
             if case .closed = streamEvent {
                 if let flow = connections[slot].flow, let uid = flow.uid,
                     let details = connections[slot].analysis.analyzer?.connectionDetails, !details.isEmpty,
@@ -379,6 +409,31 @@ public struct FlowEngine: Sendable {
                     _ = flows.noteDetails(details, for: flow.key, hash: flow.hash, uid: uid)
                 }
                 connections[slot] = Connection()
+            }
+        }
+
+        /// Passes the content of an FTP data connection to its tracker.
+        private mutating func followTransfer(
+            _ slot: Int, _ event: TCPStreamEvent, at time: CaptureTime, pendingClosedFlows: inout ClosedFlows
+        ) {
+            let id = event.connection
+            if var analyzer = connections[slot].analysis.analyzer as? FTPDataAnalyzer {
+                // Only one reference to the analyzer's buffers may remain.
+                connections[slot].analysis = ConnectionAnalysis()
+                for part in analyzer.takeParts() {
+                    switch part {
+                    case .content(let direction, let data):
+                        _ = ftpTracker?.observe(.data(id, direction, data), at: time.offset)
+                    case .gap(let direction, let count):
+                        _ = ftpTracker?.observe(.gap(id, direction, count), at: time.offset)
+                    case .sealed(let direction, let count): ftpTracker?.noteSealed(id, direction, count)
+                    }
+                }
+                connections[slot].analysis = ConnectionAnalysis(analyzer: analyzer)
+            }
+            guard case .closed = event else { return }
+            for transaction in ftpTracker?.observe(event, at: time.offset) ?? [] {
+                publishTransaction(transaction, at: time, pendingClosedFlows: &pendingClosedFlows)
             }
         }
 
@@ -394,6 +449,12 @@ public struct FlowEngine: Sendable {
                 transaction, of: flow, pendingClosedFlows: &pendingClosedFlows)
             summary.transactions += 1
             bus.publish(.transaction(stamped, time))
+            // The data connection may have closed before its command was answered.
+            if stamped.type == "ftp", ftpTracker != nil {
+                for transfer in ftpTracker!.noteControlTransaction(stamped, at: time.offset) {
+                    publishTransaction(transfer, at: time, pendingClosedFlows: &pendingClosedFlows)
+                }
+            }
 
             if configuration.weirdDetection,
                 let anomalies = stamped.bufferText(.httpAnomalies),

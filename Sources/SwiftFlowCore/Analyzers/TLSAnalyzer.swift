@@ -532,6 +532,12 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         return contents.advance(&inner!, of: id, with: event, at: now)
     }
 
+    /// Leaves what is inside to the caller of ``takeContents()``.
+    mutating func keepsContents() { isUpgrade = true }
+
+    /// Whether a key log opens what both sides send.
+    var opensContents: Bool { clientOpener?.failed == false && serverOpener?.failed == false }
+
     /// What was inside since the last call, for the protocol that switched to
     /// TLS.
     mutating func takeContents() -> [ConnectionStreamEvent] {

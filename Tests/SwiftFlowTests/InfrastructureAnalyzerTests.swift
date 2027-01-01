@@ -21,7 +21,7 @@ struct InfrastructureAnalyzerTests {
         ip.replaceSubrange(10..<12, with: be(Int(PcapFixture.internetChecksum16(ip))))
         return [2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 8, 0] + ip + udp
     }
-    private func run(_ frames: [[UInt8]], every seconds: Double = 1) async throws -> ([Transaction], [SwiftFlowCore.Flow]) {
+    private func run(_ frames: [[UInt8]], every seconds: Double = 1, workers: Int = 0) async throws -> ([Transaction], [SwiftFlowCore.Flow]) {
         final class Box: @unchecked Sendable {
             var transactions: [Transaction] = []
             var flows: [SwiftFlowCore.Flow] = []
@@ -36,7 +36,9 @@ struct InfrastructureAnalyzerTests {
             }
         }
         let engine = FlowEngine(analyzers: AnalyzerRegistry(), configuration: .init(packetEvents: false))
-        _ = try await engine.run(replay(frames, every: seconds), bus: bus)
+        let source = replay(frames, every: seconds)
+        _ = workers == 0
+            ? try await engine.run(source, bus: bus) : try await engine.runParallel(source, bus: bus, workers: workers)
         return (box.transactions, box.flows)
     }
     private func summary(_ transactions: [Transaction]) -> [String] {
@@ -81,8 +83,8 @@ struct InfrastructureAnalyzerTests {
         return bytes + [99, 130, 83, 99] + (kind.map { [53, 1, $0] } ?? []) + [12, 2, 0x70, 0x63, 255]
     }
 
-    @Test("DHCP is paired by its number, because a broadcast has other addresses")
-    func dhcpBroadcast() async throws {
+    @Test("DHCP is paired by its number, because a broadcast has other addresses", arguments: [0, 4])
+    func dhcpBroadcast(workers: Int) async throws {
         let (none, all): ([UInt8], [UInt8]) = ([0, 0, 0, 0], [255, 255, 255, 255])
         func ask(_ kind: UInt8) -> [UInt8] { frame(dhcp(1, kind), 68, 67, from: none, to: all) }
         func answer(_ kind: UInt8, _ address: [UInt8]) -> [UInt8] {
@@ -93,7 +95,7 @@ struct InfrastructureAnalyzerTests {
             answer(5, [10, 0, 0, 50]), frame(dhcp(1, 7, none, 8), 68, 67),
             // Random bytes on the port.
             frame([UInt8](repeating: 0xA5, count: 300), 68, 67, from: [10, 9, 9, 9]),
-        ])
+        ], workers: workers)
         #expect(
             summary(transactions) == [
                 "DISCOVER 02:00:5e:00:00:0a = OFFER 10.0.0.50 ok", "REQUEST 02:00:5e:00:00:0a = ACK 10.0.0.50 ok",
