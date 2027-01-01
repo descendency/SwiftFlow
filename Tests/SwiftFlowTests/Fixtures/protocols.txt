@@ -1,0 +1,2254 @@
+# 10.1.0.100:49152 10.2.29.3:5683
+coap|GET /sensors/temp?u=c&n=1|2.05 Content|ok|format=text/plain; charset=utf-8 option=Uri-Host,Uri-Port,Uri-Path,Uri-Query,Content-Format|
+coap|GET /time|2.05 Content|ok|format=text/plain; charset=utf-8 option=Uri-Path,Content-Format|
+flow|coap|
+# 10.1.0.107:49164 10.2.22.2:514
+flow|syslog|
+syslog|local2.err web1 app||ok|format=bsd process=890 tag=pid|
+syslog|local3.notice web1 slapd||ok|format=bsd process=2079 tag=pid|
+# 10.1.0.107:49166 10.2.29.4:5683
+coap|FETCH /lights/1|5.01 Not Implemented|error|format=application/cbor option=Uri-Path,Content-Format|
+coap|GET /lights/1|5.02 Bad Gateway|error|option=Uri-Path|
+flow|coap|
+# 10.1.0.107:49171 10.2.2.4:53
+dns|AFSDB cell.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|HINFO host.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|MX example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|RP host.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|TXT example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+flow|dns|
+# 10.1.0.107:49179 10.2.25.2:5060
+flow|sip|
+sip|INFO sip:bob@example.test|469 Bad Info Package|error||
+sip|MESSAGE sip:bob@example.test|470 Consent Needed|error||
+# 10.1.0.108:49154 10.2.22.4:514
+flow|syslog|
+syslog|local0.warning fw1 CEF||ok|content=cef format=bsd tag=plain|
+syslog|local4.info fw1 %ASA-6-302013||ok|content=cisco format=bsd tag=plain time=year|
+# 10.1.0.109:49155 10.2.2.4:53
+dns|A broken.example.test|SERVFAIL, 0 answer(s)|error|edns=size 1232,error 6 bad signature flags=RD CD,RD RA CD|
+dns|A missing6133.example.test|NXDOMAIN, 0 answer(s)|error|authority=SOA edns=size 1232 flags=RD,RD RA|
+dns|A old.example.test|FORMERR, 0 answer(s)|error|edns=size 1232 flags=RD,RD RA|
+dns|A outside.example|REFUSED, 0 answer(s)|error|edns=size 1232 flags=RD,RD RA|
+dns|AAAA ipv4only.example.test|NOERROR, 0 answer(s)|ok|authority=SOA edns=size 1232 flags=RD,RD RA|
+dns|TYPE65280 old.example.test|NOTIMP, 0 answer(s)|error|edns=size 1232 flags=RD,RD RA|
+flow|dns|
+# 10.1.0.109:49166 10.2.9.4:21
+flow|ftp|ftp.code=220
+ftp|AUTH TLS|234 Proceed with negotiation|ok||
+ftp|LIST|226 Transfer complete|ok|preliminary=150|
+ftp|PASS ***|230 Logged in|ok||
+ftp|PASV|227 Entering Passive Mode (10,2,9,4,206,15)|ok||
+ftp|PASV|227 Entering Passive Mode (10,2,9,4,206,167)|ok||
+ftp|PBSZ 0|200 PBSZ=0|ok||
+ftp|PROT P|200 Protection level set to P|ok||
+ftp|QUIT|221 Goodbye|ok||
+ftp|STOR secret.bin|226 Transfer complete|ok|preliminary=150|
+ftp|USER alice|331 Password required|ok||
+tls|host-58.example.test|TLS 1.3, TLS_AES_128_GCM_SHA256|ok|exchange=ecdhe extension=server_name,extended_master_secret,renegotiation_info,supported_groups,ec_point_formats,signature_algorithms,key_share,psk_key_exchange_modes,supported_versions group=x25519 handshake=full serverExtension=supported_versions,key_share,server_name|
+# 10.1.0.10:49163 10.2.24.2:5060
+flow|sip|
+sip|INVITE sip:bob@example.test|417 Unknown Resource-Priority|error|content=application/sdp header=Contact,Content-Type media=audio sdp=request,dtmf|
+sip|INVITE sip:bob@example.test|420 Bad Extension|error|content=application/sdp header=Contact,Require,Content-Type,Unsupported media=audio sdp=request,dtmf|
+# 10.1.0.111:49154 10.2.29.1:5683
+coap|PUT /lights/1|4.15 Unsupported Content-Format|error|format=application/xml option=Uri-Path,Content-Format|
+coap|iPATCH /lights/1|4.22 Unprocessable Entity|error|format=application/merge-patch+json option=Uri-Path,Content-Format|
+flow|coap|
+# 10.1.0.111:49164 10.2.19.3:3306
+flow|mysql|mysql.command=QUIT
+mysql|BEGIN|OK|ok|command=QUERY reply=in-transaction|
+mysql|BEGIN|OK|ok|command=QUERY reply=in-transaction|
+mysql|COMMIT|OK|ok|command=QUERY|
+mysql|DELETE FROM orders WHERE id = 1042|OK|ok|affectedRows=1 command=QUERY reply=in-transaction|
+mysql|INSERT INTO orders (item, note) VALUES ('lamp', 'nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn')|OK|ok|affectedRows=1 command=QUERY lastInsertID=1042 reply=in-transaction|
+mysql|LOGIN|OK|ok|login=mysql_native_password|
+mysql|REPLACE INTO stock VALUES ('lamp', 9)|OK|ok|affectedRows=2 command=QUERY warnings=1|
+mysql|ROLLBACK|OK|ok|command=QUERY|
+mysql|SET NAMES utf8mb4|OK|ok|command=QUERY|
+mysql|UPDATE stock SET amount = amount - 1 WHERE item = 'lamp'|OK|ok|affectedRows=1 command=QUERY reply=in-transaction|
+# 10.1.0.111:67 10.2.26.3:67
+dhcp|DISCOVER 02:00:5e:ad:4f:4c|OFFER 10.40.0.43|ok|option=message-type,parameter-list,client-identifier,host-name,relay-agent,server-identifier,lease-time,renewal-time,rebinding-time,subnet-mask,broadcast,router,dns-server,domain-name path=relayed relay=circuit,remote,link-selection,subscriber,server-override,flags|
+dhcp|REQUEST 02:00:5e:ad:4f:4c|ACK 10.40.0.43|ok|option=message-type,parameter-list,client-identifier,host-name,requested-address,server-identifier,relay-agent,lease-time,renewal-time,rebinding-time,subnet-mask,broadcast,router,dns-server,domain-name path=relayed relay=circuit,remote,link-selection,subscriber,server-override,flags state=selecting|
+flow|dhcp|
+# 10.1.0.112:49167 10.2.1.1:80
+flow|http|
+http|GET /item/17909|300 Multiple Choices|ok|server=bench/1.0|-:21:f6679e23286e1695cd97ded4cc418985abf50a15bf06548acb2c80d42cd95e46
+http|GET /item/26016|302 Found|ok|location=/login server=bench/1.0|-:10:640e10aa909122171583f9158dadf4a6b93c83c50d4eac33d3484701982e9af8
+http|GET /item/39823|305 Use Proxy|ok|location=http://proxy.example.test/ server=bench/1.0|-:14:57ff199aea534545c6cbfbb8d9ad5c17131fb726c4c1280c82049b82e66c51ed
+http|GET /item/6762|301 Moved Permanently|ok|location=/new server=bench/1.0|-:22:a6ba20667cf4f7af0715dd2178629fed009025e67ce4c84f8e1c9bfb48407d76
+http|GET /page/14183|203 Non-Authoritative Information|ok|server=bench/1.0|-:19:5c7dcb7480fa177bf798a1123d96f49604fb099f9d68e566ad9117a4e16eb0a8
+http|POST /form/reset|205 Reset Content|ok|server=bench/1.0|-:8:02c73962f63612af796f77b8b449feea615c8b770f0eb7d46c6dcc6587a331d2
+http|POST /item/56|303 See Other|ok|location=/done server=bench/1.0|-:12:3a37782e8974c48eebf2a0517c866ad15641c53b3d31993188796b56aeb79624,-:14:463ef9414fa01acd5b827bf7ba0f8fb59709c95d01eca8bb14d78e14db9ef110
+# 10.1.0.113:49165 10.2.6.3:25
+flow|smtp|smtp.code=220
+smtp|DATA_END|250 2.0.0 Queued|ok|content=multipart/related,text/html,image/png enhancedCode=2.0.0 from=alice@example.test messageID=60632@example.test subject=Status 60632 to=bob@example.net transferEncoding=base64|-:1103:e92a3f9536db6163428d63edf59da3dcd8f4cd2d62651e804cb45d279b54145b
+smtp|DATA|354 End data with <CRLF>.<CRLF>|ok||
+smtp|EHLO client.example.test|250 ENHANCEDSTATUSCODES|ok|offer=mail.example.test greets client.example.test,PIPELINING,SIZE 52428800,8BITMIME,SMTPUTF8,DSN,CHUNKING,BINARYMIME,DELIVERBY,MT-PRIORITY,FUTURERELEASE 86400 2023-11-16T00:00:00Z,LIMITS RCPTMAX=100,AUTH PLAIN LOGIN CRAM-MD5 SCRAM-SHA-256 EXTERNAL OAUTHBEARER,ENHANCEDSTATUSCODES|
+smtp|MAIL FROM:<alice@example.test> SIZE=1103 BY=120;R MT-PRIORITY=3 HOLDFOR=60|250 2.1.0 Ok|ok|enhancedCode=2.1.0 parameter=SIZE=1103,BY=120;R,MT-PRIORITY=3,HOLDFOR=60|
+smtp|QUIT|221 2.0.0 Bye|ok|enhancedCode=2.0.0|
+smtp|RCPT TO:<bob@example.net>|250 2.1.5 Ok|ok|enhancedCode=2.1.5|
+# 10.1.0.115:49157 10.2.14.1:49
+flow|tacacs|
+tacacs|authentication alice|pass|ok|method=change-password status=getpass,getdata,pass|
+# 10.1.0.117:49152 10.2.29.1:5683
+coap|DELETE /rules/7|2.02 Deleted|ok|option=Uri-Path|
+coap|PUT /config|2.04 Changed|ok|format=application/cbor option=If-Match,Uri-Path,Content-Format|
+flow|coap|
+# 10.1.0.117:49153 10.2.7.1:143
+flow|imap|imap.untagged=OK
+imap|GETACL INBOX|OK Done|ok|untagged=ACL|
+imap|GETMETADATA INBOX /shared/comment|OK Done|ok|untagged=METADATA|
+imap|GETQUOTAROOT INBOX|OK Done|ok|untagged=QUOTAROOT,QUOTA|
+imap|LOGIN alice ***|OK [CAPABILITY IMAP4rev2] Logged in|ok|code=CAPABILITY|
+imap|LOGOUT|OK Done|ok|untagged=BYE|
+imap|NOTIFY SET (SELECTED (MessageNew MessageExpunge))|OK Done|ok||
+imap|SELECT INBOX|OK [READ-WRITE] Done|ok|code=PERMANENTFLAGS,UIDVALIDITY,UIDNEXT,READ-WRITE untagged=FLAGS,EXISTS,RECENT,OK|
+imap|SETACL INBOX bob lr|OK Done|ok||
+imap|SETQUOTA "" (STORAGE 1024)|NO Permission denied|error||
+imap|SORT (DATE) UTF-8 ALL|OK Done|ok|untagged=SORT|
+imap|THREAD REFERENCES UTF-8 ALL|OK Done|ok|untagged=THREAD|
+# 10.1.0.118:49174 10.2.24.1:5060
+flow|sip|
+sip|INVITE sip:bob@example.test|488 Not Acceptable Here|error|content=application/sdp header=Contact,Content-Type,Warning media=audio sdp=request,dtmf|
+sip|SUBSCRIBE sip:bob@example.test|489 Bad Event|error|event=weather header=Contact,Event,Allow-Events|
+# 10.1.0.119:49153 10.2.18.3:6379
+flow|redis|
+redis|GET a|BUSY Redis is busy running a script. You can only call SCRIPT KILL or SHUTDOWN NOSAVE.|error|type=error|
+redis|SCRIPT KILL|UNKILLABLE Sorry the script already executed write commands against the dataset.|error|type=error|
+# 10.1.0.119:49159 10.2.3.2:53
+dns|A www.example.test|BADCOOKIE, 0 answer(s)|error|edns=size 1232,cookie flags=RD,RD RA|
+dns|A www.example.test|BADVERS, 0 answer(s)|error|edns=size 1232 flags=RD,RD RA|
+dns|A www.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232,cookie flags=RD,RD RA|
+dns|PTR 240.2.1.10.in-addr.arpa|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|PTR a.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|TYPE65280 old.example.test|NOTIMP, 0 answer(s)|error|edns=size 1232 flags=RD,RD RA|
+flow|dns|
+# 10.1.0.121:49152 10.2.13.4:88
+flow|krb5|
+krb5|AS-REQ WS01$@EXAMPLE.TEST|AS-REP|ok|address=10.1.0.1 etype=18 name=principal,service-instance offeredEtype=18,17,23 option=forwardable,proxiable,renewable,canonicalize padata=pac-request,enc-timestamp,supported-enctypes|
+krb5|TGS-REQ alice@EXAMPLE.TEST|TGS-REP|ok|etype=23 name=service-instance offeredEtype=23 option=forwardable,renewable,canonicalize padata=pa-tgs-req,pac-options|
+# 10.1.0.121:49153 10.2.24.2:5060
+flow|sip|
+sip|PUBLISH sip:bob@example.test|200 OK|ok|content=application/pidf+xml event=presence header=Event,Expires,Content-Type,SIP-ETag|
+sip|PUBLISH sip:bob@example.test|200 OK|ok|event=presence header=Event,Expires,SIP-If-Match,SIP-ETag|
+sip|SUBSCRIBE sip:bob@example.test|200 OK|ok|event=presence header=Contact,Event,Accept,Expires|
+sip|SUBSCRIBE sip:bob@example.test|202 Accepted|ok|event=presence header=Contact,Event,Expires|
+# 10.1.0.121:49155 10.2.28.1:502
+flow|modbus|
+modbus|ENCAPSULATED_INTERFACE unit 255|OK|ok|interface=CANopen|
+modbus|FUNCTION_100 unit 255|OK|ok||
+# 10.1.0.124:49159 10.2.21.4:123
+flow|ntp|
+ntp|client v4|stratum 1 DCF|ok|leap=none mode=client,server stratum=primary|
+ntp|client v4|stratum 1 HBG|ok|leap=none mode=client,server stratum=primary|
+# 10.1.0.126:49154 10.2.20.1:5432
+flow|pgsql|pgsql.message=StartupMessage,Password,FunctionCall,Terminate,BackendKeyData,Authentication,ParameterStatus,FunctionCallResponse,ReadyForQuery pgsql.state=idle
+pgsql|FUNCTION 1598|FunctionCallResponse|ok||
+pgsql|LOGIN|OK|ok|client=bench login=md5|
+# 10.1.0.128:49163 10.2.21.2:123
+flow|ntp|
+ntp|client v4|kiss MCST|error|leap=unsynchronized mode=client,server|
+ntp|client v4|kiss NKEY|error|leap=unsynchronized mode=client,server|
+# 10.1.0.128:49168 10.2.1.1:80
+flow|http|
+http|GET /document/78657|206 Partial Content|ok|range=bytes=0-99,900-999 responseType=multipart/byteranges server=bench/1.0|-:353:b3905c7c2f837275674b0ff57940ba8fc64ee45705adf039e0c15123c77cedd0
+http|GET /page/6341|200 OK|ok|interim=103 responseType=text/html server=bench/1.0|-:13:c02e777315c8428068acc291927bb5e9cb0fb6ab42693a1ac9de022d3448d45c
+# 10.1.0.128:49176 10.2.17.2:443
+flow|http3|http3.frame=SETTINGS,HEADERS,DATA http3.setting=QPACK_MAX_TABLE_CAPACITY 4096,QPACK_BLOCKED_STREAMS 100,MAX_FIELD_SECTION_SIZE 65536,QPACK_MAX_TABLE_CAPACITY 65536,MAX_FIELD_SECTION_SIZE 262144,unknown 0xbc 7 http3.stream=control,qpack-encoder,qpack-decoder quic.close=H3_NO_ERROR quic.error=H3_NO_ERROR quic.frame=CRYPTO,PADDING,ACK,STREAM,HANDSHAKE_DONE,NEW_TOKEN,CONNECTION_CLOSE quic.packet=initial,handshake,1-rtt quic.ticket=new
+http3|GET /status/400|400|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http3|GET /status/401|401|error|challenge=bearer responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http3|GET /status/403|403|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http3|GET /status/404|404|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http3|GET /status/405|405|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http3|GET /status/408|408|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http3|GET /status/409|409|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http3|GET /status/410|410|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http3|GET /status/421|421|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http3|GET /status/429|429|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http3|GET /status/431|431|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http3|POST /status/413|413|error|responseType=text/html server=bench|-:400:3c975cf97d9d5006021101f9ddc74e219509533da3d5d44264538b6cb97b1b62,-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+quic|host-164.example.test|QUIC v1, h3, TLS_CHACHA20_POLY1305_SHA256|ok|exchange=ecdhe extension=server_name,supported_groups,signature_algorithms,alpn,key_share,psk_key_exchange_modes,supported_versions,quic_transport_parameters group=secp256r1 handshake=full parameter=max_idle_timeout,max_udp_payload_size,initial_max_data,initial_max_stream_data_bidi_local,initial_max_stream_data_bidi_remote,initial_max_stream_data_uni,initial_max_streams_bidi,initial_max_streams_uni,initial_source_connection_id,version_information,grease_quic_bit,reserved serverExtension=supported_versions,key_share,alpn,quic_transport_parameters serverParameter=original_destination_connection_id,max_idle_timeout,stateless_reset_token,max_udp_payload_size,initial_max_data,initial_max_stream_data_bidi_local,initial_max_stream_data_bidi_remote,initial_max_stream_data_uni,initial_max_streams_bidi,initial_max_streams_uni,ack_delay_exponent,max_ack_delay,disable_active_migration,active_connection_id_limit,initial_source_connection_id,version_information version=QUIC v1|
+# 10.1.0.129:49153 10.2.13.2:88
+flow|krb5|
+krb5|AS-REQ alice@EXAMPLE.TEST||unanswered|name=principal,service-instance offeredEtype=18,17,23 option=forwardable,renewable,canonicalize padata=pac-request|
+# 10.1.0.131:49156 10.2.28.1:502
+flow|modbus|
+modbus|READ_EXCEPTION_STATUS unit 255|ILLEGAL_FUNCTION|error||
+modbus|READ_HOLDING_REGISTERS unit 255|ILLEGAL_DATA_ADDRESS|error|address=65520+32|
+# 10.1.0.132:49152 10.2.4.1:443
+flow|ssl|
+tls|host-5.example.test|TLS 1.2, TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256|error|alert=bad_certificate exchange=ecdhe extension=server_name,extended_master_secret,renegotiation_info,supported_groups,ec_point_formats,session_ticket,alpn,signature_algorithms group=x25519 handshake=full serverExtension=server_name,extended_master_secret,renegotiation_info,ec_point_formats,alpn|
+# 10.1.0.133:49152 10.2.7.1:143
+flow|imap|imap.untagged=OK
+imap|CREATE Projects|OK Done|ok||
+imap|DELETE Work|NO [NONEXISTENT] No such mailbox|error|code=NONEXISTENT|
+imap|DELETE Work|OK Done|ok||
+imap|LIST "" "*"|OK Done|ok|mailboxUse=Sent untagged=LIST|
+imap|LOGIN alice ***|OK [CAPABILITY IMAP4rev2] Logged in|ok|code=CAPABILITY|
+imap|LOGOUT|OK Done|ok|untagged=BYE|
+imap|LSUB "" "*"|OK Done|ok|untagged=LSUB|
+imap|NAMESPACE|OK Done|ok|untagged=NAMESPACE|
+imap|RENAME Projects Work|OK Done|ok||
+imap|STATUS Work (MESSAGES UNSEEN)|OK Done|ok|untagged=STATUS|
+imap|SUBSCRIBE Projects|OK Done|ok||
+imap|UNSUBSCRIBE Projects|OK Done|ok||
+# 10.1.0.133:49159 10.2.6.1:25
+flow|smtp|smtp.code=220
+smtp|BDAT 327 LAST|250 2.0.0 Queued|ok|attachment=report.pdf content=multipart/mixed,text/plain,application/pdf enhancedCode=2.0.0 from=alice@example.test messageID=964152@example.test subject=Status 964152 to=bob@example.net transferEncoding=base64|-:654:7a8bf8f59431150dab44ae0ecc8a477d98a2cbb752c364bfe7b0ac2a2d36c259,report.pdf:114:3ebb868920865b1bdc51eea5123df0d3a5d6086d7bf865eb18dda7b7dca1394d
+smtp|BDAT 327|250 2.0.0 327 octets received|ok|enhancedCode=2.0.0|
+smtp|EHLO client.example.test|250 ENHANCEDSTATUSCODES|ok|offer=mail.example.test greets client.example.test,PIPELINING,SIZE 52428800,8BITMIME,SMTPUTF8,DSN,CHUNKING,BINARYMIME,DELIVERBY,MT-PRIORITY,FUTURERELEASE 86400 2023-11-16T00:00:00Z,LIMITS RCPTMAX=100,AUTH PLAIN LOGIN CRAM-MD5 SCRAM-SHA-256 EXTERNAL OAUTHBEARER,ENHANCEDSTATUSCODES|
+smtp|MAIL FROM:<alice@example.test> SIZE=654 BODY=BINARYMIME|250 2.1.0 Ok|ok|enhancedCode=2.1.0 parameter=SIZE=654,BODY=BINARYMIME|
+smtp|QUIT|221 2.0.0 Bye|ok|enhancedCode=2.0.0|
+smtp|RCPT TO:<bob@example.net>|250 2.1.5 Ok|ok|enhancedCode=2.1.5|
+# 10.1.0.134:49155 10.2.2.3:53
+dns|CERT host.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|DNAME old.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|DS example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|KX host.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|LOC site.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|NAPTR sip.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|SRV _ldap._tcp.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+flow|dns|
+# 10.1.0.134:49158 10.2.1.2:80
+flow|websocket|
+http|GET /chat|101 Switching Protocols|ok|upgrade=websocket|
+websocket|/chat|close 1000 normal closure|ok|client=1 text server=1 text|
+# 10.1.0.135:49156 10.2.25.1:5060
+flow|sip|
+sip|INVITE sip:bob@example.test|428 Use Identity Header|error|content=application/sdp header=Contact,Content-Type media=audio sdp=request,dtmf|
+sip|REFER sip:bob@example.test|429 Provide Referrer Identity|error|header=Contact,Refer-To|
+# 10.1.0.136:49163 10.2.2.2:53
+dns|SOA example.test|YXDOMAIN, 0 answer(s)|error|authority=A opcode=UPDATE|
+dns|SOA example.test|YXRRSET, 0 answer(s)|error|authority=A opcode=UPDATE|
+flow|dns|
+# 10.1.0.13:67 10.2.26.1:67
+dhcp|DISCOVER 02:00:5e:99:85:2c|OFFER 10.40.0.94|ok|option=message-type,parameter-list,client-identifier,host-name,relay-agent,server-identifier,lease-time,renewal-time,rebinding-time,subnet-mask,broadcast,router,dns-server,domain-name,overload,tftp-server,boot-file path=relayed relay=circuit,remote|
+dhcp|REQUEST 02:00:5e:99:85:2c|ACK 10.40.0.94|ok|option=message-type,parameter-list,client-identifier,host-name,requested-address,server-identifier,relay-agent,lease-time,renewal-time,rebinding-time,subnet-mask,broadcast,router,dns-server,domain-name,overload,tftp-server,boot-file path=relayed relay=circuit,remote state=selecting|
+flow|dhcp|
+# 10.1.0.141:49152 10.2.25.2:5060
+flow|sip|
+sip|BYE sip:bob@ims.example.test|200 OK|ok||
+sip|INVITE sip:bob@ims.example.test|200 OK|ok|code=100,180 content=application/sdp header=Contact,P-Preferred-Identity,P-Access-Network-Info,Security-Verify,Proxy-Require,Require,P-Called-Party-ID,Content-Type media=audio sdp=request,dtmf,response|
+sip|OPTIONS sip:bob@example.test|200 OK|ok|header=Contact,Accept,Allow,Supported,Allow-Events|
+# 10.1.0.141:49156 10.2.29.3:5683
+coap|GET /lights/1|5.05 Proxying Not Supported|error|option=Uri-Path,Proxy-Scheme|
+coap|GET /lights/1|5.08 Hop Limit Reached|error|option=Uri-Path,Hop-Limit|
+flow|coap|
+# 10.1.0.142:49157 10.2.20.2:5432
+flow|pgsql|pgsql.message=StartupMessage,SASLInitialResponse,SASLResponse,Query,Terminate,CopyDone,CopyData,CopyFail,CommandComplete,ErrorResponse,CopyInResponse,BackendKeyData,Authentication,ParameterStatus,ReadyForQuery pgsql.state=idle
+pgsql|COPY orders FROM STDIN|COPY 13|ok|copy=in result=COPY 13|
+pgsql|COPY orders FROM STDIN|ERROR: COPY from stdin failed: no more data|error|copy=in error=22P04|
+pgsql|LOGIN|OK|ok|client=bench login=scram-sha-256|
+# 10.1.0.147:49157 10.2.21.3:123
+flow|ntp|
+ntp|client v4|stratum 2 198.51.100.234|ok|auth=key 3, 16 bytes leap=none mode=client,server stratum=secondary|
+ntp|client v4|stratum 2 198.51.100.51|ok|auth=key 2, 20 bytes leap=none mode=client,server stratum=secondary|
+# 10.1.0.147:49158 10.2.11.4:389
+flow|ldap|ldap.operation=ABANDON,UNBIND
+ldap|BIND CN=Administrator,CN=Users,DC=example,DC=test|success|ok|auth=simple|
+ldap|SEARCH DC=example,DC=test||unanswered|attribute=cn,mail,memberOf control=notification filter=(objectClass=*) scope=subtree|
+# 10.1.0.147:49160 10.2.2.2:53
+dns|A wWw.ExAMplE.tEsT|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|A www.child.example.test|NOERROR, 0 answer(s)|ok|additional=A authority=NS edns=size 1232|
+dns|A www.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=AA|
+dns|NS .|NOERROR, 2 answer(s)|ok|edns=size 1232 flags=AA|
+dns|TXT version.bind|NOERROR, 1 answer(s)|ok|class=CH edns=size 1232 flags=RD,RD RA|
+flow|dns|
+# 10.1.0.14:49161 10.2.22.4:514
+flow|syslog|
+syslog|local6.notice web1 router||ok|format=bsd process=5942 tag=pid|
+syslog|local7.info web1 dhcpd||ok|format=bsd process=571 tag=pid|
+# 10.1.0.152:49153 10.2.6.1:25
+flow|smtp|smtp.code=220
+smtp|DATA_END|250 2.0.0 Queued|ok|content=multipart/alternative,text/plain,text/calendar enhancedCode=2.0.0 from=alice@example.test messageID=996698@example.test subject=Status 996698 to=user1@example.net|-:620:cd5fa064a7656f99957b71a2133a87d15792e268ffc8bc5faaec8605886fee0c
+smtp|DATA|354 End data with <CRLF>.<CRLF>|ok||
+smtp|EHLO client.example.test|250 ENHANCEDSTATUSCODES|ok|offer=mail.example.test greets client.example.test,PIPELINING,SIZE 52428800,8BITMIME,SMTPUTF8,DSN,CHUNKING,BINARYMIME,DELIVERBY,MT-PRIORITY,FUTURERELEASE 86400 2023-11-16T00:00:00Z,LIMITS RCPTMAX=100,AUTH PLAIN LOGIN CRAM-MD5 SCRAM-SHA-256 EXTERNAL OAUTHBEARER,ENHANCEDSTATUSCODES|
+smtp|MAIL FROM:<alice@example.test> SIZE=620|250 2.1.0 Ok|ok|enhancedCode=2.1.0 parameter=SIZE=620|
+smtp|QUIT|221 2.0.0 Bye|ok|enhancedCode=2.0.0|
+smtp|RCPT TO:<nobody@example.net>|550 5.1.1 No such user|error|enhancedCode=5.1.1|
+smtp|RCPT TO:<user1@example.net>|250 2.1.5 Ok|ok|enhancedCode=2.1.5|
+smtp|RCPT TO:<user2@example.net>|250 2.1.5 Ok|ok|enhancedCode=2.1.5|
+smtp|RCPT TO:<user3@example.net>|250 2.1.5 Ok|ok|enhancedCode=2.1.5|
+smtp|RCPT TO:<user4@example.net>|250 2.1.5 Ok|ok|enhancedCode=2.1.5|
+smtp|RCPT TO:<user5@example.net>|250 2.1.5 Ok|ok|enhancedCode=2.1.5|
+smtp|RCPT TO:<user6@example.net>|250 2.1.5 Ok|ok|enhancedCode=2.1.5|
+smtp|RCPT TO:<user7@example.net>|250 2.1.5 Ok|ok|enhancedCode=2.1.5|
+smtp|RCPT TO:<user8@example.net>|250 2.1.5 Ok|ok|enhancedCode=2.1.5|
+# 10.1.0.153:49154 10.2.2.1:53
+dns|A host34192.example.test|NOERROR, 4 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|A host72442.example.test|NOERROR, 3 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|A xn--bcher-kva.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|ANY example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|PTR a.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+flow|dns|
+# 10.1.0.159:49159 10.2.22.1:514
+flow|syslog|
+syslog|alert.alert web1 raid||ok|format=bsd process=5350 tag=pid|
+syslog|clock.debug web1 clockd||ok|format=bsd process=4663 tag=pid|
+# 10.1.0.159:49165 10.2.28.2:502
+flow|modbus|
+modbus|READ_COILS unit 255|OK|ok|address=81+109|
+modbus|READ_DISCRETE_INPUTS unit 255|OK|ok|address=5329+1044|
+# 10.1.0.15:49166 10.2.25.4:5060
+flow|sip|
+sip|INVITE sip:bob@example.test|422 Session Interval Too Small|error|content=application/sdp header=Contact,Supported,Session-Expires,Content-Type,Min-SE media=audio sdp=request,dtmf|
+sip|REGISTER sip:bob@example.test|423 Interval Too Brief|error|contact=sip:alice@10.1.0.15:5060 header=Contact,Expires,Min-Expires registration=bindings|
+# 10.1.0.161:67 10.2.26.1:67
+dhcp|DISCOVER 02:00:5e:2a:c3:9b|OFFER 10.40.0.59|ok|boot=pxe option=message-type,parameter-list,client-identifier,host-name,vendor-class,architecture,network-interface,machine-identifier,relay-agent,server-identifier,lease-time,renewal-time,rebinding-time,subnet-mask,broadcast,router,dns-server,domain-name,boot-size,vendor-data path=relayed relay=circuit,remote|
+dhcp|REQUEST 02:00:5e:2a:c3:9b|ACK 10.40.0.59|ok|boot=pxe option=message-type,parameter-list,client-identifier,host-name,vendor-class,architecture,network-interface,machine-identifier,requested-address,server-identifier,relay-agent,lease-time,renewal-time,rebinding-time,subnet-mask,broadcast,router,dns-server,domain-name,boot-size,vendor-data path=relayed relay=circuit,remote state=selecting|
+flow|dhcp|
+# 10.1.0.164:49152 10.2.21.4:123
+flow|ntp|
+ntp|control READVAR|error format|error||
+ntp|control WRITEVAR|error authentication|error||
+# 10.1.0.164:49158 10.2.21.4:123
+flow|ntp|
+ntp|client v4|stratum 1 IRIG|ok|leap=none mode=client,server stratum=primary|
+ntp|client v4|stratum 1 WWVB|ok|leap=none mode=client,server stratum=primary|
+# 10.1.0.16:49152 10.2.24.3:5060
+flow|sip|
+sip|BYE sip:bob@example.test|200 OK|ok||
+sip|BYE sip:bob@example.test|200 OK|ok||
+sip|INVITE sip:bob@example.test|200 OK|ok|code=100,180 content=application/sdp header=Contact,Subject,Priority,Organization,Call-Info,Accept,Accept-Encoding,Accept-Language,Reply-To,In-Reply-To,Content-Language,Content-Encoding,Content-Disposition,Timestamp,Geolocation,Content-Type,Alert-Info media=audio sdp=request,dtmf,response|
+sip|INVITE sip:bob@example.test|200 OK|ok|code=100,180 content=application/sdp header=Contact,Subject,Supported,Content-Type media=audio sdp=request,dtmf,response|
+# 10.1.0.170:49163 10.2.2.3:53
+dns|A host82052.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|AAAA host82052.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+flow|dns|
+# 10.1.0.171:49154 10.2.9.3:21
+flow|ftp|ftp.code=220
+ftp|USER alice||unanswered||
+# 10.1.0.172:49152 10.2.15.3:50051
+flow|http2|http2.frame=DATA,HEADERS,SETTINGS,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
+http2|GET /status/400|400|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/401|401|error|challenge=bearer responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/403|403|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/404|404|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/405|405|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/408|408|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/409|409|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/410|410|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/421|421|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/429|429|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/431|431|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|POST /status/413|413|error|responseType=text/html server=bench|-:400:3c975cf97d9d5006021101f9ddc74e219509533da3d5d44264538b6cb97b1b62,-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+# 10.1.0.176:49153 10.2.16.4:443
+flow|http2|http2.frame=HEADERS,SETTINGS,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
+http2|GET /status/301|301|ok|location=/other server=bench|
+http2|GET /status/302|302|ok|location=/other server=bench|
+http2|GET /status/303|303|ok|location=/other server=bench|
+http2|GET /status/304|304|ok|conditional=if-none-match server=bench|
+http2|GET /status/307|307|ok|location=/other server=bench|
+http2|GET /status/308|308|ok|location=/other server=bench|
+tls|host-90.example.test|TLS 1.3, TLS_CHACHA20_POLY1305_SHA256|ok|exchange=ecdhe extension=grease,server_name,extended_master_secret,renegotiation_info,supported_groups,ec_point_formats,session_ticket,alpn,status_request,signature_algorithms,signed_certificate_timestamp,key_share,psk_key_exchange_modes,supported_versions,compress_certificate,encrypted_client_hello,padding group=x25519 handshake=full serverExtension=supported_versions,key_share,server_name,alpn|
+# 10.1.0.177:49159 10.2.22.1:514
+flow|syslog|
+syslog|kern.emerg web1 kernel||ok|format=bsd tag=plain|
+syslog|user.notice web1 alice||ok|format=bsd process=6566 tag=pid|
+# 10.1.0.179:49152 10.2.11.4:389
+flow|ldap|ldap.operation=UNBIND
+ldap|BIND CN=Alice,OU=Staff,DC=example,DC=test|error(13: Use TLS)|error|auth=simple|
+ldap|BIND CN=Alice,OU=Staff,DC=example,DC=test|error(48)|error|auth=simple|
+ldap|BIND CN=Alice,OU=Staff,DC=example,DC=test|error(8: Signing is required)|error|auth=simple|
+ldap|BIND SASL|error(7: Unknown mechanism)|error|auth=SCRAM-SHA-1 user=alice|
+# 10.1.0.179:49153 10.2.21.1:123
+flow|ntp|
+ntp|control READMRU|943 bytes|ok||
+ntp|control READORDLIST|44 bytes|ok|auth=key 9, 20 bytes|
+# 10.1.0.179:49154 10.2.21.2:123
+flow|ntp|
+ntp|client v4|stratum 1 ACTS|ok|leap=none mode=client,server stratum=primary|
+ntp|client v4|stratum 1 USNO|ok|leap=none mode=client,server stratum=primary|
+# 10.1.0.17:49153 10.2.18.2:6379
+flow|redis|
+redis|ZADD board 10 alice 20 bob|2|ok|type=integer|
+redis|ZCARD board|2|ok|type=integer|
+redis|ZCOUNT board 0 100|2|ok|type=integer|
+redis|ZINCRBY board 5 alice|15|ok|type=bulk-string|
+redis|ZPOPMIN all|[2 items]|ok|type=array,bulk-string|
+redis|ZRANGE board 0 -1 WITHSCORES|[4 items]|ok|type=array,bulk-string|
+redis|ZRANGEBYSCORE board 0 15|[1 items]|ok|type=array,bulk-string|
+redis|ZRANK board bob|1|ok|type=integer|
+redis|ZREM board bob|1|ok|type=integer|
+redis|ZREMRANGEBYSCORE board 0 15|1|ok|type=integer|
+redis|ZREVRANGE board 0 0|[1 items]|ok|type=array,bulk-string|
+redis|ZSCAN board 0|[2 items]|ok|type=array,bulk-string|
+redis|ZSCORE board bob|20|ok|type=bulk-string|
+redis|ZUNIONSTORE all 1 board|2|ok|type=integer|
+# 10.1.0.17:49158 10.2.22.3:514
+flow|syslog|
+syslog|local4.info web1 vpnd||ok|format=bsd process=846 tag=pid|
+syslog|local5.warning web1 wlc||ok|format=bsd process=8040 tag=pid|
+# 10.1.0.180:49154 10.2.28.3:502
+flow|modbus|
+modbus|READ_HOLDING_REGISTERS unit 12|GATEWAY_TARGET_FAILED|error|address=0|
+modbus|READ_HOLDING_REGISTERS unit 255|OK|ok|address=1256+5|
+modbus|READ_HOLDING_REGISTERS unit 255|OK|ok|address=3792+17|
+modbus|READ_HOLDING_REGISTERS unit 255|OK|ok|address=4279|
+modbus|READ_HOLDING_REGISTERS unit 255|OK|ok|address=684+14|
+modbus|READ_HOLDING_REGISTERS unit 255|OK|ok|address=814+5|
+# 10.1.0.181:49154 10.2.14.1:49
+flow|tacacs|
+tacacs|accounting start alice|error|error|status=error|
+# 10.1.0.183:49153 10.2.9.1:21
+flow|ftp|ftp.code=220
+ftp|DELE b.txt|250 Deleted|ok||
+ftp|MKD reports|257 "/reports" created|ok||
+ftp|NOOP|200 Ok|ok||
+ftp|PASS ***|230 Logged in|ok||
+ftp|QUIT|221 Goodbye|ok||
+ftp|RETR größe.txt|550 No such file|error||
+ftp|RMD reports|250 Removed|ok||
+ftp|RNFR a.txt|350 Ready for the new name|ok||
+ftp|RNTO b.txt|250 Renamed|ok||
+ftp|SITE CHMOD 644 c.txt|200 Mode changed|ok||
+ftp|TYPE I|200 Type set to I|ok||
+ftp|USER alice|331 Password required|ok||
+# 10.1.0.186:49153 10.2.2.4:53
+dns|A host44809.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|CNAME alias.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|NS example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|TXT large.example.test|NOERROR, 0 answer(s)|ok|edns=size 1232 flags=RD,TC RD RA|
+flow|dns|
+# 10.1.0.18:49152 10.2.14.2:49
+flow|tacacs|
+tacacs|authentication alice|restart|error|method=chap status=restart|
+# 10.1.0.18:49157 10.2.21.2:123
+flow|ntp|
+ntp|client v4|kiss BCST|error|leap=unsynchronized mode=client,server|
+ntp|client v4|kiss CRYP|error|leap=unsynchronized mode=client,server|
+# 10.1.0.18:49160 10.2.1.4:80
+flow|http|
+http|DELETE /files/97325|204 No Content|ok|server=bench/1.0|
+http|OPTIONS *|204 No Content|ok|server=bench/1.0|
+http|OPTIONS /api/v1/items|204 No Content|ok|cors=PUT origin=https://app.example.test server=bench/1.0|
+http|PATCH /api/v1/items/3855|200 OK|ok|conditional=if-match requestType=application/merge-patch+json server=bench/1.0|-:16:ef4c9c4e1fac466144506e573190e1547b9f376987ef83ef80266227a12e1ec9,-:16:ef4c9c4e1fac466144506e573190e1547b9f376987ef83ef80266227a12e1ec9
+# 10.1.0.190:49153 10.2.9.4:21
+flow|ftp|ftp.code=220
+ftp|EPRT |9|10.0.0.1|5000||522 Protocol not supported, use (1,2)|error||
+ftp|PASS ***|230 Logged in|ok||
+ftp|QUIT|221 Goodbye|ok||
+ftp|USER alice|331 Password required|ok||
+# 10.1.0.190:49155 10.2.20.1:5432
+flow|pgsql|pgsql.message=StartupMessage,Password,Query,Terminate,CommandComplete,DataRow,EmptyQueryResponse,BackendKeyData,Authentication,ParameterStatus,RowDescription,ReadyForQuery pgsql.state=idle
+pgsql|LOGIN|OK|ok|client=bench login=md5|
+pgsql|SELECT 1; DELETE FROM old; SELECT 2|SELECT 1|ok|result=SELECT 1,DELETE 4 type=int4|
+# 10.1.0.192:49157 10.2.20.1:5432
+flow|pgsql|pgsql.message=StartupMessage,SASLInitialResponse,SASLResponse,Bind,Execute,Parse,Sync,Terminate,ParseComplete,BindComplete,CommandComplete,ErrorResponse,BackendKeyData,Authentication,ParameterStatus,ReadyForQuery pgsql.state=idle
+pgsql|DELETE FROM stock||unanswered||
+pgsql|INSERT INTO orders VALUES (1)|INSERT 0 1|ok|result=INSERT 0 1|
+pgsql|INSERT INTO orders VALUES (1)|ParseComplete|ok||
+pgsql|LOGIN|OK|ok|client=bench login=scram-sha-256|
+pgsql|SELECT * FROM order|ERROR: relation "order" does not exist|error|error=42P01|
+# 10.1.0.193:49163 10.2.16.2:443
+flow|http2|http2.frame=DATA,HEADERS,SETTINGS,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
+http2|GET /status/400|400|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/401|401|error|challenge=bearer responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/403|403|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/404|404|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/405|405|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/408|408|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/409|409|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/410|410|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/421|421|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/429|429|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/431|431|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|POST /status/413|413|error|responseType=text/html server=bench|-:400:3c975cf97d9d5006021101f9ddc74e219509533da3d5d44264538b6cb97b1b62,-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+tls|host-60.example.test|TLS 1.3, TLS_AES_128_GCM_SHA256|ok|exchange=ecdhe extension=grease,server_name,extended_master_secret,renegotiation_info,supported_groups,ec_point_formats,session_ticket,alpn,status_request,signature_algorithms,signed_certificate_timestamp,key_share,psk_key_exchange_modes,supported_versions,compress_certificate,encrypted_client_hello,padding group=x25519 handshake=full serverExtension=supported_versions,key_share,server_name,alpn|
+# 10.1.0.194:49166 10.2.22.1:514
+flow|syslog|
+syslog|local4.notice web1.example.test evntslog||ok|format=ietf process=7318 time=utc,fraction|
+syslog|user.notice -||ok|format=no-header|
+# 10.1.0.197:49152 10.2.5.4:22
+flow|ssh-channel|ssh.disconnect=by-application ssh.disconnectText=disconnected by user
+ssh-auth|none bench|failure|error|method=none remaining=publickey,password,keyboard-interactive user=bench|
+ssh-auth|publickey bench|success|ok|key=SHA256:bd1Q8jLJ2l8VGFrbppnbkvMbHBXH6fi/JIspMReL7NI keyAlgorithm=ssh-ed25519 method=publickey user=bench|
+ssh-auth|publickey-query bench|accepted|ok|key=SHA256:bd1Q8jLJ2l8VGFrbppnbkvMbHBXH6fi/JIspMReL7NI keyAlgorithm=ssh-ed25519 method=publickey-query user=bench|
+ssh-channel|session exec missing-command|exit 127|error|errorBytes=31 request=exec,exit-status|
+ssh|SSH-2.0-OpenSSH_9.9|SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5|ok|cipher=aes128-gcm@openssh.com kex=curve25519-sha256 kexOption=strict|
+# 10.1.0.198:49154 10.2.18.4:6379
+flow|redis|
+redis|HDEL user:1 mail|1|ok|type=integer|
+redis|HEXISTS user:1 phone|0|ok|type=integer|
+redis|HGET user:1 name|alice|ok|type=bulk-string|
+redis|HGETALL user:1|[4 items]|ok|type=array,bulk-string|
+redis|HINCRBY user:1 visits 1|1|ok|type=integer|
+redis|HKEYS user:1|[2 items]|ok|type=array,bulk-string|
+redis|HLEN user:1|2|ok|type=integer|
+redis|HMGET user:1 name phone|[2 items]|ok|type=array,bulk-string,null-bulk-string|
+redis|HRANDFIELD user:1|mail|ok|type=bulk-string|
+redis|HSCAN user:1 0|[2 items]|ok|type=array,bulk-string|
+redis|HSET user:1 name alice mail alice@example.test|2|ok|type=integer|
+redis|HSETNX user:1 name bob|0|ok|type=integer|
+redis|HVALS user:1|[2 items]|ok|type=array,bulk-string|
+# 10.1.0.198:49159 10.2.3.4:53
+dns|A www.child.example.test|NOERROR, 0 answer(s)|ok|additional=A authority=NS edns=size 1232|
+dns|A www.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=AA|
+dns|NS .|NOERROR, 2 answer(s)|ok|edns=size 1232 flags=AA|
+dns|TXT version.bind|NOERROR, 1 answer(s)|ok|class=CH edns=size 1232 flags=RD,RD RA|
+flow|dns|
+# 10.1.0.198:49161 10.2.28.3:502
+flow|modbus|
+modbus|DIAGNOSTICS unit 255|OK|ok|diagnostic=Restart Communications,clear log|
+modbus|DIAGNOSTICS unit 255|OK|ok|diagnostic=Return Diagnostic Register|
+# 10.1.0.199:49153 10.2.8.2:110
+flow|pop3|
+pop3|DELE 1|+OK Marked for deletion|ok||
+pop3|LIST 1|+OK 1 1200|ok||
+pop3|NOOP|+OK|ok||
+pop3|PASS ***|+OK Logged in|ok||
+pop3|QUIT|+OK Bye|ok||
+pop3|RSET|+OK|ok||
+pop3|TOP 1 0|+OK Headers follow|ok|content=text/plain from=carol@example.net subject=Preview|
+pop3|UIDL 1|+OK 1 uid-1|ok||
+pop3|USER alice|+OK|ok||
+# 10.1.0.199:49164 10.2.17.4:443
+flow|quic|quic.alert=no_application_protocol quic.close=CRYPTO_ERROR quic.frame=CRYPTO,PADDING,ACK,CONNECTION_CLOSE quic.packet=initial
+quic|host-160.example.test|no_application_protocol|error|extension=server_name,supported_groups,signature_algorithms,alpn,key_share,psk_key_exchange_modes,supported_versions,quic_transport_parameters parameter=max_idle_timeout,max_udp_payload_size,initial_max_data,initial_max_stream_data_bidi_local,initial_max_stream_data_bidi_remote,initial_max_stream_data_uni,initial_max_streams_bidi,initial_max_streams_uni,initial_source_connection_id,version_information,grease_quic_bit,reserved,active_connection_id_limit version=QUIC v1|
+# 10.1.0.19:49152 10.2.19.4:3306
+flow|mysql|mysql.command=QUIT
+mysql|CALL report()|RESULTSET|ok|command=QUERY results=2 rows=1 type=newdecimal|
+mysql|LOGIN|OK|ok|login=mysql_native_password|
+mysql|SELECT 1; UPDATE stock SET amount = 0; SELECT 2|RESULTSET|ok|affectedRows=3 command=QUERY results=3 rows=2 type=longlong|
+# 10.1.0.19:49153 10.2.13.3:88
+flow|krb5|
+krb5|AS-REQ alice@EXAMPLE.TEST|KRB-ERROR(14)|error|name=principal,service-instance offeredEtype=3 option=forwardable,renewable,canonicalize padata=pac-request|
+krb5|AS-REQ alice@EXAMPLE.TEST|KRB-ERROR(18)|error|name=principal,service-instance offeredEtype=18,17,23 option=forwardable,renewable,canonicalize padata=pac-request|
+# 10.1.0.19:49155 10.2.20.2:5432
+flow|pgsql|pgsql.message=StartupMessage,Password,Query,Terminate,CommandComplete,DataRow,BackendKeyData,Authentication,ParameterStatus,RowDescription,ReadyForQuery pgsql.state=idle,transaction
+pgsql|BEGIN|BEGIN|ok|result=BEGIN|
+pgsql|CLOSE c|CLOSE CURSOR|ok|result=CLOSE CURSOR|
+pgsql|COMMIT|COMMIT|ok|result=COMMIT|
+pgsql|DECLARE c CURSOR FOR SELECT id FROM orders|DECLARE CURSOR|ok|result=DECLARE CURSOR|
+pgsql|FETCH 2 FROM c|FETCH 2|ok|result=FETCH 2 type=int8|
+pgsql|FETCH 2 FROM c|FETCH 2|ok|result=FETCH 2 type=int8|
+pgsql|LOGIN|OK|ok|client=bench login=md5|
+# 10.1.0.19:49161 10.2.27.1:179
+bgp|OPEN AS65001 10.255.0.1|OPEN AS65002 10.255.0.2|ok|capability=Multiprotocol Extensions,Route Refresh,Four-Octet AS,Enhanced Route Refresh family=ipv4-unicast holdTime=60|
+bgp|ROUTE-REFRESH|NOTIFICATION ROUTE-REFRESH Message Error/Invalid Message Length|error|error=7.1|
+flow|bgp|
+# 10.1.0.19:67 10.2.26.1:67
+dhcp|DISCOVER 02:00:5e:d3:98:65||unanswered|option=message-type,parameter-list,client-identifier,host-name,relay-agent path=relayed relay=circuit,remote|
+flow|dhcp|
+# 10.1.0.1:49153 10.2.23.2:514
+flow|syslog|
+syslog|local0.info web1.example.test api||ok|content=json format=ietf process=7001 time=utc,fraction|
+syslog|local0.warning ids1 LEEF||ok|content=leef format=bsd tag=plain|
+# 10.1.0.200:49162 10.2.1.4:80
+flow|http|
+http|GET /api/v1/users/46375|200 OK|ok|auth=bearer responseType=application/json server=bench/1.0|-:12:e5f1eb4d806641698a35efe20e098efd20d7d57a9b90ee69079d5bb650920726
+http|HEAD /page/21400|200 OK|ok|responseType=text/html server=bench/1.0|
+# 10.1.0.201:49155 10.2.27.3:179
+bgp|OPEN AS65001 10.255.0.1|OPEN AS65002 10.255.0.2|ok|capability=Multiprotocol Extensions,Route Refresh,Four-Octet AS family=bgp-ls-link-state holdTime=60|
+flow|bgp|
+# 10.1.0.202:49153 10.2.6.1:25
+flow|smtp|smtp.code=220
+smtp|EHLO client.example.test|250 ENHANCEDSTATUSCODES|ok|offer=mail.example.test greets client.example.test,PIPELINING,SIZE 52428800,8BITMIME,SMTPUTF8,DSN,CHUNKING,BINARYMIME,DELIVERBY,MT-PRIORITY,FUTURERELEASE 86400 2023-11-16T00:00:00Z,LIMITS RCPTMAX=100,AUTH PLAIN LOGIN CRAM-MD5 SCRAM-SHA-256 EXTERNAL OAUTHBEARER,ENHANCEDSTATUSCODES|
+smtp|MAIL FROM:<alice@example.test>|250 2.1.0 Ok|ok|enhancedCode=2.1.0|
+smtp|QUIT|221 2.0.0 Bye|ok|enhancedCode=2.0.0|
+smtp|RCPT TO:<bob@nomail.example>|556 5.1.10 Domain does not accept mail|error|enhancedCode=5.1.10|
+smtp|RCPT TO:<old@example.net>|551 5.1.6 User moved to <new@example.org>|error|enhancedCode=5.1.6|
+smtp|RSET|250 2.0.0 Ok|ok|enhancedCode=2.0.0|
+# 10.1.0.202:49155 10.2.21.1:123
+flow|ntp|
+ntp|client v4|stratum 1 GOES|ok|leap=none mode=client,server stratum=primary|
+ntp|private 42|error 4|error|private=MON_GETLIST_1|
+# 10.1.0.202:49156 10.2.6.3:25
+flow|smtp|smtp.code=220
+smtp|EHLO client.example.test|250 ENHANCEDSTATUSCODES|ok|offer=mail.example.test greets client.example.test,PIPELINING,SIZE 52428800,8BITMIME,SMTPUTF8,DSN,CHUNKING,BINARYMIME,DELIVERBY,MT-PRIORITY,FUTURERELEASE 86400 2023-11-16T00:00:00Z,LIMITS RCPTMAX=100,AUTH PLAIN LOGIN CRAM-MD5 SCRAM-SHA-256 EXTERNAL OAUTHBEARER,ENHANCEDSTATUSCODES|
+smtp|HELP STATUS|211 System is up|ok||
+smtp|HELP|214 HELO EHLO MAIL RCPT DATA|ok||
+smtp|NOOP|250 2.0.0 Ok|ok|enhancedCode=2.0.0|
+smtp|QUIT|221 2.0.0 Bye|ok|enhancedCode=2.0.0|
+# 10.1.0.203:49153 10.2.29.2:5683
+coap|POST /lights/1|2.04 Changed|ok|format=text/plain; charset=utf-8 option=Uri-Path,Content-Format|
+coap|POST /rules|2.01 Created|ok|format=application/cbor option=Uri-Path,Content-Format,Location-Path,Location-Query|
+flow|coap|
+# 10.1.0.205:49156 10.2.27.4:179
+bgp|OPEN AS65001 10.255.0.1|OPEN AS65002 10.255.0.2|ok|capability=Multiprotocol Extensions,Route Refresh,Four-Octet AS family=ipv4-labeled-unicast holdTime=60|
+flow|bgp|
+# 10.1.0.206:49153 10.2.18.4:6379
+flow|redis|
+redis|XACK events workers 1700000000000-0|1|ok|type=integer|
+redis|XADD events * kind click|1700000000000-0|ok|type=bulk-string|
+redis|XAUTOCLAIM events workers w2 60000 0|[3 items]|ok|type=array,bulk-string|
+redis|XDEL events 1700000000000-0|1|ok|type=integer|
+redis|XGROUP CREATE events workers $ MKSTREAM|OK|ok|type=simple-string|
+redis|XGROUP CREATE events workers $|BUSYGROUP Consumer Group name already exists|error|type=error|
+redis|XINFO GROUPS events|[1 items]|ok|type=array,bulk-string|
+redis|XLEN events|1|ok|type=integer|
+redis|XPENDING events workers|[4 items]|ok|type=array,integer,bulk-string|
+redis|XRANGE events - +|[1 items]|ok|type=array,bulk-string|
+redis|XREAD COUNT 10 STREAMS events 0|[1 items]|ok|type=array,bulk-string|
+redis|XREADGROUP GROUP nobody w1 STREAMS events >|NOGROUP No such key 'events' or consumer group 'nobody' in XREADGROUP with GROUP option|error|type=error|
+redis|XREADGROUP GROUP workers w1 STREAMS events >|[1 items]|ok|type=array,bulk-string|
+redis|XTRIM events MAXLEN 1000|0|ok|type=integer|
+# 10.1.0.208:49152 10.2.21.2:123
+flow|ntp|
+ntp|client v4|kiss INIT|error|leap=unsynchronized mode=client,server|
+ntp|client v4|kiss RSTR|error|leap=unsynchronized mode=client,server|
+# 10.1.0.208:49167 10.2.2.1:53
+dns|SOA example.test|NOERROR, 0 answer(s)|ok|flags=AA opcode=NOTIFY|
+dns|SOA example.test|NOTAUTH, 0 answer(s)|error|authority=A opcode=UPDATE|
+dns|SOA example.test|NOTZONE, 0 answer(s)|error|authority=A opcode=UPDATE|
+dns|SOA example.test|NXRRSET, 0 answer(s)|error|authority=A opcode=UPDATE|
+flow|dns|
+# 10.1.0.210:49152 10.2.15.3:50051
+flow|http2|http2.frame=DATA,HEADERS,SETTINGS,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
+http2|GET /status/202|202|ok|server=bench|
+http2|GET /status/204|204|ok|server=bench|
+http2|GET /status/206|206|ok|contentRange=bytes 0-99/5000 range=bytes=0-99 responseType=text/html server=bench|-:100:9917c7f497a72a84f23eee01ae54c9454e9794d26f8535adcedee63e18a93403
+http2|PUT /status/201|201|ok|server=bench|-:400:3c975cf97d9d5006021101f9ddc74e219509533da3d5d44264538b6cb97b1b62
+# 10.1.0.212:49153 10.2.20.3:5432
+flow|pgsql|pgsql.channel=orders pgsql.message=StartupMessage,SASLInitialResponse,SASLResponse,Query,Terminate,NotificationResponse,CommandComplete,BackendKeyData,Authentication,ParameterStatus,ReadyForQuery pgsql.state=idle
+pgsql|LISTEN orders|LISTEN|ok|result=LISTEN|
+pgsql|LOGIN|OK|ok|client=bench login=scram-sha-256|
+pgsql|NOTIFY orders, 'done'|NOTIFY|ok|result=NOTIFY|
+# 10.1.0.212:49158 10.2.21.3:123
+flow|ntp|
+ntp|client v4|kiss ACST|error|leap=unsynchronized mode=client,server|
+ntp|client v4|stratum 1 PTB|ok|leap=none mode=client,server stratum=primary|
+# 10.1.0.213:49153 10.2.21.2:123
+flow|ntp|
+ntp|client v4|kiss NTSN|error|leap=unsynchronized mode=client,server nts=unique-identifier,cookie,authenticator|
+ntp|control READSTAT|12 bytes|ok||
+# 10.1.0.214:49170 10.2.22.4:514
+flow|syslog|
+syslog|audit.alert web1 auditd||ok|format=bsd process=6441 tag=pid|
+syslog|ntp.info web1 ntpd||ok|format=bsd process=5914 tag=pid|
+# 10.1.0.215:49152 10.2.18.4:6379
+flow|redis|
+redis|BITCOUNT seen|1|ok|type=integer|
+redis|BITFIELD seen INCRBY u8 0 1|[1 items]|ok|type=array,integer|
+redis|BITOP AND both seen seen|1|ok|type=integer|
+redis|BITPOS seen 1|7|ok|type=integer|
+redis|GETBIT seen 7|1|ok|type=integer|
+redis|SETBIT seen 7 1|0|ok|type=integer|
+# 10.1.0.215:49154 10.2.29.4:5683
+coap|GET /today|2.05 Content|ok|format=application/json option=Uri-Host,Uri-Path,Hop-Limit,Proxy-Scheme,Content-Format|
+coap|GET http://weather.example.net/today|2.05 Content|ok|format=application/json option=Proxy-Uri,Content-Format,Max-Age|
+flow|coap|
+# 10.1.0.216:49152 10.2.18.1:6379
+flow|redis|
+redis|AUTH ***|OK|ok|type=simple-string|
+redis|CLIENT SETNAME web-1|OK|ok|type=simple-string|
+redis|EXPIRE session:7 1800|1|ok|type=integer|
+redis|PING|PONG|ok|type=simple-string|
+redis|QUIT|OK|ok|type=simple-string|
+redis|SELECT 2|OK|ok|type=simple-string|
+redis|SETEX session:7 1800 {"user": 7}|OK|ok|type=simple-string|
+# 10.1.0.216:49154 10.2.13.1:88
+flow|krb5|
+krb5|AS-REQ alice@EXAMPLE.TEST|AS-REP|ok|etype=18,23 name=principal,service-instance offeredEtype=23 option=forwardable,renewable,canonicalize padata=pac-request,pw-salt,etype-info|
+krb5|AS-REQ alice@EXAMPLE.TEST|AS-REP|ok|etype=25 name=principal,service-instance offeredEtype=25 option=forwardable,renewable,canonicalize padata=pac-request,enc-timestamp,etype-info2|
+krb5|AS-REQ alice@EXAMPLE.TEST|KRB-ERROR(25)|error|name=principal,service-instance offeredEtype=25 option=forwardable,renewable,canonicalize padata=pac-request,etype-info2,enc-timestamp|
+# 10.1.0.220:49156 10.2.19.1:3306
+flow|mysql|mysql.command=QUIT
+mysql|ALTER TABLE orders ADD INDEX (amount)|OK|ok|command=QUERY|
+mysql|CREATE TABLE orders (id BIGINT PRIMARY KEY, item TEXT, amount INT)|OK|ok|command=QUERY|
+mysql|DROP TABLE orders|OK|ok|command=QUERY|
+mysql|EXPLAIN SELECT * FROM orders|RESULTSET|ok|command=QUERY rows=1 type=longlong,var_string|
+mysql|GRANT SELECT ON shop.* TO 'report'@'%'|OK|ok|command=QUERY|
+mysql|LOCK TABLES orders WRITE|OK|ok|command=QUERY|
+mysql|LOGIN|OK|ok|login=mysql_native_password|
+mysql|SHOW TABLES|RESULTSET|ok|command=QUERY rows=2 type=var_string|
+mysql|TRUNCATE TABLE orders|OK|ok|command=QUERY|
+mysql|UNLOCK TABLES|OK|ok|command=QUERY|
+# 10.1.0.222:49155 10.2.7.2:143
+flow|imap|imap.code=ALERT imap.untagged=OK,BYE
+imap|LOGIN alice ***|OK [CAPABILITY IMAP4rev2] Logged in|ok|code=CAPABILITY|
+# 10.1.0.222:49157 10.2.27.3:179
+bgp|OPEN AS65001 10.255.0.1|OPEN AS65002 10.255.0.2|ok|capability=Multiprotocol Extensions,Route Refresh,Four-Octet AS,Outbound Route Filtering family=ipv4-unicast holdTime=60|
+bgp|ROUTE-REFRESH ipv4-unicast||ok||
+flow|bgp|
+# 10.1.0.222:49158 10.2.27.3:179
+bgp|OPEN AS65001 10.255.0.1|OPEN AS65001 10.255.0.2|ok|capability=Multiprotocol Extensions,Route Refresh,Four-Octet AS family=l2vpn-evpn holdTime=60|
+flow|bgp|
+# 10.1.0.224:49153 10.2.19.1:3306
+flow|mysql|mysql.command=QUIT
+mysql|LOGIN|OK|ok|client=libmysql,Linux,bench login=attributes,caching_sha2_password|
+mysql|SELECT 1|RESULTSET|ok|command=QUERY query=attributes rows=1 type=longlong|
+# 10.1.0.226:49157 10.2.28.2:502
+flow|modbus|
+modbus|DIAGNOSTICS unit 255|OK|ok|diagnostic=Return Bus Communication Error Count|
+modbus|DIAGNOSTICS unit 255|OK|ok|diagnostic=Return Bus Exception Error Count|
+# 10.1.0.227:49153 10.2.21.4:123
+flow|ntp|
+ntp|control OPCODE_13|error opcode|error||
+ntp|control READVAR|error association|error||
+# 10.1.0.228:49152 10.2.11.4:389
+flow|ldap|ldap.operation=UNBIND
+ldap|BIND CN=Administrator,CN=Users,DC=example,DC=test|success|ok|auth=simple|
+ldap|DELETE OU=Old,DC=example,DC=test|success|ok|control=tree-delete|
+ldap|MODIFY CN=Alice,OU=Staff,DC=example,DC=test|success|ok|change=add member control=permissive-modify|
+ldap|SEARCH DC=example,DC=test|success (4 entries)|ok|attribute=cn,mail,memberOf control=sd-flags,show-deleted,extended-dn filter=(objectClass=*) reference=ldap://dc0.example.test/DC=example,DC=test,ldap://dc1.example.test/DC=example,DC=test,ldap://dc2.example.test/DC=example,DC=test scope=subtree|
+ldap|SEARCH DC=example,DC=test|success (5 entries)|ok|attribute=cn,mail,memberOf control=dirsync filter=(objectClass=*) scope=subtree|
+# 10.1.0.22:49154 10.2.20.2:5432
+flow|pgsql|pgsql.message=StartupMessage,Password,Bind,Query,Sync,Terminate,CommandComplete,ErrorResponse,BackendKeyData,Authentication,ParameterStatus,ReadyForQuery pgsql.state=idle,transaction,failed
+pgsql|BEGIN|BEGIN|ok|result=BEGIN|
+pgsql|BEGIN|BEGIN|ok|result=BEGIN|
+pgsql|BIND s9|ERROR: prepared statement "s9" does not exist|error|error=26000|
+pgsql|CREATE TABLE orders ()|ERROR: relation "orders" already exists|error|error=42P07|
+pgsql|DELETE FROM customers|ERROR: update or delete on table "customers" violates foreign key constraint|error|error=23503|
+pgsql|INSERT INTO orders (item) VALUES (NULL)|ERROR: null value in column "item" violates not-null constraint|error|error=23502|
+pgsql|INSERT INTO orders VALUES (7)|ERROR: duplicate key value violates unique constraint "orders_pkey"|error|error=23505|
+pgsql|LOGIN|OK|ok|client=bench login=md5|
+pgsql|ROLLBACK|ROLLBACK|ok|result=ROLLBACK|
+pgsql|ROLLBACK|ROLLBACK|ok|result=ROLLBACK|
+pgsql|SELECT 'x'::int|ERROR: invalid input syntax for type integer: "x"|error|error=22P02|
+pgsql|SELECT * FORM orders|ERROR: syntax error at or near "FORM"|error|error=42601|
+pgsql|SELECT * FROM orders FOR UPDATE NOWAIT|ERROR: could not obtain lock on row in relation "orders"|error|error=55P03|
+pgsql|SELECT * FROM order|ERROR: relation "order" does not exist|error|error=42P01|
+pgsql|SELECT * FROM other.shop.orders|ERROR: cross-database references are not implemented|error|error=0A000|
+pgsql|SELECT * FROM salaries|ERROR: permission denied for table salaries|error|error=42501|
+pgsql|SELECT 99999999999::int|ERROR: integer out of range|error|error=22003|
+pgsql|SELECT colour FROM orders|ERROR: column "colour" does not exist|error|error=42703|
+pgsql|SELECT pg_sleep(60)|ERROR: canceling statement due to statement timeout|error|error=57014|
+pgsql|SELECT reprot()|ERROR: function reprot() does not exist|error|error=42883|
+pgsql|UPDATE orders SET amount = -1|ERROR: new row violates check constraint "positive"|error|error=23514|
+pgsql|UPDATE stock SET amount = 1|ERROR: could not serialize access due to concurrent update|error|error=40001|
+pgsql|UPDATE stock SET amount = 1|ERROR: deadlock detected|error|error=40P01|
+# 10.1.0.22:67 10.2.26.1:67
+dhcp|DISCOVER 02:00:5e:86:7e:3b|OFFER 10.40.0.18|ok|hops=2 option=message-type,parameter-list,client-identifier,host-name,subnet-selection,relay-agent,server-identifier,lease-time,renewal-time,rebinding-time,subnet-mask,broadcast,router,dns-server,domain-name path=relayed relay=circuit,remote,radius,virtual-subnet|
+dhcp|REQUEST 02:00:5e:86:7e:3b|ACK 10.40.0.18|ok|hops=2 option=message-type,parameter-list,client-identifier,host-name,subnet-selection,requested-address,server-identifier,relay-agent,lease-time,renewal-time,rebinding-time,subnet-mask,broadcast,router,dns-server,domain-name path=relayed relay=circuit,remote,radius,virtual-subnet state=selecting|
+flow|dhcp|
+# 10.1.0.231:49152 10.2.11.2:389
+flow|ldap|ldap.operation=UNBIND
+ldap|BIND CN=Administrator,CN=Users,DC=example,DC=test|success|ok|auth=simple|
+ldap|SEARCH DC=example,DC=test|success (2 entries)|ok|attribute=cn,mail,memberOf filter=(|(cn=ali*x)(whenCreated>=20230101000000.0Z)(logonCount<=5)(!(mail=*))(sn~=smith)(memberOf:1.2.840.113556.1.4.1941:=CN=Staff,DC=example,DC=test)) scope=one search=types-only timeLimit=30|
+ldap|SEARCH DC=example,DC=test|success (3 entries)|ok|attribute=cn,mail,memberOf filter=(|(cn=ali*x)(whenCreated>=20230101000000.0Z)(logonCount<=5)(!(mail=*))(sn~=smith)(memberOf:1.2.840.113556.1.4.1941:=CN=Staff,DC=example,DC=test)) scope=one|
+# 10.1.0.235:49164 10.2.6.3:25
+flow|smtp|smtp.code=220
+smtp|AUTH PLAIN|501 5.7.0 Authentication cancelled|error|auth=challenge,cancelled code=334 enhancedCode=5.7.0|
+smtp|EHLO client.example.test|250 ENHANCEDSTATUSCODES|ok|offer=mail.example.test greets client.example.test,PIPELINING,SIZE 52428800,8BITMIME,SMTPUTF8,DSN,CHUNKING,BINARYMIME,DELIVERBY,MT-PRIORITY,FUTURERELEASE 86400 2023-11-16T00:00:00Z,LIMITS RCPTMAX=100,AUTH PLAIN LOGIN CRAM-MD5 SCRAM-SHA-256 EXTERNAL OAUTHBEARER,ENHANCEDSTATUSCODES|
+smtp|QUIT|221 2.0.0 Bye|ok|enhancedCode=2.0.0|
+# 10.1.0.237:49152 10.2.11.4:389
+flow|ldap|ldap.operation=UNBIND
+ldap|BIND CN=Alice,OU=Staff,DC=example,DC=test|success|ok|auth=simple|
+ldap|EXTENDED 1.2.3.4.5|error(2: Unknown operation)|error||
+ldap|EXTENDED 1.3.6.1.4.1.4203.1.11.1|success|ok|extended=password-modify|
+ldap|EXTENDED 1.3.6.1.4.1.4203.1.11.3|success|ok|extended=who-am-i|
+# 10.1.0.239:49153 10.2.18.4:6379
+flow|redis|
+redis|DECR stock|QUEUED|ok|type=simple-string|
+redis|DECR stock|QUEUED|ok|type=simple-string|
+redis|DECR stock|QUEUED|ok|type=simple-string|
+redis|DISCARD|OK|ok|type=simple-string|
+redis|EXEC|(nil)|ok|type=null-array|
+redis|EXEC|EXECABORT Transaction discarded because of previous errors.|error|type=error|
+redis|EXEC|[2 items]|ok|type=array,integer|
+redis|GET stock|5|ok|type=bulk-string|
+redis|INCR|ERR wrong number of arguments for 'incr' command|error|type=error|
+redis|MULTI|OK|ok|type=simple-string|
+redis|MULTI|OK|ok|type=simple-string|
+redis|MULTI|OK|ok|type=simple-string|
+redis|MULTI|OK|ok|type=simple-string|
+redis|RPUSH orders order-7|QUEUED|ok|type=simple-string|
+redis|UNWATCH|OK|ok|type=simple-string|
+redis|WATCH stock|OK|ok|type=simple-string|
+redis|WATCH stock|OK|ok|type=simple-string|
+# 10.1.0.239:49162 10.2.16.2:443
+flow|http2|http2.connection=shutdown http2.error=NO_ERROR http2.frame=DATA,HEADERS,SETTINGS,PING,GOAWAY,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
+http2|GET /last|200|ok|responseType=text/html server=bench|-:100:9917c7f497a72a84f23eee01ae54c9454e9794d26f8535adcedee63e18a93403
+http2|GET /|200|ok|responseType=text/html server=bench|-:100:9917c7f497a72a84f23eee01ae54c9454e9794d26f8535adcedee63e18a93403
+tls|host-32.example.test|TLS 1.3, TLS_AES_128_GCM_SHA256|ok|exchange=ecdhe extension=grease,server_name,extended_master_secret,renegotiation_info,supported_groups,ec_point_formats,session_ticket,alpn,status_request,signature_algorithms,signed_certificate_timestamp,key_share,psk_key_exchange_modes,supported_versions,compress_certificate,encrypted_client_hello,padding group=x25519 handshake=full serverExtension=supported_versions,key_share,server_name,alpn|
+# 10.1.0.23:49153 10.2.15.4:50051
+flow|http2|http2.frame=DATA,HEADERS,SETTINGS,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
+http2|DELETE /api/items/7|204|ok|server=bench|
+http2|HEAD /file.zip|200|ok|server=bench|
+http2|OPTIONS /api/items|204|ok|server=bench|
+http2|PATCH /api/items/7|200|ok|requestType=application/merge-patch+json responseType=text/html server=bench|-:80:11f0b496c63597219493172a8fa04ee483a5ab05c5353eafd1f67c2d75fc5448,-:90:a1424ebf5d9fa4287933b6adaab84398a9313f1492b406e6fc799cdbdaf859bc
+http2|PUT /api/items/7|200|ok|responseType=text/html server=bench|-:120:4f664b6376bf677ee8d6291046314fd4c33488e4235c8bef974eddbcffd73d10,-:90:a1424ebf5d9fa4287933b6adaab84398a9313f1492b406e6fc799cdbdaf859bc
+# 10.1.0.23:49154 10.2.22.4:514
+flow|syslog|
+syslog|cron.info web1 CRON||ok|format=bsd process=2840 tag=pid|
+syslog|uucp.info web1 uucico||ok|format=bsd process=3216 tag=pid|
+# 10.1.0.23:49155 10.2.18.1:6379
+flow|redis|
+redis|SADD tags red green blue|3|ok|type=integer|
+redis|SCARD tags|3|ok|type=integer|
+redis|SDIFF tags other|[3 items]|ok|type=array,bulk-string|
+redis|SINTER tags other|[0 items]|ok|type=array|
+redis|SINTERSTORE both tags other|0|ok|type=integer|
+redis|SISMEMBER tags red|1|ok|type=integer|
+redis|SMEMBERS tags|[3 items]|ok|type=array,bulk-string|
+redis|SMISMEMBER tags red black|[2 items]|ok|type=array,integer|
+redis|SMOVE tags other red|1|ok|type=integer|
+redis|SPOP tags|blue|ok|type=bulk-string|
+redis|SRANDMEMBER tags|green|ok|type=bulk-string|
+redis|SREM tags green|1|ok|type=integer|
+redis|SSCAN tags 0|[2 items]|ok|type=array,bulk-string|
+redis|SUNION tags other|[3 items]|ok|type=array,bulk-string|
+# 10.1.0.23:67 10.2.26.1:67
+dhcp|LEASEQUERY 00:00:00:00:00:00|LEASEACTIVE 10.40.0.40|ok|option=message-type,parameter-list,server-identifier,lease-time,client-identifier,last-transaction path=relayed query=address|
+flow|dhcp|
+# 10.1.0.240:49154 10.2.29.4:5683
+coap|DELETE /lights/1|4.05 Method Not Allowed|error|option=Uri-Path|
+coap|GET /lights/1|4.04 Not Found|error|option=Uri-Path|
+flow|coap|
+# 10.1.0.241:49153 10.2.11.4:389
+flow|ldap|ldap.notice=notice-of-disconnection ldap.noticeCode=52 ldap.noticeText=Shutting down
+ldap|BIND CN=Administrator,CN=Users,DC=example,DC=test|success|ok|auth=simple|
+# 10.1.0.242:49153 10.2.18.3:6379
+flow|redis|
+redis|PUBLISH news breaking story|3|ok|type=integer|
+redis|PUBSUB NUMSUB news|[2 items]|ok|type=array,integer,bulk-string|
+redis|SPUBLISH orders order 7|1|ok|type=integer|
+# 10.1.0.246:49157 10.2.25.2:5060
+flow|sip|
+sip|SUBSCRIBE sip:bob@example.test|200 OK|ok|event=message-summary header=Contact,Event,Accept,Expires|
+sip|SUBSCRIBE sip:bob@example.test|200 OK|ok|event=presence header=Contact,Event,Accept,Expires|
+sip|SUBSCRIBE sip:bob@example.test|202 Accepted|ok|event=presence header=Contact,Event,Expires|
+# 10.1.0.24:49153 10.2.22.2:514
+flow|syslog|
+syslog|daemon.info web1 systemd||ok|format=bsd process=1186 tag=pid|
+syslog|mail.info web1 postfix/smtpd||ok|format=bsd process=21707 tag=pid|
+# 10.1.0.24:67 10.2.26.3:67
+dhcp|LEASEQUERY 02:00:5e:d1:93:d8|LEASEACTIVE 10.40.0.107|ok|option=message-type,parameter-list,server-identifier,lease-time,associated-address path=relayed query=hardware|
+flow|dhcp|
+# 10.1.0.250:49153 10.2.21.4:123
+flow|ntp|
+ntp|client v4|stratum 1 GAL|ok|leap=none mode=client,server stratum=primary|
+ntp|client v4|stratum 1 PPS|ok|leap=none mode=client,server stratum=primary|
+# 10.1.0.25:49153 10.2.2.3:53
+dns|A host65289.example.test||unanswered|edns=size 1232 flags=RD|
+flow|dns|
+# 10.1.0.25:67 10.2.26.4:67
+dhcp|LEASEQUERY 00:00:00:00:00:00|LEASEUNKNOWN|error|option=message-type,client-identifier,parameter-list,server-identifier path=relayed query=client-identifier|
+flow|dhcp|
+# 10.1.0.26:49152 10.2.13.1:88
+flow|krb5|
+krb5|AS-REQ alice@EXAMPLE.TEST|KRB-ERROR(37: Clock skew too great)|error|name=principal,service-instance offeredEtype=18,17,23 option=forwardable,renewable,canonicalize padata=pac-request,enc-timestamp|
+krb5|TGS-REQ EXAMPLE.TEST|KRB-ERROR(32)|error|name=service-instance offeredEtype=18,17,23 option=forwardable,renewable,canonicalize padata=pa-tgs-req,pac-options|
+# 10.1.0.28:68 10.2.26.3:67
+dhcp|REQUEST 02:00:5e:c0:37:01|NAK|error|option=message-type,parameter-list,client-identifier,host-name,server-identifier,message path=direct state=renewing|
+flow|dhcp|
+# 10.1.0.29:49158 10.2.10.2:445
+flow|smb|
+smb|CLOSE|OK (0x00000000)|ok||
+smb|CREATE shared.xlsx|OK (0x00000000)|ok|create=overwrite,lease,durable,maximal-access|
+smb|LOCK|ERR (0xc0000055)|error|lock=shared|
+smb|LOCK|OK (0x00000000)|ok|lock=exclusive|
+smb|LOCK|OK (0x00000000)|ok|lock=unlock|
+smb|LOGOFF|OK (0x00000000)|ok||
+smb|NEGOTIATE|OK (0x00000000)|ok|context=preauth,encryption,compression,netname,signing serverName=files.example.test|
+smb|SESSION_SETUP EXAMPLE\alice|OK (0x00000000)|ok|login=ntlm signing=aes-gmac|
+smb|SESSION_SETUP|OK (0xc0000016)|ok||
+smb|TREE_CONNECT \\files.example.test\Documents|OK (0x00000000)|ok|share=disk signing=aes-gmac|
+smb|TREE_DISCONNECT|OK (0x00000000)|ok||
+# 10.1.0.29:68 10.2.26.1:67
+dhcp|RELEASE 02:00:5e:3f:8e:78||ok|option=message-type,server-identifier,client-identifier path=direct|
+flow|dhcp|
+# 10.1.0.2:49156 10.2.3.2:53
+dns|DHCID laptop.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|NSEC3 0p9mhaveqvm6t7vbl5lop2u3t2rp3tom.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|NSEC3PARAM example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|SMIMEA user._smimecert.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|TLSA _443._tcp.www.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+flow|dns|
+# 10.1.0.2:49161 10.2.24.2:5060
+flow|sip|
+sip|INVITE sip:bob@example.test|404 Not Found|error|content=application/sdp header=Contact,Content-Type,Error-Info media=audio sdp=request,dtmf|
+sip|PUBLISH sip:bob@example.test|405 Method Not Allowed|error|event=presence header=Event,Allow|
+# 10.1.0.30:49152 10.2.8.1:110
+flow|pop3|
+pop3|CAPA|+OK Capabilities follow|ok|capability=USER,TOP,UIDL,RESP-CODES,AUTH-RESP-CODE,PIPELINING,STLS,UTF8 USER,LANG,SASL PLAIN LOGIN CRAM-MD5 OAUTHBEARER,LOGIN-DELAY 60,EXPIRE NEVER,IMPLEMENTATION Bench|
+pop3|DELE 1|+OK Marked for deletion|ok||
+pop3|DELE 2|+OK Marked for deletion|ok||
+pop3|LIST|+OK 2 messages|ok||
+pop3|PASS ***|+OK Logged in|ok||
+pop3|QUIT|+OK Bye|ok||
+pop3|RETR 1|+OK 583 octets|ok|content=multipart/report,text/plain,message/disposition-notification from=alice@example.test messageID=311316@example.test subject=Status 311316 to=bob@example.net|-:583:f40713bf3a019288a710d8b3267c0cb529001b214b1449b7dc070091ba12cb97
+pop3|RETR 2|+OK 618 octets|ok|content=multipart/alternative,text/plain,text/calendar from=alice@example.test messageID=972329@example.test subject=Status 972329 to=bob@example.net|-:618:07cb10ff86793f49c905688bf91f44b208d4f16d3a20751ba3628cb5561af5f4
+pop3|STAT|+OK 2 1201|ok||
+pop3|UIDL|+OK|ok||
+pop3|USER alice|+OK|ok||
+# 10.1.0.31:49152 10.2.20.2:5432
+flow|-|pgsql.message=CancelRequest
+# 10.1.0.33:49155 10.2.21.4:123
+flow|ntp|
+ntp|client v4|stratum 1 NIST|ok|leap=none mode=client,server stratum=primary|
+ntp|client v4|stratum 1 WWVH|ok|leap=none mode=client,server stratum=primary|
+# 10.1.0.34:49152 10.2.18.3:6379
+flow|redis|
+redis|EVAL return redis.call('INCR', KEYS[1]) 1 visits|1|ok|type=integer|
+redis|EVALSHA 61636018f4e6b5817b89791bbed242f93fa089e3 1 visits|2|ok|type=integer|
+redis|EVALSHA 61636018f4e6b5817b89791bbed242f93fa089e3 1 visits|NOSCRIPT No matching script. Please use EVAL.|error|type=error|
+redis|FCALL up 1 visits|3|ok|type=integer|
+redis|FUNCTION LOAD #!lua name=bench\nredis.register_function('up', function(k) return redis.call('INCR', k[1]) end)|bench|ok|type=bulk-string|
+redis|SCRIPT KILL|NOTBUSY No scripts in execution right now.|error|type=error|
+redis|SCRIPT LOAD return redis.call('INCR', KEYS[1])|61636018f4e6b5817b89791bbed242f93fa089e3|ok|type=bulk-string|
+# 10.1.0.34:49153 10.2.14.1:49
+flow|tacacs|
+tacacs|accounting stop alice|success|ok|status=success|
+tacacs|authentication alice|pass|ok|method=ascii status=getpass,pass|
+tacacs|authorization alice show|pass-add|ok|method=command status=pass-add|
+# 10.1.0.35:49153 10.2.12.4:88
+flow|krb5|
+krb5|AS-REQ alice@EXAMPLE.TEST|AS-REP|ok|etype=18,23 name=principal,service-instance offeredEtype=23 option=forwardable,renewable,canonicalize padata=pac-request,pw-salt,etype-info|
+krb5|AS-REQ alice@EXAMPLE.TEST|AS-REP|ok|etype=25 name=principal,service-instance offeredEtype=25 option=forwardable,renewable,canonicalize padata=pac-request,enc-timestamp,etype-info2|
+krb5|AS-REQ alice@EXAMPLE.TEST|KRB-ERROR(25)|error|name=principal,service-instance offeredEtype=25 option=forwardable,renewable,canonicalize padata=pac-request,etype-info2,enc-timestamp|
+# 10.1.0.35:49156 10.2.11.2:389
+flow|ldap|ldap.operation=UNBIND
+ldap|BIND CN=Administrator,CN=Users,DC=example,DC=test|success|ok|auth=simple|
+ldap|MODIFY CN=Alice,OU=Staff,DC=example,DC=test|success|ok|change=replace sn control=assertion,pre-read,post-read,proxied-authorization,manage-dsa-it|
+# 10.1.0.35:49164 10.2.24.3:5060
+flow|sip|
+sip|MESSAGE sip:bob@example.test|513 Message Too Large|error||
+sip|REGISTER sip:bob@example.test|555 Push Notification Service Not Supported|error|contact=sip:alice@10.1.0.35:5060 header=Contact registration=bindings|
+# 10.1.0.36:49152 10.2.15.3:50051
+flow|http2|http2.frame=HEADERS,SETTINGS,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
+http2|GET /status/301|301|ok|location=/other server=bench|
+http2|GET /status/302|302|ok|location=/other server=bench|
+http2|GET /status/303|303|ok|location=/other server=bench|
+http2|GET /status/304|304|ok|conditional=if-none-match server=bench|
+http2|GET /status/307|307|ok|location=/other server=bench|
+http2|GET /status/308|308|ok|location=/other server=bench|
+# 10.1.0.36:49170 10.2.25.4:5060
+flow|sip|
+sip|MESSAGE sip:bob@example.test|493 Undecipherable|error||
+sip|REGISTER sip:bob@example.test|494 Security Agreement Required|error|contact=sip:alice@10.1.0.36:5060 header=Contact,Security-Client,Security-Server registration=bindings|
+# 10.1.0.37:49153 10.2.22.1:514
+flow|syslog|
+syslog|authpriv.notice web1 sudo||ok|format=bsd process=1060 tag=pid|
+syslog|ftp.info web1 vsftpd||ok|format=bsd process=11053 tag=pid|
+# 10.1.0.38:49154 10.2.11.4:389
+flow|ldap|ldap.operation=UNBIND
+ldap|ADD CN=A=B,DC=example,DC=test|error(64)|error|attribute=objectClass,cn|
+ldap|ADD CN=Alice,OU=Staff,DC=example,DC=test|error(68)|error|attribute=objectClass,cn|
+ldap|BIND CN=Administrator,CN=Users,DC=example,DC=test|success|ok|auth=simple|
+ldap|DELETE OU=Staff,DC=example,DC=test|error(66)|error||
+ldap|MODIFY CN=Alice,OU=Staff,DC=example,DC=test|error(16)|error|change=delete title|
+ldap|MODIFY CN=Alice,OU=Staff,DC=example,DC=test|error(17)|error|change=add color|
+ldap|MODIFY CN=Alice,OU=Staff,DC=example,DC=test|error(19: Password is too short)|error|change=replace userPassword|
+ldap|MODIFY CN=Alice,OU=Staff,DC=example,DC=test|error(20)|error|change=add mail|
+ldap|MODIFY CN=Alice,OU=Staff,DC=example,DC=test|error(21)|error|change=replace uidNumber|
+ldap|MODIFY CN=Alice,OU=Staff,DC=example,DC=test|error(65)|error|change=delete sn|
+ldap|MODIFY CN=Alice,OU=Staff,DC=example,DC=test|error(67)|error|change=replace cn|
+ldap|MODIFY CN=Schema,DC=example,DC=test|error(69)|error|change=replace objectClass|
+ldap|MODIFY_DN CN=Alice,OU=Staff,DC=example,DC=test|error(71)|error|newRDN=CN=Alice newSuperior=DC=other,DC=test|
+# 10.1.0.38:49163 10.2.25.1:5060
+flow|sip|
+sip|INVITE sip:bob@example.test|413 Request Entity Too Large|error|content=application/sdp header=Contact,Content-Type,Retry-After media=audio sdp=request,dtmf|
+sip|PUBLISH sip:bob@example.test|412 Conditional Request Failed|error|event=presence header=Event,SIP-If-Match|
+# 10.1.0.3:49156 10.2.25.3:5060
+flow|sip|
+sip|OPTIONS sip:bob@example.test|200 OK|ok|header=Contact,Accept,Allow,Supported,Allow-Events|
+sip|REGISTER sip:example.test|200 OK|ok|auth=MD5 contact=sip:alice@10.1.0.3:5060 header=Contact,Supported,Authorization,Date registration=bindings|
+sip|REGISTER sip:example.test|401 Unauthorized|error|contact=sip:alice@10.1.0.3:5060 header=Contact,Supported,WWW-Authenticate registration=bindings|
+# 10.1.0.3:67 10.2.26.1:67
+dhcp|DISCOVER 02:00:5e:cf:8c:83|OFFER 10.40.0.12|ok|option=message-type,parameter-list,client-identifier,host-name,vendor-class,client-fqdn,auto-configure,relay-agent,server-identifier,lease-time,renewal-time,rebinding-time,subnet-mask,broadcast,router,dns-server,domain-name,vendor-data,netbios-server,netbios-node,netbios-scope,wpad path=relayed relay=circuit,remote|
+dhcp|REQUEST 02:00:5e:cf:8c:83|ACK 10.40.0.12|ok|option=message-type,parameter-list,client-identifier,host-name,vendor-class,client-fqdn,auto-configure,requested-address,server-identifier,relay-agent,lease-time,renewal-time,rebinding-time,subnet-mask,broadcast,router,dns-server,domain-name,vendor-data,netbios-server,netbios-node,netbios-scope,wpad path=relayed relay=circuit,remote state=selecting|
+flow|dhcp|
+# 10.1.0.40:49153 10.2.6.3:25
+flow|smtp|smtp.code=220
+smtp|EHLO client.example.test|250 ENHANCEDSTATUSCODES|ok|offer=mail.example.test greets client.example.test,PIPELINING,SIZE 52428800,8BITMIME,SMTPUTF8,DSN,CHUNKING,BINARYMIME,DELIVERBY,MT-PRIORITY,FUTURERELEASE 86400 2023-11-16T00:00:00Z,LIMITS RCPTMAX=100,AUTH PLAIN LOGIN CRAM-MD5 SCRAM-SHA-256 EXTERNAL OAUTHBEARER,ENHANCEDSTATUSCODES|
+smtp|EXPN staff|250 <carol@example.test>|ok||
+smtp|QUIT|221 2.0.0 Bye|ok|enhancedCode=2.0.0|
+smtp|VRFY alice|252 2.5.2 Cannot verify, but will accept|ok|enhancedCode=2.5.2|
+smtp|VRFY bob|251 2.1.5 User not local; will forward to <bob@example.net>|ok|enhancedCode=2.1.5|
+smtp|VRFY nobody|550 5.1.1 No such user|error|enhancedCode=5.1.1|
+# 10.1.0.40:49154 10.2.28.2:502
+flow|modbus|
+modbus|READ_HOLDING_REGISTERS unit 9||unanswered|address=0|
+modbus|READ_INPUT_REGISTERS unit 255|OK|ok|address=2705+16|
+# 10.1.0.43:49155 10.2.18.1:6379
+flow|redis|
+redis|EVAL redis.setresp(3); return {true, false} 0|[2 items]|ok|type=array,boolean|
+redis|EVAL return redis.error_reply('ERR two\nlines') 0|ERR two\nlines|error|type=bulk-error|
+redis|EVAL return true 0|true|ok|type=boolean|
+redis|EVAL return {big_number='3492890328409238509324850943850943825024385'} 0|3492890328409238509324850943850943825024385|ok|type=big-number|
+redis|GET missing|(nil)|ok|type=null|
+redis|GET user:popular|value|ok|type=attribute,simple-string,bulk-string,double|
+redis|HELLO 3 AUTH alice ***|[7 entries]|ok|type=array,map,integer,bulk-string|
+redis|HELLO 4|NOPROTO unsupported protocol version|error|type=error|
+redis|HGETALL user:1|[2 entries]|ok|type=map,bulk-string|
+redis|INFO|txt:# Server\r\nredis_version:7.2.4\r\nredis_mode:standalone\r\nos:Linux 6.1.0 x86_64\r\n# Clients\r\nconnected_clients:12\r\n# Memory\r\nused...|ok|type=verbatim-string|
+redis|SMEMBERS tags|[2 items]|ok|type=set,bulk-string|
+redis|ZSCORE board bob|20.5|ok|type=double|
+# 10.1.0.43:49165 10.2.23.3:514
+flow|syslog|
+syslog|cron.info web1 CRON||ok|format=bsd process=498 tag=pid|
+syslog|uucp.info web1 uucico||ok|format=bsd process=7639 tag=pid|
+# 10.1.0.44:49156 10.2.21.3:123
+flow|ntp|
+ntp|control READCLOCK|82 bytes|ok||
+ntp|control WRITEVAR|0 bytes|ok|auth=key 9, 20 bytes|
+# 10.1.0.47:49152 10.2.19.4:3306
+flow|mysql|mysql.command=QUIT
+mysql|BEGIN|OK|ok|command=QUERY reply=in-transaction|
+mysql|DELETE FROM customers|ERR(1451): Cannot delete or update a parent row: a foreign key constraint fails|error|command=QUERY error=1451|
+mysql|DROP TABLE stock|ERR(1290): The MySQL server is running with the --read-only option so it cannot execute this statement|error|command=QUERY error=1290|
+mysql|INSERT INTO orders VALUES (7, 'lamp', 1)|ERR(1062): Duplicate entry '7' for key 'orders.PRIMARY'|error|command=QUERY error=1062|
+mysql|INSERT INTO orders VALUES (8, NULL, 1)|ERR(1048): Column 'item' cannot be null|error|command=QUERY error=1048|
+mysql|LOGIN|OK|ok|login=caching_sha2_password|
+mysql|SELECT * FORM orders|ERR(1064): You have an error in your SQL syntax; check the manual near 'FORM orders' at line 1|error|command=QUERY error=1064|
+mysql|SELECT * FROM order|ERR(1146): Table 'shop.order' doesn't exist|error|command=QUERY error=1146|
+mysql|SELECT * FROM salaries|ERR(1142): SELECT command denied to user 'app'@'10.0.0.1' for table 'salaries'|error|command=QUERY error=1142|
+mysql|SELECT COUNT(*) FROM orders o, orders p|ERR(3024): Query execution was interrupted, maximum statement execution time exceeded|error|command=QUERY error=3024|
+mysql|SELECT SLEEP(60)|ERR(1317): Query execution was interrupted|error|command=QUERY error=1317|
+mysql|SELECT colour FROM orders|ERR(1054): Unknown column 'colour' in 'field list'|error|command=QUERY error=1054|
+mysql|UPDATE orders SET amount = 'x'|ERR(1366): Incorrect integer value: 'x' for column 'amount' at row 1|error|command=QUERY error=1366|
+mysql|UPDATE orders SET amount = 99999999999|ERR(1264): Out of range value for column 'amount' at row 1|error|command=QUERY error=1264|
+mysql|UPDATE stock SET amount = 1|ERR(1205): Lock wait timeout exceeded; try restarting transaction|error|command=QUERY error=1205|
+mysql|UPDATE stock SET amount = 2|ERR(1213): Deadlock found when trying to get lock; try restarting transaction|error|command=QUERY error=1213|
+# 10.1.0.49:49153 10.2.15.1:50051
+flow|http2|http2.frame=DATA,HEADERS,SETTINGS,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
+http2|GET /status/500|500|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/501|501|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/502|502|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/503|503|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/504|504|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+# 10.1.0.49:49155 10.2.18.3:6379
+flow|redis|
+redis|GTE user:1|ERR unknown command 'GTE', with args beginning with: 'user:1' |error|type=error|
+redis|LPUSH user:1 x|WRONGTYPE Operation against a key holding the wrong kind of value|error|type=error|
+redis|SET a b|MISCONF Redis is configured to save RDB snapshots, but it's currently unable to persist to disk.|error|type=error|
+redis|SET a b|NOREPLICAS Not enough good replicas to write.|error|type=error|
+redis|SET a b|OOM command not allowed when used memory > 'maxmemory'.|error|type=error|
+# 10.1.0.4:67 10.2.26.3:67
+dhcp|DISCOVER 02:00:5e:66:62:96|OFFER 10.40.0.27|ok|option=message-type,parameter-list,client-identifier,host-name,vendor-class,vendor-identifying-class,relay-agent,server-identifier,lease-time,renewal-time,rebinding-time,subnet-mask,broadcast,router,dns-server,domain-name,tftp-address,tftp-server,sip-server,vendor-identifying-data path=relayed relay=circuit,remote|
+dhcp|REQUEST 02:00:5e:66:62:96|ACK 10.40.0.27|ok|option=message-type,parameter-list,client-identifier,host-name,vendor-class,vendor-identifying-class,requested-address,server-identifier,relay-agent,lease-time,renewal-time,rebinding-time,subnet-mask,broadcast,router,dns-server,domain-name,tftp-address,tftp-server,sip-server,vendor-identifying-data path=relayed relay=circuit,remote state=selecting|
+flow|dhcp|
+# 10.1.0.50:49152 10.2.20.1:5432
+flow|pgsql|pgsql.message=StartupMessage,Password,Bind,Describe,Execute,Flush,Parse,Sync,Terminate,ParseComplete,BindComplete,CommandComplete,DataRow,BackendKeyData,Authentication,ParameterStatus,RowDescription,ReadyForQuery,NoData,PortalSuspended pgsql.state=idle
+pgsql|LOGIN|OK|ok|client=bench login=md5|
+pgsql|SELECT id FROM orders WHERE amount > $1|ParseComplete|ok||
+pgsql|SELECT id FROM orders WHERE amount > $1|PortalSuspended|ok|result=PortalSuspended type=int8|
+pgsql|SELECT id FROM orders WHERE amount > $1|SELECT 1|ok|result=SELECT 1 type=int8|
+pgsql|SET work_mem = '64MB'|ParseComplete|ok||
+pgsql|SET work_mem = '64MB'|SET|ok|result=SET|
+# 10.1.0.53:49162 10.2.28.3:502
+flow|modbus|
+modbus|DIAGNOSTICS unit 255|OK|ok|diagnostic=Clear Overrun Counter|
+modbus|DIAGNOSTICS unit 255|OK|ok|diagnostic=Return Bus Character Overrun Count|
+# 10.1.0.56:49156 10.2.21.2:123
+flow|ntp|
+ntp|client v4|kiss RATE|error|leap=unsynchronized mode=client,server|
+ntp|client v4|kiss RMOT|error|leap=unsynchronized mode=client,server|
+# 10.1.0.58:49152 10.2.10.4:445
+flow|smb|smb.oplock=break
+smb|CLOSE|OK (0x00000000)|ok||
+smb|CREATE shared.txt|OK (0x00000000)|ok|create=open oplock=exclusive|
+smb|LOGOFF|OK (0x00000000)|ok||
+smb|NEGOTIATE|OK (0x00000000)|ok||
+smb|OPLOCK_BREAK|OK (0x00000000)|ok||
+smb|SESSION_SETUP EXAMPLE\alice|OK (0x00000000)|ok|login=ntlm signing=hmac-sha256|
+smb|SESSION_SETUP|OK (0xc0000016)|ok||
+smb|TREE_CONNECT \\files.example.test\Documents|OK (0x00000000)|ok|share=disk|
+smb|TREE_DISCONNECT|OK (0x00000000)|ok||
+# 10.1.0.58:49153 10.2.9.1:21
+flow|ftp|ftp.code=220
+ftp|ACCT sales|230 Logged in|ok||
+ftp|PASS ***|332 Account required|ok||
+ftp|QUIT|221 Goodbye|ok||
+ftp|STOR big.bin|532 Need another account to store files|error||
+ftp|USER alice|331 Password required|ok||
+# 10.1.0.58:49163 10.2.23.1:514
+flow|syslog|
+syslog|syslog.info web1.example.test rsyslogd||ok|data=origin,meta format=ietf process=4552 time=utc,fraction|
+syslog|syslog.info web1.example.test rsyslogd||ok|data=timeQuality format=ietf process=19816 time=utc,fraction|
+# 10.1.0.5:49165 10.2.3.1:53
+dns|A host68403.example.test|NOERROR, 1 answer(s)|ok|flags=RD,RD RA|
+dns|A www.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232,subnet 10.1.2.0/24,nsid,padding flags=RD,RD RA|
+dns|A www.example.test|NOERROR, 2 answer(s)|ok|edns=size 1232,do flags=RD,RD RA AD|
+dns|SOA example.test|NOERROR, 0 answer(s)|ok|authority=A opcode=UPDATE|
+flow|dns|
+# 10.1.0.5:67 10.2.26.1:67
+dhcp|DISCOVER 02:00:5e:e6:75:15|OFFER 10.40.0.97|ok|option=message-type,parameter-list,client-identifier,host-name,max-size,vendor-class,relay-agent,server-identifier,lease-time,renewal-time,rebinding-time,subnet-mask,broadcast,router,dns-server,domain-name,mtu,ipv6-only,captive-portal path=relayed relay=circuit,remote|
+dhcp|REQUEST 02:00:5e:e6:75:15|ACK 10.40.0.97|ok|option=message-type,parameter-list,client-identifier,host-name,max-size,vendor-class,requested-address,server-identifier,relay-agent,lease-time,renewal-time,rebinding-time,subnet-mask,broadcast,router,dns-server,domain-name,mtu,ipv6-only,captive-portal path=relayed relay=circuit,remote state=selecting|
+flow|dhcp|
+# 10.1.0.61:49153 10.2.3.4:53
+dns|A host20564.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|A host78562.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|SOA example.test|NOERROR, 0 answer(s)|ok|flags=AA opcode=NOTIFY|
+dns|SOA example.test|NOTAUTH, 0 answer(s)|error|authority=A opcode=UPDATE|
+dns|SOA example.test|NOTZONE, 0 answer(s)|error|authority=A opcode=UPDATE|
+dns|SOA example.test|NXRRSET, 0 answer(s)|error|authority=A opcode=UPDATE|
+dns|SOA example.test|YXDOMAIN, 0 answer(s)|error|authority=A opcode=UPDATE|
+dns|SOA example.test|YXRRSET, 0 answer(s)|error|authority=A opcode=UPDATE|
+flow|dns|
+# 10.1.0.63:49152 10.2.21.2:123
+flow|ntp|
+ntp|client v4|stratum 2 198.51.100.224|ok|auth=key 3, 16 bytes leap=none mode=client,server stratum=secondary|
+ntp|client v4|stratum 2 198.51.100.235|ok|auth=key 4, 16 bytes,crypto-nak leap=none mode=client,server stratum=secondary|
+# 10.1.0.66:49157 10.2.29.3:5683
+coap|GET /lights/1|4.06 Not Acceptable|error|option=Uri-Path,Accept|
+coap|PATCH /lights/1|4.09 Conflict|error|format=application/json-patch+json option=Uri-Path,Content-Format|
+flow|coap|
+# 10.1.0.66:49158 10.2.9.4:21
+flow|ftp|ftp.code=220
+ftp|MDTM file.bin|213 20231114221320|ok||
+ftp|MFMT 20231114221320 file.bin|213 Modify=20231114221320; file.bin|ok||
+ftp|MLSD|226 Transfer complete|ok|preliminary=150|
+ftp|MLST file.bin|250 End|ok||
+ftp|PASS ***|230 Logged in|ok||
+ftp|PASV|227 Entering Passive Mode (10,2,9,4,214,16)|ok||
+ftp|QUIT|221 Goodbye|ok||
+ftp|SIZE file.bin|213 1200|ok||
+ftp|TYPE I|200 Type set to I|ok||
+ftp|USER alice|331 Password required|ok||
+# 10.1.0.66:49162 10.2.2.4:53
+dns|CSYNC example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|EUI48 device.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|EUI64 device.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|HTTPS www.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|OPENPGPKEY user._openpgpkey.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|SVCB _dns.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|ZONEMD example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+flow|dns|
+# 10.1.0.67:49152 10.2.12.1:88
+flow|krb5|
+krb5|AS-REQ WS01$@EXAMPLE.TEST|AS-REP|ok|address=10.1.0.1 etype=18 name=principal,service-instance offeredEtype=18,17,23 option=forwardable,proxiable,renewable,canonicalize padata=pac-request,enc-timestamp,supported-enctypes|
+krb5|TGS-REQ alice@EXAMPLE.TEST|TGS-REP|ok|etype=23 name=service-instance offeredEtype=23 option=forwardable,renewable,canonicalize padata=pa-tgs-req,pac-options|
+# 10.1.0.69:49152 10.2.29.3:5683
+coap|GET /history|2.05 Content|ok|format=application/senml+cbor option=Uri-Path,Accept,Content-Format,Max-Age|
+coap|GET /history|2.05 Content|ok|format=application/senml+json option=Uri-Path,Accept,Content-Format,Max-Age|
+flow|coap|
+# 10.1.0.6:67 10.2.26.1:67
+dhcp|DISCOVER 02:00:5e:6d:85:c9|OFFER 10.40.0.11|ok|option=message-type,parameter-list,client-identifier,host-name,max-size,user-class,relay-agent,server-identifier,lease-time,renewal-time,rebinding-time,subnet-mask,broadcast,router,dns-server,domain-name,time-offset,time-server,log-server,lpr-server,root-path,ip-forwarding,ttl,static-route,arp-timeout,nis-domain,nis-server,ntp-server,posix-timezone,tz-timezone,domain-search,classless-route path=relayed relay=circuit,remote|
+dhcp|REQUEST 02:00:5e:6d:85:c9|ACK 10.40.0.11|ok|option=message-type,parameter-list,client-identifier,host-name,max-size,user-class,requested-address,server-identifier,relay-agent,lease-time,renewal-time,rebinding-time,subnet-mask,broadcast,router,dns-server,domain-name,time-offset,time-server,log-server,lpr-server,root-path,ip-forwarding,ttl,static-route,arp-timeout,nis-domain,nis-server,ntp-server,posix-timezone,tz-timezone,domain-search,classless-route path=relayed relay=circuit,remote state=selecting|
+flow|dhcp|
+# 10.1.0.70:49161 10.2.2.1:53
+dns|DHCID laptop.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|DNSKEY example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|NSEC a.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|NSEC3 0p9mhaveqvm6t7vbl5lop2u3t2rp3tom.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|NSEC3PARAM example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|SMIMEA user._smimecert.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|TLSA _443._tcp.www.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+flow|dns|
+# 10.1.0.71:49155 10.2.29.3:5683
+coap|GET /sensors/temp|2.05 Content|ok|format=text/plain; charset=utf-8 observe=cancel option=Observe,Uri-Path,Content-Format|
+coap|GET /sensors/temp|2.05 Content|ok|format=text/plain; charset=utf-8 observe=register option=Observe,Uri-Path,Content-Format|
+coap|NOTIFY /sensors/temp|2.05 Content|ok|format=text/plain; charset=utf-8 observe=register option=Observe,Uri-Path,Content-Format|
+coap|NOTIFY /sensors/temp|2.05 Content|ok|format=text/plain; charset=utf-8 observe=register option=Observe,Uri-Path,Content-Format|
+coap|PUT /lights/1||unanswered|format=text/plain; charset=utf-8 option=Uri-Path,Content-Format,No-Response|
+flow|coap|
+# 10.1.0.71:49157 10.2.27.3:179
+bgp|OPEN AS65001 10.255.0.1|OPEN AS65002 10.255.0.2|ok|capability=Multiprotocol Extensions,Route Refresh,Four-Octet AS family=ipv4-unicast holdTime=60|
+bgp|UPDATE +1 -0||ok|attribute=ORIGIN,AS_PATH,NEXT_HOP,ATOMIC_AGGREGATE,AGGREGATOR family=ipv4-unicast nextHop=10.255.0.1 origin=IGP path=AS_SEQUENCE 65001,AS_SET 64500 64501 route=192.0.2.0/24|
+flow|bgp|
+# 10.1.0.72:49161 10.2.23.4:514
+flow|syslog|
+syslog|alert.alert web1 raid||ok|format=bsd process=1498 tag=pid|
+syslog|clock.debug web1 clockd||ok|format=bsd process=16975 tag=pid|
+# 10.1.0.74:49153 10.2.29.2:5683
+coap|GET /sensors/temp|2.05 Content|ok|format=text/plain; charset=utf-8 option=Uri-Path,Content-Format|
+coap|PING|RST|ok||
+flow|coap|
+# 10.1.0.74:49154 10.2.19.3:3306
+flow|mysql|
+mysql|LOGIN|ERR(1040): Too many connections|error|error=1040|
+# 10.1.0.74:49155 10.2.29.4:5683
+coap|POST /lights/1|4.00 Bad Request|error|format=application/cbor option=Uri-Path,Content-Format|
+coap|PUT /lights/1|4.01 Unauthorized|error|format=text/plain; charset=utf-8 option=Uri-Path,Content-Format|
+flow|coap|
+# 10.1.0.75:49153 10.2.21.1:123
+flow|ntp|
+ntp|client v4||unanswered|mode=client|
+ntp|symmetric-active v4|stratum 2 198.51.100.98|ok|leap=none mode=symmetric-active,symmetric-passive stratum=secondary|
+# 10.1.0.76:49154 10.2.29.4:5683
+coap|GET /slow|2.05 Content|ok|format=text/plain; charset=utf-8 option=Uri-Path,Content-Format|
+coap|iPATCH /config|2.04 Changed|ok|format=application/merge-patch+json option=Uri-Path,Content-Format|
+flow|coap|
+# 10.1.0.76:49161 10.2.24.4:5060
+flow|sip|
+sip|MESSAGE sip:bob@example.test|200 OK|ok|content=text/plain header=Content-Type|
+sip|REGISTER sip:ims.example.test|200 OK|ok|contact=sip:alice@10.1.0.76:5060 header=Contact,Path,Require,Security-Client,Service-Route,P-Associated-URI registration=bindings|
+# 10.1.0.76:49162 10.2.28.1:502
+flow|modbus|
+modbus|ENCAPSULATED_INTERFACE unit 255|OK|ok|device=Example Controls,PLC-200,V2.14 identification=level 1|
+modbus|ENCAPSULATED_INTERFACE unit 255|OK|ok|device=Example Controls,PLC-200,V2.14 identification=level 2,more follows|
+modbus|ENCAPSULATED_INTERFACE unit 255|OK|ok|device=https://controls.example.test,Bench PLC,200-AC,Pump station identification=level 2|
+# 10.1.0.77:49152 10.2.21.4:123
+flow|ntp|
+ntp|client v4|stratum 16 198.51.100.230|ok|leap=unsynchronized mode=client,server stratum=unsynchronized|
+ntp|client v4|stratum 2 198.51.100.217|ok|leap=delete mode=client,server stratum=secondary|
+# 10.1.0.77:49161 10.2.20.4:5432
+flow|pgsql|pgsql.encryption=gss-declined,tls-declined pgsql.message=GSSENCRequest,SSLRequest,StartupMessage,Password,Query,Terminate,CommandComplete,DataRow,BackendKeyData,Authentication,ParameterStatus,RowDescription,ReadyForQuery pgsql.state=idle
+pgsql|LOGIN|OK|ok|client=bench login=md5|
+pgsql|SELECT 1|SELECT 1|ok|result=SELECT 1 type=int4|
+# 10.1.0.78:49159 10.2.21.1:123
+flow|ntp|
+ntp|control CONFIGURE|16 bytes|ok|auth=key 9, 20 bytes|
+ntp|control SETTRAP|0 bytes|ok|auth=key 9, 20 bytes|
+# 10.1.0.7:49154 10.2.9.2:21
+flow|ftp|ftp.code=220
+ftp|ABOR|225 No transfer to abort|ok||
+ftp|ALLO 5000|202 No storage allocation necessary|ok||
+ftp|HELP|214 End|ok||
+ftp|HOST ftp.example.test|220 Host accepted|ok||
+ftp|LANG de|200 Sprache: Deutsch|ok||
+ftp|MODE S|200 Mode set to S|ok||
+ftp|PASS ***|230 Logged in|ok||
+ftp|PASS ***|230 Logged in|ok||
+ftp|PASV|227 Entering Passive Mode (10,2,9,2,212,86)|ok||
+ftp|QUIT|221 Goodbye|ok||
+ftp|REIN|220 Service ready for new user|ok||
+ftp|SMNT /dev/x|502 Not implemented|error||
+ftp|STAT archive|212 drwxr-xr-x archive|ok||
+ftp|STAT file.bin|213 -rw-r--r-- 1200 file.bin|ok||
+ftp|STAT|211 End|ok||
+ftp|STOU|250 Transfer complete|ok|preliminary=125|
+ftp|STRU F|200 Structure set to F|ok||
+ftp|TYPE E|504 Type not supported|error||
+ftp|USER alice|331 Password required|ok||
+ftp|USER alice|331 Password required|ok||
+# 10.1.0.7:49160 10.2.16.3:443
+flow|http2|http2.frame=DATA,HEADERS,SETTINGS,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
+http2|DELETE /api/items/7|204|ok|server=bench|
+http2|HEAD /file.zip|200|ok|server=bench|
+http2|OPTIONS /api/items|204|ok|server=bench|
+http2|PATCH /api/items/7|200|ok|requestType=application/merge-patch+json responseType=text/html server=bench|-:80:11f0b496c63597219493172a8fa04ee483a5ab05c5353eafd1f67c2d75fc5448,-:90:a1424ebf5d9fa4287933b6adaab84398a9313f1492b406e6fc799cdbdaf859bc
+http2|PUT /api/items/7|200|ok|responseType=text/html server=bench|-:120:4f664b6376bf677ee8d6291046314fd4c33488e4235c8bef974eddbcffd73d10,-:90:a1424ebf5d9fa4287933b6adaab84398a9313f1492b406e6fc799cdbdaf859bc
+tls|host-7.example.test|TLS 1.3, TLS_CHACHA20_POLY1305_SHA256|ok|exchange=ecdhe extension=grease,server_name,extended_master_secret,renegotiation_info,supported_groups,ec_point_formats,session_ticket,alpn,status_request,signature_algorithms,signed_certificate_timestamp,key_share,psk_key_exchange_modes,supported_versions,compress_certificate,encrypted_client_hello,padding group=x25519 handshake=full serverExtension=supported_versions,key_share,server_name,alpn|
+# 10.1.0.80:49161 10.2.16.1:443
+flow|http2|http2.error=PROTOCOL_ERROR,INTERNAL_ERROR,STREAM_CLOSED,CONNECT_ERROR,HTTP_1_1_REQUIRED,FLOW_CONTROL_ERROR http2.frame=HEADERS,RST_STREAM,SETTINGS,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
+http2|CONNECT||error|error=CONNECT_ERROR|
+http2|GET /broken||error|error=INTERNAL_ERROR|
+http2|GET /late||error|error=STREAM_CLOSED|
+http2|GET /malformed||error|error=PROTOCOL_ERROR|
+http2|GET /old-login||error|error=HTTP_1_1_REQUIRED|
+http2|GET /window||error|error=FLOW_CONTROL_ERROR|
+tls|host-85.example.test|TLS 1.3, TLS_CHACHA20_POLY1305_SHA256|ok|exchange=ecdhe extension=grease,server_name,extended_master_secret,renegotiation_info,supported_groups,ec_point_formats,session_ticket,alpn,status_request,signature_algorithms,signed_certificate_timestamp,key_share,psk_key_exchange_modes,supported_versions,compress_certificate,encrypted_client_hello,padding group=x25519 handshake=full serverExtension=supported_versions,key_share,server_name,alpn|
+# 10.1.0.81:49160 10.2.16.2:443
+flow|http2|http2.frame=DATA,HEADERS,SETTINGS,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
+http2|GET /status/500|500|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/501|501|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/502|502|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/503|503|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+http2|GET /status/504|504|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
+tls|host-4.example.test|TLS 1.3, TLS_CHACHA20_POLY1305_SHA256|ok|exchange=ecdhe extension=grease,server_name,extended_master_secret,renegotiation_info,supported_groups,ec_point_formats,session_ticket,alpn,status_request,signature_algorithms,signed_certificate_timestamp,key_share,psk_key_exchange_modes,supported_versions,compress_certificate,encrypted_client_hello,padding group=x25519 handshake=full serverExtension=supported_versions,key_share,server_name,alpn|
+# 10.1.0.81:49163 10.2.24.4:5060
+flow|sip|
+sip|INVITE sip:bob@example.test|413 Request Entity Too Large|error|content=application/sdp header=Contact,Content-Type,Retry-After media=audio sdp=request,dtmf|
+sip|PUBLISH sip:bob@example.test|412 Conditional Request Failed|error|event=presence header=Event,SIP-If-Match|
+# 10.1.0.83:49166 10.2.7.3:143
+flow|imap|imap.untagged=OK
+imap|APPEND Sent (\Seen) {732+}|OK [APPENDUID 1700000003 13] Done|ok|code=APPENDUID content=text/plain from=alice@example.test messageID=817136@example.test subject=Status 817136 to=bob@example.net|-:732:1cef02cb75da4b976f1de4abcb46cb2413b0f1dbf4e36e55e36fe93147045f0e
+imap|LOGIN alice ***|OK [CAPABILITY IMAP4rev2] Logged in|ok|code=CAPABILITY|
+imap|LOGOUT|OK Done|ok|untagged=BYE|
+imap|SELECT INBOX|OK [READ-WRITE] Done|ok|code=PERMANENTFLAGS,UIDVALIDITY,UIDNEXT,READ-WRITE untagged=FLAGS,EXISTS,RECENT,OK|
+# 10.1.0.83:49170 10.2.20.4:5432
+flow|pgsql|pgsql.message=StartupMessage,Password,Query,Terminate,CommandComplete,DataRow,BackendKeyData,NoticeResponse,Authentication,ParameterStatus,RowDescription,ReadyForQuery pgsql.notice=00000 pgsql.state=idle
+pgsql|ALTER TABLE orders ADD COLUMN amount INT|ALTER TABLE|ok|result=ALTER TABLE|
+pgsql|CREATE TABLE orders (id BIGINT PRIMARY KEY, item TEXT)|CREATE TABLE|ok|result=CREATE TABLE|
+pgsql|DROP TABLE IF EXISTS older|DROP TABLE|ok|result=DROP TABLE|
+pgsql|EXPLAIN SELECT * FROM orders|EXPLAIN|ok|result=EXPLAIN type=text|
+pgsql|GRANT SELECT ON orders TO report|GRANT|ok|result=GRANT|
+pgsql|LOGIN|OK|ok|client=bench login=md5|
+pgsql|SHOW server_version|SHOW|ok|result=SHOW type=text|
+pgsql|TRUNCATE orders|TRUNCATE TABLE|ok|result=TRUNCATE TABLE|
+pgsql|VACUUM orders|VACUUM|ok|result=VACUUM|
+# 10.1.0.85:49167 10.2.24.1:5060
+flow|sip|
+sip|OPTIONS sip:bob@example.test|200 OK|ok|header=Contact|
+sip|SUBSCRIBE sip:bob@example.test|200 OK|ok|event=reg header=Contact,Event,Accept,Expires|
+# 10.1.0.86:49167 10.2.3.1:53
+dns|A host75264.example.test|NOERROR, 4 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|A host76052.example.test|NOERROR, 3 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|A xn--bcher-kva.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|ANY example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+flow|dns|
+# 10.1.0.87:49156 10.2.2.3:53
+dns|A www.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232,subnet 10.1.2.0/24,nsid,padding flags=RD,RD RA|
+dns|A www.example.test|NOERROR, 2 answer(s)|ok|edns=size 1232,do flags=RD,RD RA AD|
+flow|dns|
+# 10.1.0.89:49152 10.2.23.3:514
+flow|syslog|
+syslog|authpriv.notice web1 sudo||ok|format=bsd process=1389 tag=pid|
+syslog|ftp.info web1 vsftpd||ok|format=bsd process=9771 tag=pid|
+# 10.1.0.8:49152 10.2.25.2:5060
+flow|sip|
+sip|INVITE sip:bob@example.test|488 Not Acceptable Here|error|content=application/sdp header=Contact,Content-Type,Warning media=audio sdp=request,dtmf|
+sip|SUBSCRIBE sip:bob@example.test|489 Bad Event|error|event=weather header=Contact,Event,Allow-Events|
+# 10.1.0.90:49152 10.2.28.2:502
+flow|modbus|
+modbus|DIAGNOSTICS unit 255|OK|ok|diagnostic=Clear Counters|
+modbus|DIAGNOSTICS unit 255|OK|ok|diagnostic=Return Bus Message Count|
+# 10.1.0.91:49157 10.2.27.3:179
+bgp|OPEN AS65001 10.255.0.1|OPEN AS65002 10.255.0.2|ok|capability=Multiprotocol Extensions,Route Refresh,Four-Octet AS family=ipv4-unicast holdTime=60|
+bgp|UPDATE +1 -0||ok|attribute=ORIGIN,AS_PATH,NEXT_HOP,COMMUNITIES community=NO_EXPORT,65001:100,65001:200 family=ipv4-unicast nextHop=10.255.0.1 origin=IGP path=AS_SEQUENCE 65001 64500 route=192.0.2.0/24|
+flow|bgp|
+# 10.1.0.91:49158 10.2.21.3:123
+flow|ntp|
+ntp|control READVAR|error variable|error||
+ntp|control WRITEVAR|error value|error|auth=key 9, 20 bytes|
+# 10.1.0.92:49152 10.2.12.3:88
+flow|krb5|
+krb5|AS-REQ alice@EXAMPLE.TEST||unanswered|name=principal,service-instance offeredEtype=18,17,23 option=forwardable,renewable,canonicalize padata=pac-request|
+# 10.1.0.93:49153 10.2.15.3:50051
+flow|http2|http2.error=REFUSED_STREAM http2.frame=DATA,HEADERS,RST_STREAM,SETTINGS,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
+http2|GET /busy|200|ok|responseType=text/html server=bench|-:100:9917c7f497a72a84f23eee01ae54c9454e9794d26f8535adcedee63e18a93403
+http2|GET /busy||error|error=REFUSED_STREAM stream=refused|
+http2|GET /|200|ok|responseType=text/html server=bench|-:100:9917c7f497a72a84f23eee01ae54c9454e9794d26f8535adcedee63e18a93403
+# 10.1.0.94:49167 10.2.24.4:5060
+flow|sip|
+sip|BYE sip:+15550100@example.test|200 OK|ok|header=Route hops=3|
+sip|BYE sip:bob@example.test|200 OK|ok||
+sip|INVITE sip:+15550100@example.test|200 OK|ok|code=100,180 content=application/sdp header=Contact,Record-Route,P-Asserted-Identity,Privacy,P-Charging-Vector,Diversion,History-Info,User-to-User,Content-Type hops=3 media=audio sdp=request,dtmf,response|
+sip|INVITE sip:bob@example.test|200 OK|ok|code=183 content=multipart/mixed,application/sdp,application/isup header=Contact,MIME-Version,Content-Type media=audio sdp=request,dtmf,response|
+# 10.1.0.95:49152 10.2.11.1:389
+flow|ldap|ldap.operation=UNBIND
+ldap|BIND CN=Administrator,CN=Users,DC=example,DC=test|success|ok|auth=simple|
+ldap|SEARCH DC=example,DC=test|success (2 entries)|ok|attribute=cn,mail,memberOf control=sync-request,sync-state filter=(objectClass=*) intermediate=sync-info scope=subtree|
+# 10.1.0.96:49153 10.2.23.2:514
+flow|syslog|
+syslog|local2.err web1 app||ok|format=bsd process=1972 tag=pid|
+syslog|local3.notice web1 slapd||ok|format=bsd process=2187 tag=pid|
+# 10.1.0.96:49161 10.2.28.1:502
+flow|modbus|
+modbus|GET_COMM_EVENT_LOG unit 1|OK|ok||
+modbus|REPORT_SERVER_ID unit 255|OK|ok||
+# 10.1.0.97:49154 10.2.21.1:123
+flow|ntp|
+ntp|private 0|4 items|ok|private=PEER_LIST|
+ntp|private 42|error 4|error|private=MON_GETLIST_1|
+# 10.1.0.97:49155 10.2.21.3:123
+flow|ntp|
+ntp|client v4|kiss STEP|error|leap=unsynchronized mode=client,server|
+ntp|client v4|stratum 2 198.51.100.15|ok|leap=none mode=client,server stratum=secondary|
+# 10.1.0.98:49152 10.2.28.1:502
+flow|modbus|
+modbus|READ_HOLDING_REGISTERS unit 255|ILLEGAL_DATA_VALUE|error|address=0+255|
+modbus|WRITE_SINGLE_COIL unit 255|SERVER_DEVICE_FAILURE|error|address=10|
+# 10.1.0.98:49168 10.2.1.4:80
+flow|http|
+http|GET /item/18410|505 HTTP Version Not Supported|error|server=bench/1.0|-:31:54b415e8730863a6cd1bd919648cbe2509ab4878f57ce13c8b03668f1c44601d
+http|GET /item/28704|451 Unavailable For Legal Reasons|error|server=bench/1.0|-:34:bbb59d71b61679c2f5944212a2e6a2cd8e49c273397a9ca57cab2675b3728916
+http|GET /item/49574|429 Too Many Requests|error|server=bench/1.0|-:22:804c5e4dd37c5e9a0196d8b9fc84e10b403379956abe926936a329dfa150958b
+http|GET /item/54660|504 Gateway Timeout|error|server=bench/1.0|-:20:3cdc0a731a47fcaf4035c58a9d38eed77705e97f0d2408e9d7e881e4e92a00ee
+http|GET /item/58996|500 Internal Server Error|error|server=bench/1.0|-:26:12f27762783e47289b1404b437a3ac1414f8354049797aa3a3516a6d33860158
+http|GET /item/65836|503 Service Unavailable|error|server=bench/1.0|-:24:0c43304ea0c2ac8ab8a6a56aaf86c8ec7a9c7a0d411ab669c60ffd8ff894b4ec
+http|GET /item/80397|502 Bad Gateway|error|server=bench/1.0|-:16:3902a7dec2d75762d78a8211d47ce4fe3544c0959a196d26dd441d01d1fc1549
+# 10.1.0.9:49152 10.2.15.3:50051
+flow|http2|http2.connection=shutdown http2.error=NO_ERROR http2.frame=DATA,HEADERS,SETTINGS,PING,GOAWAY,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
+http2|GET /last|200|ok|responseType=text/html server=bench|-:100:9917c7f497a72a84f23eee01ae54c9454e9794d26f8535adcedee63e18a93403
+http2|GET /|200|ok|responseType=text/html server=bench|-:100:9917c7f497a72a84f23eee01ae54c9454e9794d26f8535adcedee63e18a93403
+# 10.1.1.102:49152 10.2.11.1:389
+flow|ldap|ldap.operation=UNBIND
+ldap|BIND SASL|saslBindInProgress|ok|auth=SCRAM-SHA-1 user=alice|
+ldap|BIND SASL|success|ok|auth=SCRAM-SHA-1|
+# 10.1.1.103:49154 10.2.8.3:110
+flow|pop3|
+pop3|AUTH|+OK Mechanisms follow|ok|mechanism=PLAIN,LOGIN|
+pop3|QUIT|+OK Bye|ok||
+# 10.1.1.104:49154 10.2.1.3:80
+flow|http|
+http|GET /item/49803|511 Network Authentication Required|error|server=bench/1.0|-:36:b493b68eab53d4c1ec1828c5a36207b4d23b686842432ca676308b0c4beec481
+http|GET /item/73067|505 HTTP Version Not Supported|error|server=bench/1.0|-:31:54b415e8730863a6cd1bd919648cbe2509ab4878f57ce13c8b03668f1c44601d
+http|GET /private/92881|200 OK|ok|auth=basic responseType=text/plain server=bench/1.0|-:8:77f44b9024fd19a6674a62d98939f4e7f1b77f64eac4c7559414c46bdaec494c
+http|GET /private/92881|401 Unauthorized|error|challenge=basic server=bench/1.0|-:8:7a057ac8e571256fbe8a6c8433cd596f47ab4425894ee6d2490cb50f5096a2fb
+# 10.1.1.104:49154 10.2.7.4:143
+flow|imap|imap.untagged=OK
+imap|FETCH 1:3 FLAGS|OK Done|ok|fetch=flags untagged=FETCH|
+imap|LOGIN alice ***|OK [CAPABILITY IMAP4rev2] Logged in|ok|code=CAPABILITY|
+imap|LOGOUT|OK Done|ok|untagged=BYE|
+imap|NOOP|OK Done|ok||
+imap|SEARCH ALL|OK Done|ok|untagged=SEARCH|
+imap|SELECT INBOX|OK [READ-WRITE] Done|ok|code=PERMANENTFLAGS,UIDVALIDITY,UIDNEXT,READ-WRITE untagged=FLAGS,EXISTS,RECENT,OK|
+# 10.1.1.106:49155 10.2.29.2:5683
+coap|PUT /firmware|4.08 Request Entity Incomplete|error|format=application/octet-stream option=Uri-Path,Content-Format,Block1|
+coap|PUT /lock|2.04 Changed|ok|format=text/plain; charset=utf-8 option=Uri-Path,Content-Format,Echo|
+coap|PUT /lock|4.01 Unauthorized|error|format=text/plain; charset=utf-8 option=Uri-Path,Content-Format,Echo|
+flow|coap|
+# 10.1.1.109:49152 10.2.18.3:6379
+flow|redis|redis.message=invalidate redis.type=array,push,bulk-string
+redis|CLIENT TRACKING ON|OK|ok|type=simple-string|
+redis|GET rate|4|ok|type=bulk-string|
+redis|GET rate|5|ok|type=bulk-string|
+redis|HELLO 3|[7 entries]|ok|type=array,map,integer,bulk-string|
+# 10.1.1.109:49154 10.2.17.2:443
+flow|http3|http3.frame=SETTINGS,HEADERS http3.setting=QPACK_MAX_TABLE_CAPACITY 4096,QPACK_BLOCKED_STREAMS 100,MAX_FIELD_SECTION_SIZE 65536,QPACK_MAX_TABLE_CAPACITY 65536,MAX_FIELD_SECTION_SIZE 262144,unknown 0xbc 7 http3.stream=control,qpack-encoder,qpack-decoder quic.frame=CRYPTO,PADDING,ACK,STREAM,HANDSHAKE_DONE,NEW_TOKEN quic.packet=initial,handshake,1-rtt quic.ticket=new
+http3|GET /status/301|301|ok|location=/other server=bench|
+http3|GET /status/302|302|ok|location=/other server=bench|
+http3|GET /status/303|303|ok|location=/other server=bench|
+http3|GET /status/304|304|ok|conditional=if-none-match server=bench|
+http3|GET /status/307|307|ok|location=/other server=bench|
+http3|GET /status/308|308|ok|location=/other server=bench|
+quic|host-3.example.test|QUIC v1, h3, TLS_AES_128_GCM_SHA256|ok|exchange=ecdhe extension=server_name,supported_groups,signature_algorithms,alpn,key_share,psk_key_exchange_modes,supported_versions,quic_transport_parameters group=x25519 handshake=full parameter=max_idle_timeout,max_udp_payload_size,initial_max_data,initial_max_stream_data_bidi_local,initial_max_stream_data_bidi_remote,initial_max_stream_data_uni,initial_max_streams_bidi,initial_max_streams_uni,initial_source_connection_id,version_information,grease_quic_bit,reserved serverExtension=supported_versions,key_share,alpn,quic_transport_parameters serverParameter=original_destination_connection_id,max_idle_timeout,stateless_reset_token,max_udp_payload_size,initial_max_data,initial_max_stream_data_bidi_local,initial_max_stream_data_bidi_remote,initial_max_stream_data_uni,initial_max_streams_bidi,initial_max_streams_uni,ack_delay_exponent,max_ack_delay,disable_active_migration,active_connection_id_limit,initial_source_connection_id,version_information version=QUIC v1|
+# 10.1.1.10:49155 10.2.15.3:50051
+flow|http2|http2.connection=error http2.error=COMPRESSION_ERROR http2.frame=DATA,HEADERS,SETTINGS,GOAWAY,WINDOW_UPDATE http2.reason=bad index http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
+http2|GET /late||unanswered||
+http2|GET /|200|ok|responseType=text/html server=bench|-:200:20cf3bf2a752e844ce2db98a159617ccad0583a054d7e5dd771557b3295e3751
+# 10.1.1.110:49154 10.2.29.1:5683
+coap|GET /lights/1|4.29 Too Many Requests|error|option=Uri-Path,Max-Age|
+coap|GET /lights/1|5.00 Internal Server Error|error|option=Uri-Path|
+flow|coap|
+# 10.1.1.110:49155 10.2.3.1:53
+dns|AFSDB cell.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|HINFO host.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|MX example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|RP host.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|SOA example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|TXT example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+flow|dns|
+# 10.1.1.112:49152 10.2.18.3:6379
+flow|redis|
+redis|EXISTS ready|1|ok|type=integer|
+redis|PING|PONG|ok|type=simple-string|
+# 10.1.1.112:49160 10.2.10.4:445
+flow|smb|smb.command=CANCEL
+smb|CHANGE_NOTIFY|ERR (0xc0000120)|error|async=pending,cancelled|
+smb|CHANGE_NOTIFY|OK (0x00000000)|ok|async=pending|
+smb|CLOSE|OK (0x00000000)|ok||
+smb|CREATE|OK (0x00000000)|ok|create=open,directory|
+smb|LOGOFF|OK (0x00000000)|ok||
+smb|NEGOTIATE|OK (0x00000000)|ok|context=preauth,encryption,compression,netname,signing serverName=files.example.test|
+smb|SESSION_SETUP EXAMPLE\alice|OK (0x00000000)|ok|login=ntlm signing=aes-gmac|
+smb|SESSION_SETUP|OK (0xc0000016)|ok||
+smb|TREE_CONNECT \\files.example.test\Documents|OK (0x00000000)|ok|share=disk signing=aes-gmac|
+smb|TREE_DISCONNECT|OK (0x00000000)|ok||
+# 10.1.1.113:49164 10.2.23.2:514
+flow|syslog|
+syslog|kern.emerg web1 kernel||ok|format=bsd tag=plain|
+syslog|user.notice web1 alice||ok|format=bsd process=1741 tag=pid|
+# 10.1.1.116:49154 10.2.27.3:179
+bgp|OPEN AS65001 10.255.0.1|OPEN AS65002 10.255.0.2|ok|capability=Multiprotocol Extensions,Route Refresh,Four-Octet AS,Extended Next Hop Encoding family=ipv4-unicast holdTime=60|
+bgp|UPDATE +1 -0||ok|attribute=ORIGIN,AS_PATH,MP_REACH_NLRI family=ipv4-unicast origin=IGP path=AS_SEQUENCE 65001 64500 route=192.0.2.0/24 update=ipv6-next-hop|
+flow|bgp|
+# 10.1.1.117:49160 10.2.27.3:179
+bgp|OPEN AS65001 10.255.0.1|OPEN AS65002 10.255.0.2|ok|holdTime=60|
+bgp|UPDATE +1 -0||ok|attribute=ORIGIN,AS_PATH,NEXT_HOP,AGGREGATOR,AS4_PATH,AS4_AGGREGATOR family=ipv4-unicast nextHop=10.255.0.1 origin=IGP path=AS_SEQUENCE 65001 23456 route=100.64.0.0/24|
+flow|bgp|
+# 10.1.1.118:49155 10.2.21.3:123
+flow|ntp|
+ntp|client v4|stratum 1 GOES|ok|leap=none mode=client,server stratum=primary|
+ntp|client v4|stratum 1 GPS|ok|leap=none mode=client,server stratum=primary|
+# 10.1.1.118:49159 10.2.27.4:179
+bgp|OPEN AS65001 10.255.0.1|OPEN AS65002 10.255.0.2|ok|capability=Multiprotocol Extensions,Route Refresh,Four-Octet AS family=ipv4-unicast holdTime=60|
+bgp|UPDATE +3 -0||ok|attribute=ORIGIN,AS_PATH,NEXT_HOP family=ipv4-unicast nextHop=10.255.0.1 origin=IGP path=AS_SEQUENCE 65001 64500 route=100.64.0.0/24,100.64.2.0/24,100.64.4.0/24|
+flow|bgp|
+# 10.1.1.11:49157 10.2.20.4:5432
+flow|pgsql|pgsql.message=StartupMessage,Password,Bind,Close,Describe,Execute,Parse,Sync,Terminate,ParseComplete,BindComplete,CloseComplete,CommandComplete,DataRow,BackendKeyData,Authentication,ParameterStatus,RowDescription,ReadyForQuery,ParameterDescription pgsql.state=idle
+pgsql|LOGIN|OK|ok|client=bench login=md5|
+pgsql|SELECT id, item FROM orders WHERE id = $1|ParseComplete|ok||
+pgsql|SELECT id, item FROM orders WHERE id = $1|SELECT 1|ok|format=binary result=SELECT 1 type=int8,text|
+pgsql|SELECT id, item FROM orders WHERE id = $1|SELECT 1|ok|format=binary result=SELECT 1 type=int8,text|
+# 10.1.1.121:49160 10.2.24.3:5060
+flow|sip|
+sip|INVITE sip:bob@example.test|422 Session Interval Too Small|error|content=application/sdp header=Contact,Supported,Session-Expires,Content-Type,Min-SE media=audio sdp=request,dtmf|
+sip|REGISTER sip:bob@example.test|423 Interval Too Brief|error|contact=sip:alice@10.1.1.121:5060 header=Contact,Expires,Min-Expires registration=bindings|
+# 10.1.1.124:49153 10.2.21.4:123
+flow|ntp|
+ntp|client v4|kiss DENY|error|leap=unsynchronized mode=client,server|
+ntp|client v4|kiss DROP|error|leap=unsynchronized mode=client,server|
+# 10.1.1.124:49163 10.2.22.4:514
+flow|syslog|
+syslog|auth.crit web1.example.test su||ok|format=ietf process=6656 text=utf-8 time=utc,fraction|
+syslog|local0.info web1.example.test app||ok|format=ietf process=4964 time=offset|
+# 10.1.1.125:49155 10.2.23.1:514
+flow|syslog|
+syslog|local0.warning fw1 CEF||ok|content=cef format=bsd tag=plain|
+syslog|local4.info fw1 %ASA-6-302013||ok|content=cisco format=bsd tag=plain time=year|
+# 10.1.1.126:49152 10.2.29.2:5683
+coap|GET /config|2.05 Content|ok|format=application/xml option=Uri-Path,Accept,Content-Format,Max-Age|
+coap|GET /time|2.05 Content|ok|format=text/plain; charset=utf-8 option=Uri-Path,Content-Format|
+flow|coap|
+# 10.1.1.126:49154 10.2.19.3:3306
+flow|mysql|mysql.command=QUIT
+mysql|CHANGE_USER app|OK|ok|command=CHANGE_USER login=switch,mysql_native_password|
+mysql|LOGIN|OK|ok|login=mysql_native_password|
+# 10.1.1.127:49156 10.2.21.3:123
+flow|ntp|
+ntp|control REQNONCE|26 bytes|ok||
+ntp|control UNSETTRAP|0 bytes|ok|auth=key 9, 20 bytes|
+# 10.1.1.130:49155 10.2.18.2:6379
+flow|redis|
+redis|ACL SETUSER bob on >*** ~app:* +@read|OK|ok|type=simple-string|
+redis|ACL WHOAMI|alice|ok|type=bulk-string|
+redis|AUTH alice ***|OK|ok|type=simple-string|
+redis|AUTH bob ***|OK|ok|type=simple-string|
+redis|RESET|RESET|ok|type=simple-string|
+redis|SET app:1 x|NOPERM User bob has no permissions to run the 'set' command|error|type=error|
+# 10.1.1.136:49156 10.2.1.2:80
+flow|http|
+http|DELETE /item/36742|405 Method Not Allowed|error|server=bench/1.0|-:23:7c7af08ef386f9eaa2b296dc9909dc685f3338bc1113942444148ba7806fe1fc
+http|GET /item/62430|410 Gone|error|server=bench/1.0|-:9:3fda6041bba1a6b15572858169cb7da2ee704847fdeb35a6c9d6b2c0b90e3f04
+http|GET /item/987|406 Not Acceptable|error|server=bench/1.0|-:19:47392aef258ff9aeca44eef6e6e621b6971c287c56d14dec0d398a7f107a6d20
+http|POST /item/92825|413 Content Too Large|error|server=bench/1.0|-:12:3a37782e8974c48eebf2a0517c866ad15641c53b3d31993188796b56aeb79624,-:22:1336e8006036371f26e7f4295fdc3302d1c90474d896d982c189b3bef71e6d99
+http|PUT /item/33489|409 Conflict|error|server=bench/1.0|-:12:3a37782e8974c48eebf2a0517c866ad15641c53b3d31993188796b56aeb79624,-:13:b5250d764721aa67681630221c6398cdaecb4cc961bf39d4b84764036242a3d8
+http|PUT /item/79266|412 Precondition Failed|error|conditional=if-match server=bench/1.0|-:12:3a37782e8974c48eebf2a0517c866ad15641c53b3d31993188796b56aeb79624,-:24:fbfcd52030566688cf3ed62b2f9c1a16ee2a64f6ee9c14603542b21973849a36
+# 10.1.1.139:49152 10.2.25.2:5060
+flow|sip|
+sip|BYE sip:bob@example.test|200 OK|ok||
+sip|BYE sip:bob@example.test|200 OK|ok||
+sip|INVITE sip:bob@example.test|200 OK|ok|code=100,180 content=application/sdp header=Contact,Subject,Priority,Organization,Call-Info,Accept,Accept-Encoding,Accept-Language,Reply-To,In-Reply-To,Content-Language,Content-Encoding,Content-Disposition,Timestamp,Geolocation,Content-Type,Alert-Info media=audio sdp=request,dtmf,response|
+sip|INVITE sip:bob@example.test|200 OK|ok|code=100,180 content=application/sdp header=Contact,Subject,Supported,Content-Type media=audio sdp=request,dtmf,response|
+# 10.1.1.141:49156 10.2.22.3:514
+flow|syslog|
+syslog|local4.notice web1.example.test evntslog||ok|data=exampleSDID@32473 format=ietf process=3833 text=utf-8 time=utc,fraction|
+syslog|local4.notice web1.example.test evntslog||ok|data=exampleSDID@32473,examplePriority@32473 format=ietf process=12183 text=none time=utc,fraction|
+# 10.1.1.142:49154 10.2.4.4:443
+flow|http2|http2.frame=DATA,HEADERS,SETTINGS tls.handshake=new-session-ticket
+http2|POST /item/76008|200|ok||-:495:35893399ee5afd5add31fcf7346a17c8eea4f24c3dbd4c42917f9f0f00c2c114,-:2128:6731621643895b7eb122d592fc0d45f9d965fc2813a142138accbc1ceb166f48
+tls|host-143.example.test|TLS 1.3, TLS_AES_128_GCM_SHA256|ok|exchange=psk-ecdhe extension=grease,server_name,extended_master_secret,renegotiation_info,supported_groups,ec_point_formats,session_ticket,alpn,status_request,signature_algorithms,signed_certificate_timestamp,key_share,psk_key_exchange_modes,supported_versions,compress_certificate,encrypted_client_hello,pre_shared_key group=x25519 handshake=resume.psk serverExtension=supported_versions,key_share,pre_shared_key,server_name,alpn|
+# 10.1.1.142:49163 10.2.22.3:514
+flow|syslog|
+syslog|local0.err web1.example.test app||ok|data=query@32473 format=ietf process=8149 time=utc,fraction|
+syslog|local4.alert web1.example.test snmpd||ok|data=alarm format=ietf process=8012 time=utc,fraction|
+# 10.1.1.143:49154 10.2.22.4:514
+flow|syslog|
+syslog|local0.info web1.example.test api||ok|content=json format=ietf process=5054 time=utc,fraction|
+syslog|local0.warning ids1 LEEF||ok|content=leef format=bsd tag=plain|
+# 10.1.1.148:49155 10.2.18.1:6379
+flow|redis|redis.message=message,pmessage redis.type=array,bulk-string
+redis|PSUBSCRIBE alert.*|[3 items]|ok|type=array,integer,bulk-string|
+redis|PUNSUBSCRIBE alert.*|[3 items]|ok|type=array,integer,bulk-string|
+redis|SUBSCRIBE news|[3 items]|ok|type=array,integer,bulk-string|
+redis|UNSUBSCRIBE news|[3 items]|ok|type=array,integer,bulk-string|
+# 10.1.1.149:49156 10.2.7.3:143
+flow|imap|imap.untagged=OK
+imap|FETCH 1 BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)]|OK Done|ok|content=text/plain fetch=headers from=carol@example.net subject=Status untagged=FETCH|
+imap|FETCH 1 BODY.PEEK[TEXT]<0.20>|OK Done|ok|fetch=partial untagged=FETCH|
+imap|LOGIN alice ***|OK [CAPABILITY IMAP4rev2] Logged in|ok|code=CAPABILITY|
+imap|LOGOUT|OK Done|ok|untagged=BYE|
+imap|SELECT INBOX|OK [READ-WRITE] Done|ok|code=PERMANENTFLAGS,UIDVALIDITY,UIDNEXT,READ-WRITE untagged=FLAGS,EXISTS,RECENT,OK|
+# 10.1.1.149:49161 10.2.3.3:53
+dns|A broken.example.test|SERVFAIL, 0 answer(s)|error|edns=size 1232,error 6 bad signature flags=RD CD,RD RA CD|
+dns|A missing8197.example.test|NXDOMAIN, 0 answer(s)|error|authority=SOA edns=size 1232 flags=RD,RD RA|
+dns|A old.example.test|FORMERR, 0 answer(s)|error|edns=size 1232 flags=RD,RD RA|
+dns|A outside.example|REFUSED, 0 answer(s)|error|edns=size 1232 flags=RD,RD RA|
+dns|AAAA ipv4only.example.test|NOERROR, 0 answer(s)|ok|authority=SOA edns=size 1232 flags=RD,RD RA|
+flow|dns|
+# 10.1.1.14:49156 10.2.11.2:389
+flow|ldap|ldap.operation=UNBIND
+ldap|BIND CN=Alice,OU=Staff,DC=example,DC=test|error(53: Unauthenticated bind is not allowed)|error|auth=unauthenticated|
+# 10.1.1.150:49154 10.2.18.4:6379
+flow|redis|
+redis|APPEND log line|4|ok|type=integer|
+redis|DECR a|15|ok|type=integer|
+redis|DECRBY a 5|10|ok|type=integer|
+redis|GETDEL a|10.5|ok|type=bulk-string|
+redis|GETEX a EX 60|10.5|ok|type=bulk-string|
+redis|GETRANGE log 0 1|li|ok|type=bulk-string|
+redis|GETSET a 5|1|ok|type=bulk-string|
+redis|INCR a|6|ok|type=integer|
+redis|INCRBY a 10|16|ok|type=integer|
+redis|INCRBYFLOAT a 0.5|10.5|ok|type=bulk-string|
+redis|LCS log log LEN|4|ok|type=integer|
+redis|MSET a 1 b 2|OK|ok|type=simple-string|
+redis|MSETNX a 1 c 3|0|ok|type=integer|
+redis|PSETEX tick 500 1|OK|ok|type=simple-string|
+redis|SETNX lock worker-1|1|ok|type=integer|
+redis|SETRANGE log 0 L|4|ok|type=integer|
+redis|STRLEN log|4|ok|type=integer|
+# 10.1.1.15:49154 10.2.3.1:53
+dns|CAA example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|EUI48 device.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|EUI64 device.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|TYPE65280 private.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|URI _http._tcp.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+flow|dns|
+# 10.1.1.16:49152 10.2.23.1:514
+flow|syslog|
+syslog|lpr.err web1 cupsd||ok|format=bsd process=5237 tag=pid|
+syslog|news.info web1 innd||ok|format=bsd process=15914 tag=pid|
+# 10.1.1.16:49156 10.2.29.4:5683
+coap|PUT /lights/1|4.12 Precondition Failed|error|format=text/plain; charset=utf-8 option=If-Match,Uri-Path,Content-Format|
+coap|PUT /lights/1|4.13 Request Entity Too Large|error|format=application/octet-stream option=Uri-Path,Content-Format,Size1|
+flow|coap|
+# 10.1.1.16:49160 10.2.2.2:53
+dns|CDNSKEY example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|CDS example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+flow|dns|
+# 10.1.1.18:49152 10.2.12.4:88
+flow|krb5|
+krb5|AS-REQ alice@EXAMPLE.TEST|KRB-ERROR(23: Password has expired)|error|name=principal,service-instance offeredEtype=18,17,23 option=forwardable,renewable,canonicalize padata=pac-request|
+krb5|AS-REQ alice@EXAMPLE.TEST|KRB-ERROR(24)|error|name=principal,service-instance offeredEtype=18,17,23 option=forwardable,renewable,canonicalize padata=pac-request,enc-timestamp|
+# 10.1.1.19:49153 10.2.27.4:179
+bgp|OPEN AS65001 10.255.0.1|OPEN AS65002 10.255.0.2|ok|capability=Multiprotocol Extensions,Route Refresh,Four-Octet AS,ADD-PATH family=ipv4-unicast holdTime=60|
+bgp|UPDATE +1 -0||ok|attribute=ORIGIN,AS_PATH,NEXT_HOP family=ipv4-unicast nextHop=10.255.0.1 origin=IGP path=AS_SEQUENCE 65001 64501 route=192.0.2.0/24 update=path-identifier|
+bgp|UPDATE +1 -0||ok|attribute=ORIGIN,AS_PATH,NEXT_HOP family=ipv4-unicast nextHop=10.255.0.1 origin=IGP path=AS_SEQUENCE 65001 64502 route=192.0.2.0/24 update=path-identifier|
+flow|bgp|
+# 10.1.1.19:49154 10.2.21.3:123
+flow|ntp|
+ntp|client v4|stratum 2 198.51.100.135|ok|leap=insert mode=client,server stratum=secondary|
+ntp|client v4|stratum 2 198.51.100.143|ok|leap=delete mode=client,server stratum=secondary|
+# 10.1.1.1:49170 10.2.24.3:5060
+flow|sip|
+sip|INFO sip:bob@example.test|469 Bad Info Package|error||
+sip|MESSAGE sip:bob@example.test|470 Consent Needed|error||
+# 10.1.1.20:49152 10.2.28.1:502
+flow|modbus|
+modbus|DIAGNOSTICS unit 255|OK|ok|diagnostic=Return Server Busy Count|
+modbus|DIAGNOSTICS unit 255|OK|ok|diagnostic=Return Server NAK Count|
+# 10.1.1.20:49153 10.2.24.3:5060
+flow|sip|
+sip|INVITE sip:bob@example.test|430 Flow Failed|error|content=application/sdp header=Contact,Content-Type media=audio sdp=request,dtmf|
+sip|REFER sip:bob@example.test|429 Provide Referrer Identity|error|header=Contact,Refer-To|
+# 10.1.1.21:49153 10.2.7.3:143
+flow|imap|imap.untagged=OK
+imap|ENABLE CONDSTORE QRESYNC UTF8=ACCEPT|OK Done|ok|enabled=CONDSTORE,QRESYNC,UTF8=ACCEPT untagged=ENABLED|
+imap|FETCH 1:3 (FLAGS) (CHANGEDSINCE 98)|OK Done|ok|fetch=flags,modseq untagged=FETCH|
+imap|ID ("name" "Bench")|OK Done|ok|untagged=ID|
+imap|LOGIN alice ***|OK [CAPABILITY IMAP4rev2] Logged in|ok|code=CAPABILITY|
+imap|LOGOUT|OK Done|ok|untagged=BYE|
+imap|SELECT INBOX (QRESYNC (1700000000 90 1:3))|OK [READ-WRITE] Done|ok|code=HIGHESTMODSEQ,READ-WRITE fetch=flags,modseq untagged=EXISTS,OK,VANISHED,FETCH|
+# 10.1.1.21:49161 10.2.24.2:5060
+flow|sip|
+sip|REGISTER sip:example.test|200 OK|ok|header=Contact registration=query|
+sip|REGISTER sip:example.test|200 OK|ok|header=Contact,Expires registration=removal|
+# 10.1.1.23:49157 10.2.24.3:5060
+flow|sip|
+sip|REGISTER sip:example.test|200 OK|ok|auth=SHA-256 contact=sip:alice@10.1.1.23:5060 header=Contact,Authorization,Authentication-Info registration=bindings|
+sip|REGISTER sip:example.test|401 Unauthorized|error|contact=sip:alice@10.1.1.23:5060 header=Contact,WWW-Authenticate registration=bindings|
+sip|REGISTER sip:example.test|401 Unauthorized|error|contact=sip:alice@10.1.1.23:5060 header=Contact,WWW-Authenticate registration=bindings|
+sip|REGISTER sip:example.test|403 Forbidden|error|auth=MD5 contact=sip:alice@10.1.1.23:5060 header=Contact,Authorization registration=bindings|
+# 10.1.1.24:49157 10.2.21.3:123
+flow|ntp|
+ntp|client v1|stratum 2 198.51.100.146|ok|leap=none mode=client,server stratum=secondary|
+ntp|client v2|stratum 2 198.51.100.37|ok|leap=none mode=client,server stratum=secondary|
+# 10.1.1.25:49153 10.2.14.4:49
+flow|tacacs|
+tacacs|authorization alice|pass-add|ok|method=shell status=pass-add|
+# 10.1.1.26:49152 10.2.21.1:123
+flow|ntp|
+ntp|client v4|stratum 1 LORC|ok|leap=none mode=client,server stratum=primary|
+ntp|client v4|stratum 1 TDF|ok|leap=none mode=client,server stratum=primary|
+# 10.1.1.26:49160 10.2.8.2:110
+flow|pop3|
+pop3|AUTH CRAM-MD5|+OK Logged in|ok||
+pop3|DELE 1|+OK Marked for deletion|ok||
+pop3|DELE 2|+OK Marked for deletion|ok||
+pop3|LIST|+OK 2 messages|ok||
+pop3|QUIT|+OK Bye|ok||
+pop3|RETR 1|+OK 612 octets|ok|content=multipart/report,text/plain,message/delivery-status from=alice@example.test messageID=630520@example.test subject=Undelivered Mail Returned to Sender to=bob@example.net|-:612:87568e8e9eae8dbb1c2563da01a1c41f2da16c0556cd600dea948f2dbf53eaac
+pop3|RETR 2|+OK 618 octets|ok|content=multipart/alternative,text/plain,text/calendar from=alice@example.test messageID=789069@example.test subject=Status 789069 to=bob@example.net|-:618:f0b8e7ab66db8a48d9f6ba22a26e5cec9953e510c80c5763f7b959324260df25
+pop3|STAT|+OK 2 1230|ok||
+pop3|UIDL|+OK|ok||
+# 10.1.1.27:49153 10.2.18.2:6379
+flow|redis|
+redis|LINDEX jobs 0|job-2|ok|type=bulk-string|
+redis|LINSERT jobs BEFORE job-1 job-3|4|ok|type=integer|
+redis|LLEN jobs|3|ok|type=integer|
+redis|LMOVE jobs active LEFT RIGHT|job-4|ok|type=bulk-string|
+redis|LPOP jobs|job-1|ok|type=bulk-string|
+redis|LPOS jobs job-1|1|ok|type=integer|
+redis|LPUSH jobs job-1 job-2|2|ok|type=integer|
+redis|LRANGE jobs 0 -1|[3 items]|ok|type=array,bulk-string|
+redis|LREM jobs 1 job-3|1|ok|type=integer|
+redis|LSET jobs 0 job-4|OK|ok|type=simple-string|
+redis|LTRIM jobs 0 9|OK|ok|type=simple-string|
+redis|RPOP jobs|(nil)|ok|type=null-bulk-string|
+redis|RPOP jobs|job-0|ok|type=bulk-string|
+redis|RPUSH jobs job-0|3|ok|type=integer|
+# 10.1.1.29:49152 10.2.7.1:143
+flow|imap|imap.untagged=OK
+imap|CHECK|OK Done|ok||
+imap|EXAMINE Archive|OK [READ-ONLY] Done|ok|code=PERMANENTFLAGS,UIDVALIDITY,UIDNEXT,READ-ONLY untagged=FLAGS,EXISTS,RECENT,OK|
+imap|LOGIN alice ***|OK [CAPABILITY IMAP4rev2] Logged in|ok|code=CAPABILITY|
+imap|LOGOUT|OK Done|ok|untagged=BYE|
+imap|NOOP|OK Done|ok|untagged=EXISTS|
+imap|UNSELECT|OK Done|ok||
+# 10.1.1.2:49152 10.2.8.1:110
+flow|pop3|
+pop3|LANG de|+OK de Sprache geändert|ok||
+pop3|LANG|+OK Languages follow|ok||
+pop3|PASS ***|+OK Logged in|ok||
+pop3|QUIT|+OK Bye|ok||
+pop3|USER alice|+OK|ok||
+pop3|UTF8|+OK UTF8 enabled|ok||
+# 10.1.1.30:49152 10.2.29.1:5683
+coap|PUT /lights/1|2.04 Changed|ok|format=application/json option=Uri-Path,Content-Format|
+coap|PUT /rules/8|2.01 Created|ok|format=application/cbor option=If-None-Match,Uri-Path,Content-Format|
+flow|coap|
+# 10.1.1.31:49161 10.2.23.1:514
+flow|syslog|
+syslog|auth.crit web1.example.test su||ok|format=ietf process=800 text=utf-8 time=utc,fraction|
+syslog|local0.info web1.example.test app||ok|format=ietf process=16326 time=offset|
+# 10.1.1.32:49152 10.2.18.2:6379
+flow|redis|
+redis|AUTH ***|WRONGPASS invalid username-password pair or user is disabled.|error|type=error|
+redis|GET user:1|NOAUTH Authentication required.|error|type=error|
+# 10.1.1.32:49155 10.2.8.4:110
+flow|pop3|
+pop3|PASS ***|-ERR [AUTH] Authentication failed|error|code=AUTH|
+pop3|QUIT|+OK Bye|ok||
+pop3|USER alice|+OK|ok||
+# 10.1.1.33:49152 10.2.27.2:179
+bgp|OPEN AS65001 10.255.0.1|OPEN AS65002 10.255.0.2|ok|capability=Multiprotocol Extensions,Route Refresh,Four-Octet AS family=ipv4-unicast holdTime=60|
+bgp|UPDATE +1 -0||ok|attribute=ORIGIN,AS_PATH,NEXT_HOP,LOCAL_PREF family=ipv4-unicast nextHop=10.255.0.1 origin=IGP path=AS_CONFED_SEQUENCE 65001 65010,AS_CONFED_SET 65011 65012 route=192.0.2.0/24|
+flow|bgp|
+# 10.1.1.35:49152 10.2.5.2:22
+flow|ssh-forward|ssh.disconnect=by-application ssh.disconnectText=disconnected by user ssh.request=tcpip-forward,cancel-tcpip-forward
+ssh-auth|none bench|failure|error|method=none remaining=publickey,password,keyboard-interactive user=bench|
+ssh-auth|publickey bench|success|ok|key=SHA256:4pv4iqlWXkkdtfOWycQs+BEbAlXrmWlDAOC9oGckrsk keyAlgorithm=ssh-ed25519 method=publickey user=bench|
+ssh-auth|publickey-query bench|accepted|ok|key=SHA256:4pv4iqlWXkkdtfOWycQs+BEbAlXrmWlDAOC9oGckrsk keyAlgorithm=ssh-ed25519 method=publickey-query user=bench|
+ssh-channel|forwarded-tcpip *:40022|closed|ok|openedBy=server originator=198.51.100.7:50100|
+ssh-forward|cancel-tcpip-forward *:40022|OK|ok||
+ssh-forward|tcpip-forward *:0|port 40022|ok||
+ssh|SSH-2.0-OpenSSH_9.9|SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5|ok|cipher=aes128-gcm@openssh.com kex=curve25519-sha256 kexOption=strict|
+# 10.1.1.35:49154 10.2.10.1:445
+flow|smb|
+smb|CREATE archive|ERR (0xc00000ba)|error|create=open|
+smb|CREATE a|ERR (0xc000000d)|error|create=open|
+smb|CREATE gone.txt|ERR (0xc0000056)|error|create=open|
+smb|CREATE missing.txt|ERR (0xc0000034)|error|create=open|
+smb|CREATE none\missing.txt|ERR (0xc000003a)|error|create=open|
+smb|CREATE open.docx|ERR (0xc0000043)|error|create=open|
+smb|CREATE report.txt|ERR (0xc0000035)|error|create=new|
+smb|CREATE secret.docx|ERR (0xc0000022)|error|create=open|
+smb|LOGOFF|OK (0x00000000)|ok||
+smb|NEGOTIATE|OK (0x00000000)|ok|context=preauth,encryption,compression,netname,signing serverName=files.example.test|
+smb|SESSION_SETUP EXAMPLE\alice|OK (0x00000000)|ok|login=ntlm signing=aes-gmac|
+smb|SESSION_SETUP|OK (0xc0000016)|ok||
+smb|TREE_CONNECT \\files.example.test\Documents|OK (0x00000000)|ok|share=disk signing=aes-gmac|
+smb|TREE_DISCONNECT|OK (0x00000000)|ok||
+# 10.1.1.35:49159 10.2.28.3:502
+flow|modbus|
+modbus|READ_FIFO_QUEUE unit 255|OK|ok|address=1246|
+modbus|READ_WRITE_MULTIPLE_REGISTERS unit 255|OK|ok|address=3+5,14+17|
+# 10.1.1.3:49153 10.2.20.3:5432
+flow|pgsql|pgsql.message=StartupMessage,SASLInitialResponse,SASLResponse,Query,Terminate,CopyDone,CopyData,CommandComplete,BackendKeyData,Authentication,ParameterStatus,CopyBothResponse,ReadyForQuery pgsql.replication=start,data,keepalive,status pgsql.state=idle
+pgsql|LOGIN|OK|ok|client=bench login=scram-sha-256 replication=true|
+pgsql|START_REPLICATION SLOT "r1" 0/3000000|COPY 0|ok|copy=both result=COPY 0|
+# 10.1.1.3:49158 10.2.25.2:5060
+flow|sip|
+sip|MESSAGE sip:bob@example.test|200 OK|ok|content=text/plain header=Content-Type|
+sip|REGISTER sip:ims.example.test|200 OK|ok|contact=sip:alice@10.1.1.3:5060 header=Contact,Path,Require,Security-Client,Service-Route,P-Associated-URI registration=bindings|
+# 10.1.1.40:49153 10.2.21.4:123
+flow|ntp|
+ntp|control SAVECONFIG|error prohibited|error|auth=key 9, 20 bytes|
+ntp|control WRITEVAR|error value|error|auth=key 9, 20 bytes|
+# 10.1.1.41:49152 10.2.13.2:88
+flow|krb5|
+krb5|AS-REQ alice@EXAMPLE.TEST|KRB-ERROR(12)|error|name=principal,service-instance offeredEtype=18,17,23 option=forwardable,renewable,canonicalize padata=pac-request|
+krb5|TGS-REQ EXAMPLE.TEST|KRB-ERROR(7)|error|name=service-instance offeredEtype=18,17,23 option=forwardable,renewable,canonicalize padata=pa-tgs-req,pac-options|
+# 10.1.1.41:49153 10.2.1.3:80
+flow|http|
+http|GET /asset/63922|304 Not Modified|ok|conditional=if-modified-since server=bench/1.0|
+http|GET /item/13466|404 Not Found|error|server=bench/1.0|-:14:5099d27284c2257d2983450585cbd4bede6475519755508047e213d985cbc7c9
+http|GET /item/24340|400 Bad Request|error|server=bench/1.0|-:16:8fd2c9bb68f9710b360b8e5ff67e8cd055c795847545700bda9e1e2bb4f21dc9
+http|GET /item/55120|403 Forbidden|error|server=bench/1.0|-:14:0db80e4ae35fcf307507f9ced66fe9ccb3147c1ea12a60ea034092e6aa3ebf40
+http|GET /item/76682|402 Payment Required|error|server=bench/1.0|-:21:38cecbb2d69bf500a858352901881938e59a8c44e95ba480eb76a40d2811f80e
+# 10.1.1.42:49152 10.2.21.2:123
+flow|ntp|
+ntp|control SETTRAP|0 bytes|ok|auth=key 9, 20 bytes|
+ntp|control WRITECLOCK|0 bytes|ok|auth=key 9, 20 bytes|
+# 10.1.1.42:49155 10.2.23.4:514
+flow|syslog|
+syslog|audit.alert web1 auditd||ok|format=bsd process=1761 tag=pid|
+syslog|ntp.info web1 ntpd||ok|format=bsd process=7057 tag=pid|
+# 10.1.1.42:49173 10.2.23.2:514
+flow|syslog|
+syslog|local0.err web1.example.test app||ok|data=query@32473 format=ietf process=3391 time=utc,fraction|
+syslog|local4.alert web1.example.test snmpd||ok|data=alarm format=ietf process=29793 time=utc,fraction|
+# 10.1.1.43:49153 10.2.7.4:143
+flow|imap|imap.untagged=OK
+imap|CLOSE|OK Done|ok||
+imap|COPY 1 Missing|NO [TRYCREATE] No such mailbox|error|code=TRYCREATE|
+imap|EXPUNGE|OK Done|ok|untagged=EXPUNGE|
+imap|LOGIN alice ***|OK [CAPABILITY IMAP4rev2] Logged in|ok|code=CAPABILITY|
+imap|LOGOUT|OK Done|ok|untagged=BYE|
+imap|SEARCH RETURN (COUNT) ALL|OK Done|ok|untagged=ESEARCH|
+imap|SEARCH UNSEEN|OK Done|ok|untagged=SEARCH|
+imap|SELECT INBOX|OK [READ-WRITE] Done|ok|code=PERMANENTFLAGS,UIDVALIDITY,UIDNEXT,READ-WRITE untagged=FLAGS,EXISTS,RECENT,OK|
+imap|STORE 1 +FLAGS (\Deleted)|OK Done|ok|fetch=flags untagged=FETCH|
+imap|STORE 1 +FLAGS (\Flagged)|OK Done|ok|fetch=flags untagged=FETCH|
+imap|UID COPY 1 Archive|OK [COPYUID 1700000001 1 9] Done|ok|code=COPYUID|
+imap|UID MOVE 2 Trash|OK Done|ok|code=COPYUID untagged=OK,EXPUNGE|
+# 10.1.1.43:49155 10.2.19.4:3306
+flow|mysql|mysql.command=QUIT
+mysql|DEBUG|OK|ok|command=DEBUG|
+mysql|INIT_DB stock|OK|ok|command=INIT_DB|
+mysql|LOGIN|OK|ok|login=caching_sha2_password|
+mysql|PING|OK|ok|command=PING|
+mysql|PROCESS_KILL 77|OK|ok|command=PROCESS_KILL|
+mysql|RESET_CONNECTION|OK|ok|command=RESET_CONNECTION|
+mysql|SET autocommit = 1|OK|ok|command=QUERY state=autocommit=ON|
+mysql|SET_OPTION 0|OK|ok|command=SET_OPTION|
+mysql|STATISTICS|Uptime: 8042  Threads: 2  Questions: 911  Slow queries: 0|ok|command=STATISTICS|
+# 10.1.1.43:49163 10.2.24.3:5060
+flow|sip|
+sip|INVITE sip:bob@example.test|600 Busy Everywhere|error|code=100,181,182,199 content=application/sdp header=Contact,Content-Type,Reason media=audio sdp=request,dtmf|
+sip|SUBSCRIBE sip:bob@example.test|204 No Notification|ok|event=presence header=Contact,Event,Expires|
+# 10.1.1.45:49155 10.2.7.1:143
+flow|imap|imap.untagged=OK
+imap|AUTHENTICATE OAUTHBEARER ***|OK Logged in|ok|auth=initial-response|
+imap|LOGOUT|OK Done|ok|untagged=BYE|
+imap|SELECT INBOX|OK [READ-WRITE] Done|ok|code=PERMANENTFLAGS,UIDVALIDITY,UIDNEXT,READ-WRITE untagged=FLAGS,EXISTS,RECENT,OK|
+# 10.1.1.45:49156 10.2.15.2:50051
+flow|http2|http2.frame=DATA,HEADERS,SETTINGS,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
+http2|GET /lost||unanswered||
+http2|GET /|200|ok|responseType=text/html server=bench|-:100:9917c7f497a72a84f23eee01ae54c9454e9794d26f8535adcedee63e18a93403
+# 10.1.1.45:49167 10.2.25.2:5060
+flow|sip|
+sip|BYE sip:+15550100@example.test|200 OK|ok|header=Route hops=3|
+sip|BYE sip:bob@example.test|200 OK|ok||
+sip|INVITE sip:+15550100@example.test|200 OK|ok|code=100,180 content=application/sdp header=Contact,Record-Route,P-Asserted-Identity,Privacy,P-Charging-Vector,Diversion,History-Info,User-to-User,Content-Type hops=3 media=audio sdp=request,dtmf,response|
+sip|INVITE sip:bob@example.test|200 OK|ok|code=183 content=multipart/mixed,application/sdp,application/isup header=Contact,MIME-Version,Content-Type media=audio sdp=request,dtmf,response|
+# 10.1.1.48:49153 10.2.18.2:6379
+flow|redis|
+redis|BLMOVE jobs active LEFT RIGHT 5|job-10|ok|type=bulk-string|
+redis|BLPOP jobs 2|(nil)|ok|type=null-array|
+redis|BRPOP jobs 5|[2 items]|ok|type=array,bulk-string|
+redis|BZPOPMIN timers 5|[3 items]|ok|type=array,bulk-string|
+# 10.1.1.48:49156 10.2.29.3:5683
+coap|DELETE /lights/1|4.03 Forbidden|error|option=Uri-Path|
+coap|GET /lights/1|4.02 Bad Option|error|option=Uri-Host,Uri-Path|
+flow|coap|
+# 10.1.1.4:49152 10.2.18.1:6379
+flow|redis|
+redis|COPY user:3 user:4|1|ok|type=integer|
+redis|DEL user:3|1|ok|type=integer|
+redis|DUMP count|serialized-form|ok|type=bulk-string|
+redis|KEYS user:*|[2 items]|ok|type=array,bulk-string|
+redis|OBJECT ENCODING user:1|listpack|ok|type=bulk-string|
+redis|PERSIST user:1|1|ok|type=integer|
+redis|PEXPIRE user:1 60000|1|ok|type=integer|
+redis|RANDOMKEY|user:2|ok|type=bulk-string|
+redis|RENAME user:2 user:3|OK|ok|type=simple-string|
+redis|RESTORE copy 0 serialized-form|BUSYKEY Target key name already exists.|error|type=error|
+redis|RESTORE copy 0 serialized-form|OK|ok|type=simple-string|
+redis|SCAN 0 MATCH user:* COUNT 100|[2 items]|ok|type=array,bulk-string|
+redis|SCAN 17 MATCH user:* COUNT 100|[2 items]|ok|type=array,bulk-string|
+redis|SORT scores DESC|[3 items]|ok|type=array,bulk-string|
+redis|TOUCH user:3 user:4|2|ok|type=integer|
+redis|TTL user:1|-1|ok|type=integer|
+redis|TYPE user:1|hash|ok|type=simple-string|
+redis|UNLINK user:4 copy|2|ok|type=integer|
+redis|WAIT 1 100|1|ok|type=integer|
+# 10.1.1.4:49153 10.2.4.2:443
+flow|ssl|tls.alert=certificate_required tls.certificate=client-empty
+tls|host-178.example.test|TLS 1.3, TLS_AES_128_GCM_SHA256|ok|certificate=client-empty exchange=ecdhe extension=server_name,extended_master_secret,renegotiation_info,supported_groups,ec_point_formats,signature_algorithms,key_share,psk_key_exchange_modes,supported_versions group=x25519 handshake=full serverExtension=supported_versions,key_share,server_name|
+# 10.1.1.4:49160 10.2.23.4:514
+flow|syslog|
+syslog|daemon.info web1 systemd||ok|format=bsd process=9540 tag=pid|
+syslog|mail.info web1 postfix/smtpd||ok|format=bsd process=26299 tag=pid|
+# 10.1.1.51:49154 10.2.20.2:5432
+flow|pgsql|pgsql.message=StartupMessage,ErrorResponse
+pgsql|LOGIN|FATAL: sorry, too many clients already|error|client=bench error=53300|
+# 10.1.1.51:49156 10.2.21.2:123
+flow|ntp|
+ntp|client v4|stratum 2 198.51.100.176|ok|leap=none mode=client,server nts=unique-identifier,cookie,authenticator stratum=secondary|
+ntp|client v4|stratum 2 198.51.100.210|ok|extension=0x2005 leap=none mode=client,server stratum=secondary|
+# 10.1.1.52:49159 10.2.24.1:5060
+flow|sip|
+sip|OPTIONS sip:bob@example.test|200 OK|ok|header=Contact,Accept,Allow,Supported,Allow-Events|
+sip|REGISTER sip:example.test|200 OK|ok|auth=MD5 contact=sip:alice@10.1.1.52:5060 header=Contact,Supported,Authorization,Date registration=bindings|
+sip|REGISTER sip:example.test|401 Unauthorized|error|contact=sip:alice@10.1.1.52:5060 header=Contact,Supported,WWW-Authenticate registration=bindings|
+# 10.1.1.55:49152 10.2.9.3:21
+flow|ftp|ftp.code=220
+ftp|APPE log.bin|226 Transfer complete|ok|preliminary=150|
+ftp|PASS ***|230 Logged in|ok||
+ftp|PASV|227 Entering Passive Mode (10,2,9,3,203,73)|ok||
+ftp|PASV|227 Entering Passive Mode (10,2,9,3,217,99)|ok||
+ftp|QUIT|221 Goodbye|ok||
+ftp|REST 1000|350 Restarting at 1000|ok||
+ftp|RETR file.bin|226 Transfer complete|ok|preliminary=150|
+ftp|TYPE I|200 Type set to I|ok||
+ftp|USER alice|331 Password required|ok||
+# 10.1.1.55:49155 10.2.25.1:5060
+flow|sip|
+sip|INVITE sip:bob@example.test|600 Busy Everywhere|error|code=100,181,182,199 content=application/sdp header=Contact,Content-Type,Reason media=audio sdp=request,dtmf|
+sip|SUBSCRIBE sip:bob@example.test|204 No Notification|ok|event=presence header=Contact,Event,Expires|
+# 10.1.1.56:49158 10.2.2.1:53
+dns|CAA example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|EUI48 device.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|EUI64 device.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|URI _http._tcp.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+flow|dns|
+# 10.1.1.63:49152 10.2.15.3:50051
+flow|http2|http2.frame=DATA,HEADERS,SETTINGS,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
+http2|POST /bench.Echo/Chat|200|ok|grpc=stream grpcMessages=3 sent, 3 received grpcStatus=OK requestType=application/grpc responseType=application/grpc server=bench trailer=grpc-status,grpc-message|-:72:d5cafb6d4d4e32da5e29abae3ef60b13f68ff2c12604907cfa9337165cfb1812,-:109:3902623e4a94f6093c2b5306c03c0e67f472a2ab7e97121d03483820d7e88dbe
+http2|POST /bench.Echo/Get|200|ok|grpc=unary grpcMessages=1 sent, 1 received grpcStatus=OK requestType=application/grpc responseType=application/grpc server=bench trailer=grpc-status,grpc-message|-:35:46502524a088980613456260523977f4433c07c42d67cc66c7c0f8c7c601fa78,-:205:27deaf3d28ef65fa1df573e6fdffe544a6ea5ec8ab7e1b73af6bb88bf5373752
+# 10.1.1.64:49152 10.2.27.1:179
+bgp|End-of-RIB ipv4-unicast||ok||
+bgp|OPEN AS65001 10.255.0.1|OPEN AS65001 10.255.0.2|ok|capability=Multiprotocol Extensions,Route Refresh,Four-Octet AS family=ipv4-unicast holdTime=60|
+bgp|UPDATE +1 -0||ok|attribute=ORIGIN,AS_PATH,NEXT_HOP,LOCAL_PREF family=ipv4-unicast nextHop=10.255.0.1 origin=IGP path=empty route=10.20.0.0/16|
+bgp|UPDATE +1 -0||ok|attribute=ORIGIN,AS_PATH,NEXT_HOP,LOCAL_PREF,ORIGINATOR_ID,CLUSTER_LIST family=ipv4-unicast nextHop=10.255.0.1 origin=IGP path=AS_SEQUENCE 64500 route=198.51.100.0/24|
+flow|bgp|
+# 10.1.1.64:49153 10.2.15.1:50051
+flow|http2|http2.error=PROTOCOL_ERROR,INTERNAL_ERROR,STREAM_CLOSED,CONNECT_ERROR,HTTP_1_1_REQUIRED,FLOW_CONTROL_ERROR http2.frame=HEADERS,RST_STREAM,SETTINGS,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
+http2|CONNECT||error|error=CONNECT_ERROR|
+http2|GET /broken||error|error=INTERNAL_ERROR|
+http2|GET /late||error|error=STREAM_CLOSED|
+http2|GET /malformed||error|error=PROTOCOL_ERROR|
+http2|GET /old-login||error|error=HTTP_1_1_REQUIRED|
+http2|GET /window||error|error=FLOW_CONTROL_ERROR|
+# 10.1.1.65:49154 10.2.28.1:502
+flow|modbus|
+modbus|READ_FILE_RECORD unit 255|OK|ok|file=4:1,3:9|
+modbus|WRITE_FILE_RECORD unit 255|OK|ok|file=4:7|
+# 10.1.1.66:49154 10.2.3.2:53
+dns|DNSKEY example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|DS example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|NSEC a.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|RRSIG example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|SSHFP host.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+flow|dns|
+# 10.1.1.67:49153 10.2.15.2:50051
+flow|http2|http2.frame=DATA,HEADERS,SETTINGS,PING,WINDOW_UPDATE,ALTSVC,unknown,ORIGIN http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
+http2|GET /again|200|ok|responseType=text/html server=bench|-:100:9917c7f497a72a84f23eee01ae54c9454e9794d26f8535adcedee63e18a93403
+http2|GET /|200|ok|responseType=text/html server=bench|-:100:9917c7f497a72a84f23eee01ae54c9454e9794d26f8535adcedee63e18a93403
+# 10.1.1.67:49155 10.2.18.1:6379
+flow|redis|
+redis|ASKING|OK|ok|type=simple-string|
+redis|CLUSTER SLOTS|[1 items]|ok|type=array,integer,bulk-string|
+redis|GET user:1|MOVED 10778 10.0.0.6:6379|error|type=error|
+redis|GET user:2|ASK 6777 10.0.0.7:6379|error|type=error|
+redis|GET user:2|bob|ok|type=bulk-string|
+redis|GET user:3|CLUSTERDOWN The cluster is down|error|type=error|
+redis|MGET user:1 user:2|CROSSSLOT Keys in request don't hash to the same slot|error|type=error|
+redis|MGET {a}1 {a}2|TRYAGAIN Multiple keys request during rehashing of slot|error|type=error|
+redis|MIGRATE 10.0.0.6 6379 user:1 0 5000 AUTH ***|OK|ok|type=simple-string|
+redis|READONLY|OK|ok|type=simple-string|
+# 10.1.1.67:49156 10.2.10.4:445
+flow|smb|
+smb|CLOSE|OK (0x00000000)|ok||
+smb|CLOSE|OK (0x00000000)|ok||
+smb|CREATE archive|OK (0x00000000)|ok|create=open,directory,delete-on-close|
+smb|CREATE log.txt|OK (0x00000000)|ok|create=open|
+smb|IOCTL|ERR (0xc00000bb)|error|ioctl=set-reparse-point|
+smb|LOGOFF|OK (0x00000000)|ok||
+smb|NEGOTIATE|OK (0x00000000)|ok|context=preauth,encryption,compression,netname,signing serverName=files.example.test|
+smb|READ|ERR (0xc0000011)|error||
+smb|READ|ERR (0xc0000128)|error||
+smb|SESSION_SETUP EXAMPLE\alice|OK (0x00000000)|ok|login=ntlm signing=aes-gmac|
+smb|SESSION_SETUP|OK (0xc0000016)|ok||
+smb|SET_INFO|ERR (0xc0000101)|error|info=disposition|
+smb|TREE_CONNECT \\files.example.test\Documents|OK (0x00000000)|ok|share=disk signing=aes-gmac|
+smb|TREE_DISCONNECT|OK (0x00000000)|ok||
+smb|WRITE|ERR (0xc0000044)|error||
+smb|WRITE|ERR (0xc000007f)|error||
+# 10.1.1.6:49169 10.2.3.3:53
+dns|CERT host.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|DNAME old.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|KX host.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|LOC site.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|NAPTR sip.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|SRV _ldap._tcp.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+flow|dns|
+# 10.1.1.6:49170 10.2.20.4:5432
+flow|pgsql|pgsql.message=StartupMessage,Password,Query,Terminate,CommandComplete,DataRow,BackendKeyData,Authentication,ParameterStatus,RowDescription,ReadyForQuery pgsql.state=idle
+pgsql|LOGIN|OK|ok|client=bench login=md5|
+pgsql|SELECT * FROM samples|SELECT 2|ok|result=SELECT 2 type=bool,bytea,int8,int2,int4,text,json,xml,point,float4,float8,macaddr,inet,int4[],text[],bpchar,varchar,date,time,timestamp,timestamptz,interval,bit,numeric,uuid,jsonb,int4range|
+# 10.1.1.71:49152 10.2.19.3:3306
+flow|mysql|mysql.command=QUIT
+mysql|LOGIN|OK|ok|login=mysql_native_password|
+mysql|SELECT * FROM samples WHERE false|RESULTSET|ok|command=QUERY type=tiny,short,long,float,double,timestamp,longlong,int24,date,time,datetime,year,bit,json,newdecimal,blob,var_string,string,geometry|
+mysql|SELECT * FROM samples|RESULTSET|ok|command=QUERY rows=2 type=tiny,short,long,float,double,timestamp,longlong,int24,date,time,datetime,year,bit,json,newdecimal,blob,var_string,string,geometry|
+# 10.1.1.71:49153 10.2.10.1:445
+flow|smb|
+smb|CLOSE|OK (0x00000000)|ok|encryption=aes-128-ccm|reports\new.docx:685:cab53683bc6bf78c2747282d74dc6482846912705f6d14e44fb60494a115084e
+smb|CREATE reports\new.docx|OK (0x00000000)|ok|create=new encryption=aes-128-ccm|
+smb|FLUSH|OK (0x00000000)|ok|encryption=aes-128-ccm|
+smb|LOGOFF|OK (0x00000000)|ok|encryption=aes-128-ccm|
+smb|NEGOTIATE|OK (0x00000000)|ok||
+smb|SESSION_SETUP EXAMPLE\alice|OK (0x00000000)|ok|encryption=session login=ntlm signing=aes-cmac|
+smb|SESSION_SETUP|OK (0xc0000016)|ok||
+smb|SET_INFO|OK (0x00000000)|ok|encryption=aes-128-ccm info=end-of-file|
+smb|TREE_CONNECT \\files.example.test\Documents|OK (0x00000000)|ok|encryption=aes-128-ccm share=disk|
+smb|TREE_DISCONNECT|OK (0x00000000)|ok|encryption=aes-128-ccm|
+smb|WRITE|OK (0x00000000)|ok|encryption=aes-128-ccm|
+# 10.1.1.74:49152 10.2.1.3:80
+flow|http|
+http|GET /item/23217|421 Misdirected Request|error|server=bench/1.0|-:24:0097b68059b9fa112dce152a0f682e3987b00fbe56b7e68956b7350e1af36b5c
+http|GET /item/53307|416 Range Not Satisfiable|error|contentRange=bytes */5000 range=bytes=900000- server=bench/1.0|-:26:ebee4d0f9486b1c42b764f3dc574c764663eb81d34a296659c61c85f340fc8a0
+http|GET /item/76308|426 Upgrade Required|error|server=bench/1.0|-:21:70fc640c4f61e2b9ff21d6f6405bd51c416652e8d801e1955bd6d56ff70c7924
+http|POST /item/10082|415 Unsupported Media Type|error|requestType=text/x-unknown server=bench/1.0|-:12:3a37782e8974c48eebf2a0517c866ad15641c53b3d31993188796b56aeb79624,-:27:83af3da8472f4786784d5cce3a9ba052719a4481bc614e4b9bba395c0664d235
+http|POST /item/73796|422 Unprocessable Content|error|server=bench/1.0|-:12:3a37782e8974c48eebf2a0517c866ad15641c53b3d31993188796b56aeb79624,-:26:1646c2cb00dbc67240400087c81bcabf333918689510b49c2b9d45aa5aa8f4b8
+http|PUT /item/60818|428 Precondition Required|error|server=bench/1.0|-:12:3a37782e8974c48eebf2a0517c866ad15641c53b3d31993188796b56aeb79624,-:26:7be0a5c0d29af8e88e8430317c5a99321dd3891c4ea5dd58f1a8567f795abd9e
+# 10.1.1.74:49153 10.2.10.4:445
+flow|smb|
+smb|CLOSE|OK (0x00000000)|ok||
+smb|CREATE report.txt|OK (0x00000000)|ok|create=open|
+smb|LOGOFF|OK (0x00000000)|ok||
+smb|NEGOTIATE|OK (0x00000000)|ok|context=preauth,encryption,compression,netname,signing serverName=files.example.test|
+smb|QUERY_INFO|OK (0x00000000)|ok|info=file-all|
+smb|QUERY_INFO|OK (0x00000000)|ok|info=security|
+smb|QUERY_INFO|OK (0x00000000)|ok|info=size|
+smb|QUERY_INFO|OK (0x00000000)|ok|info=standard|
+smb|QUERY_INFO|OK (0x00000000)|ok|info=volume|
+smb|QUERY_INFO|OK (0x80000005)|ok|info=file-all|
+smb|SESSION_SETUP EXAMPLE\alice|OK (0x00000000)|ok|login=ntlm signing=aes-gmac|
+smb|SESSION_SETUP|OK (0xc0000016)|ok||
+smb|SET_INFO|ERR (0xc0000022)|error|info=security-set|
+smb|SET_INFO|OK (0x00000000)|ok|info=basic|
+smb|TREE_CONNECT \\files.example.test\Documents|OK (0x00000000)|ok|share=disk signing=aes-gmac|
+smb|TREE_DISCONNECT|OK (0x00000000)|ok||
+# 10.1.1.76:49159 10.2.3.4:53
+dns|CDNSKEY example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|CDS example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|CSYNC example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|HTTPS www.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|OPENPGPKEY user._openpgpkey.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|SVCB _dns.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|ZONEMD example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+flow|dns|
+# 10.1.1.79:49152 10.2.19.2:3306
+flow|mysql|mysql.command=STMT_CLOSE,QUIT
+mysql|LOGIN|OK|ok|login=mysql_native_password|
+mysql|SELECT id, item FROM orders WHERE id > ? AND item <> ?|OK|ok|command=STMT_PREPARE type=var_string,longlong|
+mysql|SELECT id, item FROM orders WHERE id > ? AND item <> ?|RESULTSET|ok|command=STMT_EXECUTE reply=cursor,binary-rows type=longlong,var_string|
+mysql|STMT_FETCH 1|RESULTSET|ok|command=STMT_FETCH reply=cursor,binary-rows rows=2|
+mysql|STMT_FETCH 1|RESULTSET|ok|command=STMT_FETCH reply=cursor,binary-rows rows=2|
+# 10.1.1.7:49153 10.2.21.2:123
+flow|ntp|
+ntp|client v4|stratum 1 JJY|ok|leap=none mode=client,server stratum=primary|
+ntp|client v4|stratum 1 MSF|ok|leap=none mode=client,server stratum=primary|
+# 10.1.1.80:49152 10.2.11.4:389
+flow|ldap|ldap.operation=UNBIND
+ldap|BIND anonymous|success|ok|auth=anonymous|
+ldap|SEARCH |success (1 entries)|ok|attribute=supportedSASLMechanisms,defaultNamingContext filter=(objectClass=*) scope=base|
+# 10.1.1.80:49153 10.2.19.2:3306
+flow|mysql|mysql.binlog=rotate,query,xid,heartbeat
+mysql|BINLOG_DUMP binlog.000007|BINLOG|ok|command=BINLOG_DUMP|
+mysql|LOGIN|OK|ok|login=mysql_native_password|
+mysql|REGISTER_SLAVE 2|OK|ok|command=REGISTER_SLAVE|
+mysql|SET @master_binlog_checksum = 'NONE'|OK|ok|command=QUERY|
+# 10.1.1.80:49157 10.2.28.4:502
+flow|modbus|
+modbus|DIAGNOSTICS unit 255|OK|ok|diagnostic=Restart Communications|
+modbus|DIAGNOSTICS unit 255|OK|ok|diagnostic=Return Query Data|
+# 10.1.1.81:49153 10.2.18.3:6379
+flow|redis|
+redis|BGREWRITEAOF|Background append only file rewriting scheduled|ok|type=simple-string|
+redis|BGSAVE|Background saving started|ok|type=simple-string|
+redis|CLIENT LIST|id=3 addr=10.0.0.1:50000 name=web-1 db=2 cmd=client|list\n|ok|type=bulk-string|
+redis|COMMAND COUNT|241|ok|type=integer|
+redis|CONFIG GET maxmemory|[2 items]|ok|type=array,bulk-string|
+redis|CONFIG SET requirepass ***|OK|ok|type=simple-string|
+redis|DBSIZE|1042|ok|type=integer|
+redis|ECHO done|done|ok|type=bulk-string|
+redis|FLUSHALL|OK|ok|type=simple-string|
+redis|FLUSHDB ASYNC|OK|ok|type=simple-string|
+redis|INFO|# Server\r\nredis_version:7.2.4\r\nredis_mode:standalone\r\nos:Linux 6.1.0 x86_64\r\n# Clients\r\nconnected_clients:12\r\n# Memory\r\nused_mem...|ok|type=bulk-string|
+redis|LASTSAVE|1700000000|ok|type=integer|
+redis|LATENCY LATEST|[0 items]|ok|type=array|
+redis|MEMORY USAGE user:1|120|ok|type=integer|
+redis|ROLE|[3 items]|ok|type=array,integer,bulk-string|
+redis|SAVE|OK|ok|type=simple-string|
+redis|SLOWLOG GET 1|[1 items]|ok|type=array,integer,bulk-string|
+redis|SWAPDB 0 1|OK|ok|type=simple-string|
+redis|TIME|[2 items]|ok|type=array,bulk-string|
+# 10.1.1.81:49154 10.2.21.3:123
+flow|ntp|
+ntp|client v4|stratum 1 CHU|ok|leap=none mode=client,server stratum=primary|
+ntp|client v4|stratum 1 WWV|ok|leap=none mode=client,server stratum=primary|
+# 10.1.1.83:49157 10.2.28.1:502
+flow|modbus|
+modbus|ENCAPSULATED_INTERFACE unit 255|OK|ok|device=Example Controls,PLC-200,V2.14,https://controls.example.test,Bench PLC,200-AC,Pump station,Rack 3, slot 1 identification=level 3|
+modbus|ENCAPSULATED_INTERFACE unit 255|OK|ok|device=PLC-200 identification=level 4|
+# 10.1.1.83:49160 10.2.22.3:514
+flow|syslog|
+syslog|lpr.err web1 cupsd||ok|format=bsd process=5017 tag=pid|
+syslog|news.info web1 innd||ok|format=bsd process=6458 tag=pid|
+# 10.1.1.84:49153 10.2.29.1:5683
+coap|GET /config|2.05 Content|ok|format=application/exi option=Uri-Path,Accept,Content-Format,Max-Age|
+coap|GET /firmware/hash|2.05 Content|ok|format=application/octet-stream option=Uri-Path,Accept,Content-Format,Max-Age|
+flow|coap|
+# 10.1.1.84:49162 10.2.3.4:53
+dns|A wWw.ExAMplE.tEsT|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|NS .|NOERROR, 2 answer(s)|ok|edns=size 1232 flags=AA|
+flow|dns|
+# 10.1.1.87:49153 10.2.29.2:5683
+coap|GET /lights/1|5.03 Service Unavailable|error|option=Uri-Path,Max-Age|
+coap|GET /lights/1|5.04 Gateway Timeout|error|option=Uri-Path|
+flow|coap|
+# 10.1.1.88:49152 10.2.11.4:389
+flow|ldap|ldap.operation=UNBIND
+ldap|ADD CN=New,OU=Staff,DC=example,DC=test|success|ok|attribute=objectClass,cn|
+ldap|BIND CN=Administrator,CN=Users,DC=example,DC=test|success|ok|auth=simple|
+ldap|COMPARE CN=New,OU=Staff,DC=example,DC=test|compareFalse|ok|attribute=sn|
+ldap|COMPARE CN=New,OU=Staff,DC=example,DC=test|compareTrue|ok|attribute=sn|
+ldap|DELETE CN=Moved,OU=Old,DC=example,DC=test|success|ok||
+ldap|MODIFY CN=New,OU=Staff,DC=example,DC=test|success|ok|change=add mail,delete title,replace sn,increment uidNumber|
+ldap|MODIFY_DN CN=New,OU=Staff,DC=example,DC=test|success|ok|newRDN=CN=Moved newSuperior=OU=Old,DC=example,DC=test|
+# 10.1.1.89:49154 10.2.2.2:53
+dns|A www.example.test|BADCOOKIE, 0 answer(s)|error|edns=size 1232,cookie flags=RD,RD RA|
+dns|A www.example.test|BADVERS, 0 answer(s)|error|edns=size 1232 flags=RD,RD RA|
+dns|A www.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232,cookie flags=RD,RD RA|
+dns|PTR 131.2.1.10.in-addr.arpa|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+dns|PTR a.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+flow|dns|
+# 10.1.1.8:49159 10.2.18.3:6379
+flow|redis|
+redis|GEOADD shops 13.361389 38.115556 Palermo|1|ok|type=integer|
+redis|GEODIST shops Palermo Palermo km|0.0000|ok|type=bulk-string|
+redis|GEOPOS shops Palermo|[1 items]|ok|type=array,bulk-string|
+redis|GEOSEARCH shops FROMLONLAT 15 37 BYRADIUS 200 km ASC|[1 items]|ok|type=array,bulk-string|
+redis|PFADD visitors a b c|1|ok|type=integer|
+redis|PFCOUNT visitors|3|ok|type=integer|
+redis|PFMERGE total visitors|OK|ok|type=simple-string|
+# 10.1.1.8:49167 10.2.4.1:443
+flow|ssl|tls.extension=grease,server_name,extended_master_secret,renegotiation_info,supported_groups,ec_point_formats,session_ticket,alpn,status_request,signature_algorithms,signed_certificate_timestamp,key_share,psk_key_exchange_modes,supported_versions,compress_certificate,encrypted_client_hello,padding
+tls|host-188.example.test||unanswered|extension=grease,server_name,extended_master_secret,renegotiation_info,supported_groups,ec_point_formats,session_ticket,alpn,status_request,signature_algorithms,signed_certificate_timestamp,key_share,psk_key_exchange_modes,supported_versions,compress_certificate,encrypted_client_hello,padding|
+# 10.1.1.91:49160 10.2.24.2:5060
+flow|sip|
+sip|BYE sip:bob@ims.example.test|200 OK|ok||
+sip|INVITE sip:bob@ims.example.test|200 OK|ok|code=100,180 content=application/sdp header=Contact,P-Preferred-Identity,P-Access-Network-Info,Security-Verify,Proxy-Require,Require,P-Called-Party-ID,Content-Type media=audio sdp=request,dtmf,response|
+sip|OPTIONS sip:bob@example.test|200 OK|ok|header=Contact,Accept,Allow,Supported,Allow-Events|
+# 10.1.1.92:49173 10.2.2.1:53
+dns|SSHFP host.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
+flow|dns|
+# 10.1.1.93:49152 10.2.21.1:123
+flow|ntp|
+ntp|client v4|kiss AUTH|error|leap=unsynchronized mode=client,server|
+ntp|client v4|kiss AUTO|error|leap=unsynchronized mode=client,server|
+# 10.1.1.93:49155 10.2.28.1:502
+flow|modbus|
+modbus|DIAGNOSTICS unit 255|OK|ok|diagnostic=Return Server Message Count|
+modbus|DIAGNOSTICS unit 255|OK|ok|diagnostic=Return Server No Response Count|
+# 10.1.1.93:49158 10.2.13.1:88
+flow|krb5|
+krb5|AS-REQ alice@EXAMPLE.TEST|KRB-ERROR(23: Password has expired)|error|name=principal,service-instance offeredEtype=18,17,23 option=forwardable,renewable,canonicalize padata=pac-request|
+krb5|AS-REQ alice@EXAMPLE.TEST|KRB-ERROR(24)|error|name=principal,service-instance offeredEtype=18,17,23 option=forwardable,renewable,canonicalize padata=pac-request,enc-timestamp|
+# 10.1.1.95:49162 10.2.28.4:502
+flow|modbus|
+modbus|WRITE_MULTIPLE_REGISTERS unit 255|ACKNOWLEDGE|error|address=0|
+modbus|WRITE_SINGLE_REGISTER unit 255|SERVER_DEVICE_BUSY|error|address=1|
+# 10.1.1.95:49163 10.2.1.2:80
+flow|http|
+http|GET /asset/18161|200 OK|ok|responseType=text/plain server=bench/1.0|-:6:38e2f84393baeb97ad9debdb0b096d4cceb12d9fc4204df0f351eb4fe919962f
+http|GET /asset/35966|200 OK|ok|responseType=text/plain server=bench/1.0|-:6:38e2f84393baeb97ad9debdb0b096d4cceb12d9fc4204df0f351eb4fe919962f
+http|GET /asset/37019|200 OK|ok|responseType=text/plain server=bench/1.0|-:6:38e2f84393baeb97ad9debdb0b096d4cceb12d9fc4204df0f351eb4fe919962f
+http|GET /events|200 OK|ok|responseType=text/event-stream|-:80:9dfbb94ffa74f75e06423080a7a227206d92976fe632cfad1798ca1f7b46c3e5
+http|GET /page/8074|200 OK|ok|responseType=application/json server=bench/1.0|-:114:2cf25f96218c8ccf24b242c3ad65a3f9bcb8f743a832c7ded71cc9d6b83a864a
+http|TRACE /item/41687|501 Not Implemented|error|server=bench/1.0|-:14:0f7944c357976137e829c947051c031cc5a11597b48e119b34ad25c78db4538b
+# 10.1.1.96:49152 10.2.18.2:6379
+flow|redis|
+redis|GET a|LOADING Redis is loading the dataset in memory|error|type=error|
+redis|GET a|MASTERDOWN Link with MASTER is down and replica-serve-stale-data is set to 'no'.|error|type=error|
+redis|SET a b|READONLY You can't write against a read only replica.|error|type=error|
+# 10.1.1.96:49160 10.2.24.4:5060
+flow|sip|
+sip|MESSAGE sip:bob@example.test|493 Undecipherable|error||
+sip|REGISTER sip:bob@example.test|494 Security Agreement Required|error|contact=sip:alice@10.1.1.96:5060 header=Contact,Security-Client,Security-Server registration=bindings|
+# 10.1.1.96:49173 10.2.25.4:5060
+flow|sip|
+sip|INVITE sip:bob@example.test|404 Not Found|error|content=application/sdp header=Contact,Content-Type,Error-Info media=audio sdp=request,dtmf|
+sip|PUBLISH sip:bob@example.test|405 Method Not Allowed|error|event=presence header=Event,Allow|
+# 10.1.1.97:49156 10.2.28.3:502
+flow|modbus|
+modbus|DIAGNOSTICS unit 255|OK|ok|diagnostic=Change ASCII Input Delimiter|
+modbus|DIAGNOSTICS unit 255||unanswered|diagnostic=Force Listen Only Mode|
+# 10.1.1.97:49162 10.2.12.4:88
+flow|krb5|
+krb5|AS-REQ alice@EXAMPLE.TEST|KRB-ERROR(14)|error|name=principal,service-instance offeredEtype=3 option=forwardable,renewable,canonicalize padata=pac-request|
+krb5|AS-REQ alice@EXAMPLE.TEST|KRB-ERROR(18)|error|name=principal,service-instance offeredEtype=18,17,23 option=forwardable,renewable,canonicalize padata=pac-request|
+# 10.1.1.98:49153 10.2.27.1:179
+bgp|End-of-RIB ipv4-unicast||ok||
+bgp|OPEN AS65001 10.255.0.1|OPEN AS65002 10.255.0.2|ok|capability=Multiprotocol Extensions,Route Refresh,Four-Octet AS,Graceful Restart,Long-Lived Graceful Restart,FQDN family=ipv4-unicast holdTime=60 restart=restarting,forwarding|
+bgp|UPDATE +4 -0||ok|attribute=ORIGIN,AS_PATH,NEXT_HOP family=ipv4-unicast nextHop=10.255.0.1 origin=IGP path=AS_SEQUENCE 65001 64500 route=100.64.0.0/24,100.64.2.0/24,100.64.4.0/24,100.64.6.0/24|
+flow|bgp|
+# 10.1.1.99:49154 10.2.21.3:123
+flow|ntp|
+ntp|client v3|stratum 2 198.51.100.215|ok|leap=none mode=client,server stratum=secondary|
+ntp|client v4|stratum 2 198.51.100.234|ok|leap=none mode=client,server stratum=secondary|
+# 10.1.1.99:49155 10.2.22.4:514
+flow|syslog|
+syslog|syslog.info web1.example.test rsyslogd||ok|data=origin,meta format=ietf process=21149 time=utc,fraction|
+syslog|syslog.info web1.example.test rsyslogd||ok|data=timeQuality format=ietf process=4029 time=utc,fraction|
+# 10.1.1.99:49157 10.2.1.3:80
+flow|http|
+http|GET http://www.example.test/page/10444|407 Proxy Authentication Required|error|challenge=basic server=bench/1.0|-:8:7a057ac8e571256fbe8a6c8433cd596f47ab4425894ee6d2490cb50f5096a2fb
+http|POST /form|411 Length Required|error|server=bench/1.0|-:3:c22fea5d7428e5cf47ef6354c97c9223c95d6dcdc3e0d2300ff79056b1ff3d85,-:14:237ad321b24d713cc7dcc200ded5d0f4bb78fca7835e6a1e1446cf0473e44752
+# 10.1.1.9:49153 10.2.29.1:5683
+coap|GET /.well-known/core|2.05 Content|ok|discovery=core format=application/link-format option=Uri-Path,Content-Format|
+coap|GET /config|2.03 Valid|ok|option=ETag,Uri-Path,Max-Age|
+coap|GET /config|2.05 Content|ok|format=application/cbor option=Uri-Path,ETag,Content-Format|
+flow|coap|
+# 10.1.1.9:49158 10.2.28.3:502
+flow|modbus|
+modbus|READ_FILE_RECORD unit 255|MEMORY_PARITY_ERROR|error|file=4:1|
+modbus|READ_HOLDING_REGISTERS unit 77|GATEWAY_PATH_UNAVAILABLE|error|address=0|
+# 10.2.24.1:5060 10.1.0.85:49167
+sip|NOTIFY sip:alice@10.1.0.85:5060|200 OK|ok|content=application/reginfo+xml event=reg header=Contact,Event,Subscription-State,Content-Type|
+# 10.2.24.2:5060 10.1.0.121:49153
+sip|NOTIFY sip:alice@10.1.0.121:5060|200 OK|ok|content=application/pidf+xml event=presence header=Contact,Event,Subscription-State,Content-Type|
+sip|NOTIFY sip:alice@10.1.0.121:5060|200 OK|ok|event=presence,terminated header=Contact,Event,Subscription-State|
+# 10.2.25.2:5060 10.1.0.246:49157
+sip|NOTIFY sip:alice@10.1.0.246:5060|200 OK|ok|content=application/pidf+xml event=presence header=Contact,Event,Subscription-State,Content-Type|
+sip|NOTIFY sip:alice@10.1.0.246:5060|200 OK|ok|content=application/simple-message-summary event=message-summary header=Contact,Event,Subscription-State,Content-Type|
+sip|NOTIFY sip:alice@10.1.0.246:5060|200 OK|ok|event=presence,terminated header=Contact,Event,Subscription-State|
+# 10.2.27.1:179 10.1.1.98:49153
+bgp|End-of-RIB ipv4-unicast||ok||
+# 10.2.27.3:179 10.1.0.201:49155
+bgp|End-of-RIB bgp-ls-link-state||ok|attribute=MP_UNREACH_NLRI family=bgp-ls-link-state|
+bgp|UPDATE +0 -1||ok|attribute=MP_UNREACH_NLRI family=bgp-ls-link-state|
+bgp|UPDATE +1 -0||ok|attribute=ORIGIN,AS_PATH,MP_REACH_NLRI,BGP-LS family=bgp-ls-link-state origin=IGP path=AS_SEQUENCE 65002 64500|
+# 10.2.27.3:179 10.1.0.222:49158
+bgp|End-of-RIB l2vpn-evpn||ok|attribute=MP_UNREACH_NLRI family=l2vpn-evpn|
+bgp|UPDATE +0 -1||ok|attribute=MP_UNREACH_NLRI evpn=auto-discovery family=l2vpn-evpn|
+bgp|UPDATE +5 -0||ok|attribute=ORIGIN,AS_PATH,LOCAL_PREF,MP_REACH_NLRI,EXTENDED_COMMUNITIES,PMSI_TUNNEL evpn=auto-discovery,mac-ip,multicast,segment,prefix family=l2vpn-evpn origin=IGP path=empty|
+# 10.2.27.4:179 10.1.0.205:49156
+bgp|End-of-RIB ipv4-labeled-unicast||ok|attribute=MP_UNREACH_NLRI family=ipv4-labeled-unicast|
+bgp|UPDATE +0 -1||ok|attribute=MP_UNREACH_NLRI family=ipv4-labeled-unicast withdrawn=192.0.2.0/24|
+bgp|UPDATE +1 -0||ok|attribute=ORIGIN,AS_PATH,MP_REACH_NLRI,PREFIX_SID family=ipv4-labeled-unicast origin=IGP path=AS_SEQUENCE 65002 64500 route=192.0.2.0/24|
+# 10.2.27.4:179 10.1.1.118:49159
+bgp|NOTIFICATION Cease/Administrative Reset||error|error=6.4|
+# 2001:db8:1:1::123:49153 2001:db8:2:11::1:443
+flow|http3|http3.frame=SETTINGS,HEADERS,DATA http3.setting=QPACK_MAX_TABLE_CAPACITY 4096,QPACK_BLOCKED_STREAMS 100,MAX_FIELD_SECTION_SIZE 65536,QPACK_MAX_TABLE_CAPACITY 65536,MAX_FIELD_SECTION_SIZE 262144,unknown 0xbc 7 http3.stream=control,qpack-encoder,qpack-decoder quic.close=H3_NO_ERROR quic.error=H3_REQUEST_REJECTED,H3_INTERNAL_ERROR,H3_VERSION_FALLBACK,H3_CONNECT_ERROR,H3_MESSAGE_ERROR,H3_REQUEST_INCOMPLETE,H3_NO_ERROR quic.frame=CRYPTO,PADDING,ACK,STREAM,HANDSHAKE_DONE,NEW_TOKEN,RESET_STREAM,STOP_SENDING,CONNECTION_CLOSE quic.packet=initial,handshake,1-rtt quic.ticket=new
+http3|CONNECT||error|error=H3_CONNECT_ERROR|
+http3|GET /broken||error|error=H3_INTERNAL_ERROR|
+http3|GET /busy||error|error=H3_REQUEST_REJECTED stream=refused|
+http3|GET /malformed||error|error=H3_MESSAGE_ERROR|
+http3|GET /old-login||error|error=H3_VERSION_FALLBACK|
+http3|GET /|200|ok|responseType=text/html server=bench|-:100:9917c7f497a72a84f23eee01ae54c9454e9794d26f8535adcedee63e18a93403
+http3|POST /short||error|error=H3_REQUEST_INCOMPLETE|-:3:039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81
+quic|host-189.example.test|QUIC v1, h3, TLS_AES_128_GCM_SHA256|ok|exchange=ecdhe extension=server_name,supported_groups,signature_algorithms,alpn,key_share,psk_key_exchange_modes,supported_versions,quic_transport_parameters group=x25519 handshake=full parameter=max_idle_timeout,max_udp_payload_size,initial_max_data,initial_max_stream_data_bidi_local,initial_max_stream_data_bidi_remote,initial_max_stream_data_uni,initial_max_streams_bidi,initial_max_streams_uni,initial_source_connection_id,version_information,grease_quic_bit,reserved serverExtension=supported_versions,key_share,alpn,quic_transport_parameters serverParameter=original_destination_connection_id,max_idle_timeout,stateless_reset_token,max_udp_payload_size,initial_max_data,initial_max_stream_data_bidi_local,initial_max_stream_data_bidi_remote,initial_max_stream_data_uni,initial_max_streams_bidi,initial_max_streams_uni,ack_delay_exponent,max_ack_delay,disable_active_migration,active_connection_id_limit,initial_source_connection_id,version_information version=QUIC v1|
+# 2001:db8:1:1::129:49154 2001:db8:2:1d::3:5683
+coap|GET /.well-known/core|2.05 Content|ok|discovery=core format=application/link-format option=Uri-Path,Block2,Content-Format|
+coap|GET /.well-known/core|2.05 Content|ok|discovery=core format=application/link-format option=Uri-Path,Block2,Content-Format|
+coap|GET /.well-known/core|2.05 Content|ok|discovery=core format=application/link-format option=Uri-Path,Block2,Content-Format|
+coap|GET /.well-known/core|2.05 Content|ok|discovery=core format=application/link-format option=Uri-Path,Block2,Content-Format|
+coap|PUT /firmware|2.04 Changed|ok|format=application/octet-stream option=Uri-Path,Content-Format,Block1,Request-Tag|
+coap|PUT /firmware|2.31 Continue|ok|format=application/octet-stream option=Uri-Path,Content-Format,Block1,Size1,Request-Tag|
+flow|coap|
+# 2001:db8:1:1::14d:49166 2001:db8:2:13::3:3306
+flow|mysql|mysql.command=QUIT
+mysql|LOAD DATA LOCAL INFILE 'orders.csv' INTO TABLE orders|OK|ok|affectedRows=6 command=QUERY localFile=orders.csv|orders.csv:126:e1ebb5570e34a2e26df6f748b31a00582c3cc9f3ed51e225a2327fb9e311e3fb
+mysql|LOGIN|OK|ok|login=mysql_native_password|
+# 2001:db8:1:1::18a:49152 2001:db8:2:9::4:21
+flow|ftp|ftp.code=220
+ftp|CDUP|250 Directory changed|ok||
+ftp|CWD archive|250 Directory changed|ok||
+ftp|EPSV|229 Entering Extended Passive Mode (|||56305|)|ok||
+ftp|EPSV|229 Entering Extended Passive Mode (|||57217|)|ok||
+ftp|FEAT|211 End|ok||
+ftp|LIST|226 Transfer complete|ok|preliminary=150|
+ftp|NLST|226 Transfer complete|ok|preliminary=150|
+ftp|OPTS UTF8 ON|200 UTF8 enabled|ok||
+ftp|PASS ***|230 Logged in|ok||
+ftp|PWD|257 "/" is the current directory|ok||
+ftp|QUIT|221 Goodbye|ok||
+ftp|SYST|215 UNIX Type: L8|ok||
+ftp|TYPE A|200 Type set to A|ok||
+ftp|USER anonymous|331 Send your address as the password|ok||
+# 2001:db8:1:1::6d:49158 2001:db8:2:7::3:143
+flow|imap|imap.untagged=OK
+imap|CAPABILITY|OK Done|ok|untagged=CAPABILITY|
+imap|FETCH 1:3 (FLAGS UID ENVELOPE BODYSTRUCTURE)|OK Done|ok|fetch=flags,envelope,structure untagged=FETCH|
+imap|LOGIN alice ***|OK [CAPABILITY IMAP4rev2] Logged in|ok|code=CAPABILITY|
+imap|LOGOUT|OK Done|ok|untagged=BYE|
+imap|SELECT INBOX|OK [READ-WRITE] Done|ok|code=PERMANENTFLAGS,UIDVALIDITY,UIDNEXT,READ-WRITE untagged=FLAGS,EXISTS,RECENT,OK|
+imap|UID FETCH 1 (UID BODY[])|OK Done|ok|content=multipart/report,text/plain,message/delivery-status fetch=body from=alice@example.test messageID=958730@example.test subject=Undelivered Mail Returned to Sender to=bob@example.net untagged=FETCH|-:612:66019562a4dc936167d3797e2f0b0cd212e6264d07bf7af4dd89555e43c4d5d7
+imap|UID FETCH 2 (UID BODY[])|OK Done|ok|content=multipart/related,text/html,image/png fetch=body from=alice@example.test messageID=760147@example.test subject=Status 760147 to=bob@example.net transferEncoding=base64 untagged=FETCH|-:1109:6789b53f99b5c8d6046bcbdab1b462ac4c4de7d0d5cf1f6bde01601b479163fc
+# 2001:db8:1:1::71:49164 2001:db8:2:11::1:443
+flow|http3|http3.frame=SETTINGS,HEADERS,DATA http3.setting=QPACK_MAX_TABLE_CAPACITY 4096,QPACK_BLOCKED_STREAMS 100,MAX_FIELD_SECTION_SIZE 65536,QPACK_MAX_TABLE_CAPACITY 65536,MAX_FIELD_SECTION_SIZE 262144,unknown 0xbc 7 http3.stream=control,qpack-encoder,qpack-decoder quic.close=H3_NO_ERROR quic.error=H3_NO_ERROR quic.frame=CRYPTO,PADDING,ACK,STREAM,HANDSHAKE_DONE,NEW_TOKEN,CONNECTION_CLOSE quic.packet=initial,handshake,1-rtt quic.ticket=new
+http3|DELETE /api/items/7|204|ok|server=bench|
+http3|HEAD /file.zip|200|ok|server=bench|
+http3|OPTIONS /api/items|204|ok|server=bench|
+http3|PATCH /api/items/7|200|ok|requestType=application/merge-patch+json responseType=text/html server=bench|-:80:11f0b496c63597219493172a8fa04ee483a5ab05c5353eafd1f67c2d75fc5448,-:90:a1424ebf5d9fa4287933b6adaab84398a9313f1492b406e6fc799cdbdaf859bc
+http3|PUT /api/items/7|200|ok|responseType=text/html server=bench|-:120:4f664b6376bf677ee8d6291046314fd4c33488e4235c8bef974eddbcffd73d10,-:90:a1424ebf5d9fa4287933b6adaab84398a9313f1492b406e6fc799cdbdaf859bc
+quic|host-10.example.test|QUIC v1, h3, TLS_AES_256_GCM_SHA384|ok|exchange=ecdhe extension=server_name,supported_groups,signature_algorithms,alpn,key_share,psk_key_exchange_modes,supported_versions,quic_transport_parameters group=x25519 handshake=full parameter=max_idle_timeout,max_udp_payload_size,initial_max_data,initial_max_stream_data_bidi_local,initial_max_stream_data_bidi_remote,initial_max_stream_data_uni,initial_max_streams_bidi,initial_max_streams_uni,initial_source_connection_id,version_information,grease_quic_bit,reserved serverExtension=supported_versions,key_share,alpn,quic_transport_parameters serverParameter=original_destination_connection_id,max_idle_timeout,stateless_reset_token,max_udp_payload_size,initial_max_data,initial_max_stream_data_bidi_local,initial_max_stream_data_bidi_remote,initial_max_stream_data_uni,initial_max_streams_bidi,initial_max_streams_uni,ack_delay_exponent,max_ack_delay,disable_active_migration,active_connection_id_limit,initial_source_connection_id,version_information version=QUIC v1|
+# 2001:db8:1:1::a3:49157 2001:db8:2:17::3:514
+flow|syslog|
+syslog|local1.err web1 java||ok|format=bsd process=2296 tag=pid|
+syslog|local7.notice fw2 fortigate||ok|content=key-value format=bsd tag=plain|
+# 2001:db8:1:1::ef:49154 2001:db8:2:6::2:25
+flow|smtp|smtp.code=220
+smtp|AUTH CRAM-MD5|235 2.7.0 Authentication successful|ok|auth=challenge code=334 enhancedCode=2.7.0|
+smtp|DATA_END|250 2.0.0 Queued|ok|content=text/plain enhancedCode=2.0.0 from=alice@example.test messageID=659008@example.test subject=Status 659008 to=bob@example.net|-:288:5bfc9b165dccd4d86c4f130edce6d008178ed28f8a46782a4d5d63bd58daf0e0
+smtp|DATA|354 End data with <CRLF>.<CRLF>|ok||
+smtp|EHLO client.example.test|250 ENHANCEDSTATUSCODES|ok|offer=mail.example.test greets client.example.test,PIPELINING,SIZE 52428800,8BITMIME,SMTPUTF8,DSN,CHUNKING,BINARYMIME,DELIVERBY,MT-PRIORITY,FUTURERELEASE 86400 2023-11-16T00:00:00Z,LIMITS RCPTMAX=100,AUTH PLAIN LOGIN CRAM-MD5 SCRAM-SHA-256 EXTERNAL OAUTHBEARER,ENHANCEDSTATUSCODES|
+smtp|MAIL FROM:<alice@example.test> SIZE=288|250 2.1.0 Ok|ok|enhancedCode=2.1.0 parameter=SIZE=288|
+smtp|QUIT|221 2.0.0 Bye|ok|enhancedCode=2.0.0|
+smtp|RCPT TO:<bob@example.net>|250 2.1.5 Ok|ok|enhancedCode=2.1.5|
+# 2001:db8:1:1::fc:49162 2001:db8:2:16::2:514
+flow|syslog|
+syslog|local1.err web1 java||ok|format=bsd process=3691 tag=pid|
+syslog|local7.notice fw2 fortigate||ok|content=key-value format=bsd tag=plain|

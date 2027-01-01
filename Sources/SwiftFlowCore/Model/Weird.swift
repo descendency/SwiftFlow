@@ -20,6 +20,11 @@ public struct Weird: Sendable, Equatable, Codable {
         public static let badVRRPChecksum = "bad_VRRP_checksum"
         public static let httpFramingAnomaly = "http_framing_anomaly"
         public static let contentGap = "content_gap"
+        /// Messages or records of a flow exporter never arrived.
+        public static let flowExportGap = "flow_export_gap"
+        /// Flow records came before the template that explains them.
+        public static let flowExportWithoutTemplate = "flow_export_without_template"
+        public static let malformedFlowExport = "malformed_flow_export"
     }
 
     public var timestamp: Date

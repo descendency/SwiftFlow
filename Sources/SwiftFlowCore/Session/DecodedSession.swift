@@ -2,7 +2,7 @@ import Foundation
 import SwiftPacketCore
 
 /// The TCP flag bits of one segment, as a neutral option set.
-public struct TCPFlagSet: OptionSet, Hashable, Sendable {
+public struct TCPFlagSet: OptionSet, Hashable, Sendable, Codable {
     public let rawValue: UInt16
     public init(rawValue: UInt16) { self.rawValue = rawValue }
 

@@ -269,7 +269,7 @@ struct WebExchanges: Sendable {
     }
 
     mutating func finish(at now: Duration) -> [Transaction] {
-        let remaining = streams.values.sorted { $0.start < $1.start }
+        let remaining = streams.sorted { ($0.value.start, $0.key) < ($1.value.start, $1.key) }.map(\.value)
         streams.removeAll()
         return remaining.flatMap { cutShort($0, at: now) }
     }

@@ -28,6 +28,9 @@ public struct FlowEngine: Sendable {
         /// `ftp-data` transaction with its file. Needs an analyzer for FTP.
         /// `nil` turns it off.
         public var ftpData: FTPDataChannelTracker.Configuration?
+        /// Reads the flow records of NetFlow and IPFIX, and reports each as an
+        /// `.exportedFlow` event. `nil` turns it off.
+        public var flowExports: FlowExportReader.Configuration?
         /// The decoder registry backing the shared session.
         public var decoders: DecoderRegistry
         /// Publish a `.packet` event for every decoded IP packet. On by
@@ -60,6 +63,7 @@ public struct FlowEngine: Sendable {
             kerberos: KerberosUDPTracker.Configuration = .init(),
             datagrams: DatagramTracker.Configuration = .init(),
             ftpData: FTPDataChannelTracker.Configuration? = .init(),
+            flowExports: FlowExportReader.Configuration? = .init(),
             decoders: DecoderRegistry = .standard,
             packetEvents: Bool = true,
             weirdDetection: Bool = false,
@@ -74,6 +78,7 @@ public struct FlowEngine: Sendable {
             self.kerberos = kerberos
             self.datagrams = datagrams
             self.ftpData = ftpData
+            self.flowExports = flowExports
             self.decoders = decoders
             self.packetEvents = packetEvents
             self.weirdDetection = weirdDetection
@@ -89,6 +94,8 @@ public struct FlowEngine: Sendable {
         public var transactions = 0
         public var files = 0
         public var weirds = 0
+        /// Flows that exporters reported.
+        public var exportedFlows = 0
         public var duration: Duration = .zero
     }
 
@@ -146,6 +153,7 @@ public struct FlowEngine: Sendable {
         var kerberosTracker: KerberosUDPTracker
         var datagramTracker: DatagramTracker
         var ftpTracker: FTPDataChannelTracker?
+        var exportReader: FlowExportReader?
         var analyzers: AnalyzerRegistry
         var summary = Summary()
         /// What is known about each open TCP connection, by the slot that the
@@ -158,6 +166,8 @@ public struct FlowEngine: Sendable {
             var analysis = ConnectionAnalysis()
             var flow: FlowReference?
             var isFTPData = false
+            /// The connection goes to a collector of flow records.
+            var exports: FlowExportStream?
         }
 
         /// The flow that something belongs to.
@@ -193,6 +203,7 @@ public struct FlowEngine: Sendable {
                 ftp.computesMD5 = ftp.computesMD5 && analyzers.computesMD5
                 return FTPDataChannelTracker(configuration: ftp)
             }
+            self.exportReader = configuration.flowExports.map { FlowExportReader(configuration: $0) }
             self.analyzers = analyzers
             self.configuration = configuration
             self.bus = bus
@@ -294,6 +305,17 @@ public struct FlowEngine: Sendable {
                 }
             }
 
+            if exportReader != nil, let udp = session.udp, exportReader!.expects(port: udp.destinationPort),
+                let identity,
+                let message = exportReader!.read(
+                    Data(udp.payload), from: identity.source, to: identity.destination)
+            {
+                let uid = flows.uid(
+                    for: identity.key, hash: hash,
+                    identifiedAs: message.flows.first?.format == "ipfix" || udp.destinationPort == 4739 ? "ipfix" : "netflow")
+                publish(message, from: identity.source, to: identity.destination, uid: uid, at: time)
+            }
+
             if let identity, let segment = session.tcpSegment(for: identity) {
                 reassembler.observe(segment, hash: hash, at: time.wallClock)
                 let events = reassembler.takeEvents()
@@ -377,6 +399,7 @@ public struct FlowEngine: Sendable {
                     connection.analysis = analyzers.analysis(of: id)
                 }
                 connection.flow = FlowReference(key: key, hash: hash, uid: uid)
+                if exportReader?.expects(port: id.server.port) == true { connection.exports = FlowExportStream() }
                 if slot == connections.count {
                     connections.append(connection)
                 } else {
@@ -401,6 +424,9 @@ public struct FlowEngine: Sendable {
             if connections[slot].isFTPData {
                 followTransfer(slot, event, at: time, pendingClosedFlows: &pendingClosedFlows)
             }
+            if connections[slot].exports != nil {
+                followExports(slot, id, streamEvent, at: time, pendingClosedFlows: &pendingClosedFlows)
+            }
             if case .closed = streamEvent {
                 if let flow = connections[slot].flow, let uid = flow.uid,
                     let details = connections[slot].analysis.analyzer?.connectionDetails, !details.isEmpty,
@@ -409,6 +435,52 @@ public struct FlowEngine: Sendable {
                     _ = flows.noteDetails(details, for: flow.key, hash: flow.hash, uid: uid)
                 }
                 connections[slot] = Connection()
+            }
+        }
+
+        private mutating func followExports(
+            _ slot: Int, _ id: TCPConnectionID, _ event: ConnectionStreamEvent, at time: CaptureTime,
+            pendingClosedFlows: inout ClosedFlows
+        ) {
+            switch event {
+            case .data(.clientToServer, let data):
+                for message in connections[slot].exports?.add(data) ?? [] {
+                    guard let result = exportReader?.read(message, from: id.client, to: id.server) else { continue }
+                    let flow = connections[slot].flow
+                    if let flow, let uid = flow.uid, pendingClosedFlows.noteService("ipfix", uid: uid) == nil {
+                        _ = flows.noteService("ipfix", for: flow.key, hash: flow.hash, uid: uid)
+                    }
+                    publish(result, from: id.client, to: id.server, uid: flow?.uid, at: time)
+                }
+            case .gap(.clientToServer, _): connections[slot].exports?.lose()
+            case .closed: exportReader?.forget(from: id.client, to: id.server)
+            default: break
+            }
+        }
+
+        private mutating func publish(
+            _ message: FlowExportReader.Message, from exporter: FlowEndpoint, to collector: FlowEndpoint,
+            uid: String?, at time: CaptureTime
+        ) {
+            if configuration.weirdDetection {
+                func note(_ name: String, _ detail: String) {
+                    summary.weirds += 1
+                    bus.publish(
+                        .weird(
+                            Weird(
+                                timestamp: time.wallClock, name: name, detail: detail, source: exporter,
+                                destination: collector, uid: uid)))
+                }
+                if message.isMalformed { note(Weird.Name.malformedFlowExport, "") }
+                if message.missed > 0 { note(Weird.Name.flowExportGap, "\(message.missed) missing") }
+                if message.unreadSets > 0 {
+                    note(Weird.Name.flowExportWithoutTemplate, "\(message.unreadSets) sets")
+                }
+            }
+            for var flow in message.flows {
+                flow.uid = uid
+                summary.exportedFlows += 1
+                bus.publish(.exportedFlow(flow, time))
             }
         }
 

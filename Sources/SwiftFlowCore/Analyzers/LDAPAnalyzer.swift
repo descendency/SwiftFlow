@@ -205,7 +205,7 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
             startTLSID = nil
             return []
         case .closed:
-            let remaining = pendingByID.values.sorted { $0.start < $1.start }
+            let remaining = pendingByID.sorted { ($0.value.start, $0.key) < ($1.value.start, $1.key) }.map(\.value)
             pendingByID.removeAll()
             return remaining.map(unanswered)
         }

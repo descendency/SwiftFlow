@@ -113,6 +113,8 @@ public enum FlowEvent: Sendable {
     case file(FileEvent)
     /// A protocol anomaly (bad checksum, malformed header, reassembly gap).
     case weird(Weird)
+    /// A flow that a router or probe reported with NetFlow or IPFIX.
+    case exportedFlow(ExportedFlow, CaptureTime)
 }
 
 /// A minimal publish/subscribe bus. Handlers run synchronously in

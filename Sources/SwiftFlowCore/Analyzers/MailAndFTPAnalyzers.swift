@@ -510,6 +510,8 @@ public struct IMAPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
 
     private struct PendingCommand: Sendable {
         let tag: String
+        /// The place in the order of commands. Several can arrive at once.
+        let number: Int
         let command: String
         let arguments: String
         let start: Duration
@@ -527,6 +529,7 @@ public struct IMAPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
     /// The command that last announced a literal.
     private var literalTag: String?
     private var pendingByTag: [String: PendingCommand] = [:]
+    private var commandCount = 0
     var upgradedTLS: TLSConnectionAnalyzer?
     private let maxBufferBytes = 65_536
     /// What the server said without a command to answer.
@@ -582,8 +585,10 @@ public struct IMAPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
                 literalTag = msg.tag
                 guard !msg.isUntagged && !msg.isContinuation else { continue }
                 if pendingByTag.count < 256 {
+                    commandCount += 1
                     var command = PendingCommand(
                         tag: msg.tag,
+                        number: commandCount,
                         command: msg.commandOrStatus,
                         arguments: msg.arguments,
                         start: now,
@@ -657,7 +662,7 @@ public struct IMAPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
             serverLiteral.noteGap(length)
             return []
         case .closed:
-            let out = pendingByTag.values.sorted { $0.start < $1.start }.map { cmd in
+            let out = pendingByTag.values.sorted { $0.number < $1.number }.map { cmd in
                 Transaction(
                     type: "imap",
                     transport: .tcp,
@@ -681,7 +686,7 @@ public struct IMAPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
     /// Adds facts to the command that the server works on, or to the
     /// connection.
     private mutating func note(_ details: ProtocolDetails, _ files: [FileObject] = [], to tag: String? = nil) {
-        guard let tag = tag ?? pendingByTag.values.min(by: { $0.start < $1.start })?.tag, pendingByTag[tag] != nil
+        guard let tag = tag ?? pendingByTag.values.min(by: { $0.number < $1.number })?.tag, pendingByTag[tag] != nil
         else { return later.add(details.prefixed("imap.")) }
         pendingByTag[tag]!.details.add(details)
         if pendingByTag[tag]!.files.count < 256 { pendingByTag[tag]!.files += files }
