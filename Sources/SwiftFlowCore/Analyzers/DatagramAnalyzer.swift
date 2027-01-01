@@ -135,7 +135,6 @@ extension ProtocolMessage {
         ignoresAddresses = true
         isRemembered = true
         timeout = .seconds(64)  // the longest wait before a client repeats itself
-        set(.dhcpVendorClass, dhcp.vendorClassIdentifier)
         set(.dhcpServer, dhcp.serverIdentifier?.description)
         if role == .request {
             let hardware = dhcp.clientHardwareAddress.map { byte in
@@ -146,6 +145,8 @@ extension ProtocolMessage {
             // No server answers a client that gives its address back.
             if kind == 4 || kind == 7 { role = .report }
             set(.dhcpHostName, dhcp.hostname)
+            // A server can answer with a class of its own.
+            set(.dhcpVendorClass, dhcp.vendorClassIdentifier)
             set(.dhcpClientHardware, hardware)
         } else {
             // A lease query names the address as that of the client.
