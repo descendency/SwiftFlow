@@ -3,6 +3,20 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## Unreleased
+
+### Added
+- With a key log, SwiftFlow reads what is inside TLS 1.2, TLS 1.3 and QUIC: HTTP/1.1,
+  HTTP/2, HTTP/3, DNS, mail, FTP, LDAP, PostgreSQL, MySQL and the other protocols that it
+  knows. `AnalyzerRegistry.registerTLS(keyLog:)` covers connections that start with TLS,
+  `registerUpgrades(keyLog:)` those that start it later, and `QUICTracker.Configuration.keyLog`
+  covers QUIC. HTTP/3 requests are `http3` transactions.
+- With a key log, the records of TLS 1.3 and QUIC have the certificate, the chosen
+  application protocol, and the alert of a client that refuses the certificate.
+
+### Fixed
+- The `dhcp` record has the vendor class of the client, not that of the server.
+
 ## 0.17.0
 
 ### Added

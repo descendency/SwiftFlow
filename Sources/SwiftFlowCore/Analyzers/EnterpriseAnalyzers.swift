@@ -842,7 +842,7 @@ public struct KerberosUDPTracker: Sendable {
 /// Per-connection LDAP v3 analyzer (RFC 4511) correlating operations by
 /// `messageID` and handing off `StartTLS` (`1.3.6.1.4.1.1466.20037`) upgrades
 /// to `TLSConnectionAnalyzer`.
-public struct LDAPConnectionAnalyzer: ProtocolAnalyzer {
+public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
     public static let defaultPorts: [UInt16] = [389]
 
     private struct PendingOp: Sendable {
@@ -864,7 +864,7 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer {
     private var pendingByID: [Int: PendingOp] = [:]
     /// The StartTLS request waiting for its answer.
     private var startTLSID: Int?
-    private var upgradedTLS: TLSConnectionAnalyzer?
+    var upgradedTLS: TLSConnectionAnalyzer?
     private let maxBufferBytes = 512 * 1024
 
     public init(connection: TCPConnectionID) {
@@ -877,11 +877,10 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer {
         self.keyLog = keyLog
     }
 
-    public mutating func handle(
+    mutating func read(
         _ event: ConnectionStreamEvent,
         at now: Duration
     ) -> [Transaction] {
-        if let events = upgradedTLS?.handle(event, at: now) { return events }
 
         switch event {
         case .data(.clientToServer, let data):

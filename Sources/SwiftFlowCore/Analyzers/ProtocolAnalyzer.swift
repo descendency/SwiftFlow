@@ -119,15 +119,18 @@ public struct AnalyzerRegistry: Sendable {
         ))
     }
 
-    /// Registers `TLSConnectionAnalyzer` configured with an `SSLKeyLog` for
-    /// offline TLS 1.2/1.3 decryption into inner HTTP/1.x or HTTP/2 streams.
+    /// Registers TLS with the secrets of a key log. `contents` analyzes what is
+    /// inside, and defaults to every protocol of this library. For
+    /// connections that begin in cleartext, see ``registerUpgrades(keyLog:)``.
     public mutating func registerTLS(
         keyLog: SSLKeyLog?,
-        ports: [UInt16]? = nil
+        ports: [UInt16]? = nil,
+        contents: AnalyzerRegistry? = nil
     ) {
         let computesMD5 = computesMD5
         let make: Factory = {
-            TLSConnectionAnalyzer(connection: $0, keyLog: keyLog, computesMD5: computesMD5)
+            TLSConnectionAnalyzer(
+                connection: $0, keyLog: keyLog, computesMD5: computesMD5, contents: contents)
         }
         for port in ports ?? TLSConnectionAnalyzer.defaultPorts {
             factories[port] = make
@@ -136,6 +139,76 @@ public struct AnalyzerRegistry: Sendable {
             matches: { TLSConnectionAnalyzer.matchesContent($0) },
             claims: { TLSConnectionAnalyzer.claims($0) }, make: make
         ))
+    }
+
+    /// Registers the protocols that can switch to TLS, so that they read on
+    /// with the secrets of `keyLog`. Use this in place of ``register(_:ports:)``
+    /// for them.
+    public mutating func registerUpgrades(keyLog: SSLKeyLog?) {
+        func add<A: ProtocolAnalyzer>(
+            _ type: A.Type, _ make: @escaping @Sendable (TCPConnectionID) -> A
+        ) {
+            for port in A.defaultPorts { factories[port] = make }
+            detectors.append((
+                matches: { A.matchesContent($0) }, claims: { A.claims($0) }, make: make
+            ))
+        }
+        add(SMTPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
+        add(IMAPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
+        add(POP3ConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
+        add(FTPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
+        add(LDAPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
+        add(MySQLConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
+        add(PostgreSQLConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
+    }
+
+    /// Every analyzer of a protocol that can be inside TLS, on its own ports
+    /// and on those that it has for TLS.
+    static let everything = inside(computesMD5: true)
+    static let everythingWithoutMD5 = inside(computesMD5: false)
+
+    private static func inside(computesMD5: Bool) -> AnalyzerRegistry {
+        var registry = AnalyzerRegistry(computesMD5: computesMD5)
+        func add<A: ProtocolAnalyzer>(_ type: A.Type, _ ports: UInt16...) {
+            registry.register(type, ports: A.defaultPorts + ports)
+        }
+        // Both match the HTTP/2 preface, so the more exact one comes first.
+        add(HTTP2ConnectionAnalyzer.self)
+        add(HTTPConnectionAnalyzer.self)
+        add(DNSTCPConnectionAnalyzer.self, 853)
+        add(SMTPConnectionAnalyzer.self, 465)
+        add(IMAPConnectionAnalyzer.self, 993)
+        add(POP3ConnectionAnalyzer.self, 995)
+        add(FTPConnectionAnalyzer.self, 990)
+        add(LDAPConnectionAnalyzer.self, 636, 3269)
+        add(SIPConnectionAnalyzer.self, 5061)
+        add(SyslogConnectionAnalyzer.self, 6514)
+        add(ModbusConnectionAnalyzer.self, 802)
+        add(RESPConnectionAnalyzer.self)
+        add(MySQLConnectionAnalyzer.self)
+        add(PostgreSQLConnectionAnalyzer.self)
+        add(SSHConnectionAnalyzer.self)
+        add(KerberosConnectionAnalyzer.self)
+        return registry
+    }
+
+    /// The analysis of the content of a TLS connection. `negotiated` is its
+    /// ALPN protocol.
+    func analysis(of id: TCPConnectionID, negotiated: String?) -> ConnectionAnalysis {
+        let analyzer: (any ProtocolAnalyzer)? =
+            switch negotiated {
+            case "h2": HTTP2ConnectionAnalyzer(connection: id, computesMD5: computesMD5)
+            case "http/1.1", "http/1.0":
+                HTTPConnectionAnalyzer(connection: id, computesMD5: computesMD5)
+            case "dot": DNSTCPConnectionAnalyzer(connection: id)
+            case "imap": IMAPConnectionAnalyzer(connection: id)
+            case "pop3": POP3ConnectionAnalyzer(connection: id)
+            case "ftp": FTPConnectionAnalyzer(connection: id)
+            case "postgresql": PostgreSQLConnectionAnalyzer(connection: id)
+            case "sip/2": SIPConnectionAnalyzer(connection: id)
+            default: nil
+            }
+        return analyzer.map { ConnectionAnalysis(analyzer: $0) } ?? analysis(of: id)
     }
 
     /// Registers a custom analyzer factory for `ports` and an optional DPD

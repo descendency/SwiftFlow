@@ -44,7 +44,7 @@ private func isFTPGreeting(_ data: Data) -> Bool {
 }
 
 /// Per-connection SMTP analyzer (RFC 5321) with `STARTTLS` handoff to TLS.
-public struct SMTPConnectionAnalyzer: ProtocolAnalyzer {
+public struct SMTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
     public static let defaultPorts: [UInt16] = [25, 587]
 
     public static func matchesContent(_ data: Data) -> Bool {
@@ -91,7 +91,7 @@ public struct SMTPConnectionAnalyzer: ProtocolAnalyzer {
     private var expectingAuthResponse = false
     private var envelope = Envelope()
     private var pending = ReplyQueue<PendingCommand>(capacity: 256)
-    private var upgradedTLS: TLSConnectionAnalyzer?
+    var upgradedTLS: TLSConnectionAnalyzer?
     private let maxBufferBytes = 65_536
 
     public init(connection: TCPConnectionID) {
@@ -104,11 +104,10 @@ public struct SMTPConnectionAnalyzer: ProtocolAnalyzer {
         self.keyLog = keyLog
     }
 
-    public mutating func handle(
+    mutating func read(
         _ event: ConnectionStreamEvent,
         at now: Duration
     ) -> [Transaction] {
-        if let events = upgradedTLS?.handle(event, at: now) { return events }
 
         switch event {
         case .data(.clientToServer, let data):
@@ -331,7 +330,7 @@ public struct SMTPConnectionAnalyzer: ProtocolAnalyzer {
 }
 
 /// Per-connection IMAP4 analyzer (RFC 9051) with `STARTTLS` handoff to TLS.
-public struct IMAPConnectionAnalyzer: ProtocolAnalyzer {
+public struct IMAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
     public static let defaultPorts: [UInt16] = [143]
 
     public static func matchesContent(_ data: Data) -> Bool {
@@ -415,7 +414,7 @@ public struct IMAPConnectionAnalyzer: ProtocolAnalyzer {
     /// The command that last announced a literal.
     private var literalTag: String?
     private var pendingByTag: [String: PendingCommand] = [:]
-    private var upgradedTLS: TLSConnectionAnalyzer?
+    var upgradedTLS: TLSConnectionAnalyzer?
     private let maxBufferBytes = 65_536
 
     public init(connection: TCPConnectionID) {
@@ -428,11 +427,10 @@ public struct IMAPConnectionAnalyzer: ProtocolAnalyzer {
         self.keyLog = keyLog
     }
 
-    public mutating func handle(
+    mutating func read(
         _ event: ConnectionStreamEvent,
         at now: Duration
     ) -> [Transaction] {
-        if let events = upgradedTLS?.handle(event, at: now) { return events }
 
         switch event {
         case .data(.clientToServer, let data):
@@ -540,7 +538,7 @@ public struct IMAPConnectionAnalyzer: ProtocolAnalyzer {
 }
 
 /// Per-connection POP3 analyzer (RFC 1939) with `STLS` handoff to TLS.
-public struct POP3ConnectionAnalyzer: ProtocolAnalyzer {
+public struct POP3ConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
     public static let defaultPorts: [UInt16] = [110]
 
     public static func matchesContent(_ data: Data) -> Bool {
@@ -568,7 +566,7 @@ public struct POP3ConnectionAnalyzer: ProtocolAnalyzer {
     /// line is an answer, not a command.
     private var expectingAuthResponse = false
     private var pending = ReplyQueue<PendingCommand>(capacity: 256)
-    private var upgradedTLS: TLSConnectionAnalyzer?
+    var upgradedTLS: TLSConnectionAnalyzer?
     private let maxBufferBytes = 65_536
 
     public init(connection: TCPConnectionID) {
@@ -581,11 +579,10 @@ public struct POP3ConnectionAnalyzer: ProtocolAnalyzer {
         self.keyLog = keyLog
     }
 
-    public mutating func handle(
+    mutating func read(
         _ event: ConnectionStreamEvent,
         at now: Duration
     ) -> [Transaction] {
-        if let events = upgradedTLS?.handle(event, at: now) { return events }
 
         switch event {
         case .data(.clientToServer, let data):
@@ -741,7 +738,7 @@ public struct POP3ConnectionAnalyzer: ProtocolAnalyzer {
 /// Per-connection FTP control-channel analyzer (RFC 959 / RFC 2428) with
 /// `AUTH TLS` / `AUTH SSL` handoff to TLS and `PASV`/`EPSV`/`PORT` data-channel
 /// endpoint extraction.
-public struct FTPConnectionAnalyzer: ProtocolAnalyzer {
+public struct FTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
     public static let defaultPorts: [UInt16] = [21]
 
     public static func matchesContent(_ data: Data) -> Bool { isFTPGreeting(data) }
@@ -784,7 +781,7 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer {
     private var multilineCode: Int?
     /// What the server said first about the transfer it answers now.
     private var preliminary: PreliminaryReply?
-    private var upgradedTLS: TLSConnectionAnalyzer?
+    var upgradedTLS: TLSConnectionAnalyzer?
     private let maxBufferBytes = 65_536
 
     public init(connection: TCPConnectionID) {
@@ -797,11 +794,10 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer {
         self.keyLog = keyLog
     }
 
-    public mutating func handle(
+    mutating func read(
         _ event: ConnectionStreamEvent,
         at now: Duration
     ) -> [Transaction] {
-        if let events = upgradedTLS?.handle(event, at: now) { return events }
 
         switch event {
         case .data(.clientToServer, let data):

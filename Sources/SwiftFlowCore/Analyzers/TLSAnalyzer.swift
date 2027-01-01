@@ -147,179 +147,16 @@ private struct TLSClientVerdict: Sendable {
     mutating func finish() { isDecided = true }
 }
 
-/// Per-direction record-framing & decryption engine for offline TLS 1.2 / 1.3
-/// decryption using `SSLKeyLog`.
-private struct TLSDecryptDirection: Sendable {
-    enum Mode: Sendable {
-        case tls13(
-            secret: Data, cipherSuite: UInt16, appKeys: TLS13TrafficKeys,
-            handshakeKeys: TLS13TrafficKeys?)
-        case tls12(keyBlock: TLS12KeyBlock, isClient: Bool)
-    }
-
-    private var mode: Mode
-    private var buffer = ByteQueue()
-    private var inAppPhase = false
-    private var appSeq: UInt64 = 0
-    private var hsSeq: UInt64 = 0
-    private var tls12Encrypted = false
-    private var tls12Seq: UInt64 = 0
-    private let maxBufferBytes = 4 * 1024 * 1024
-    private var failed = false
-
-    init(mode: Mode) {
-        self.mode = mode
-    }
-
-    mutating func consume(_ data: Data) -> [Data] {
-        guard !failed else { return [] }
-        buffer.append(data)
-        if buffer.count > maxBufferBytes {
-            fail()
-            return []
-        }
-
-        var plaintextChunks: [Data] = []
-        while buffer.count >= 5 {
-            let unread = buffer.unread
-            let b = unread.startIndex
-            let contentType = unread[b]
-            let legacyVersion = UInt16(unread[b + 1]) << 8 | UInt16(unread[b + 2])
-            let declaredLength = Int(unread[b + 3]) << 8 | Int(unread[b + 4])
-            guard (20...23).contains(contentType), legacyVersion >> 8 == 3,
-                declaredLength <= 18_432
-            else {
-                fail()
-                return plaintextChunks
-            }
-            let wireLen = 5 + declaredLength
-            guard unread.count >= wireLen else { break }
-
-            let fragment = Data(unread[(b + 5)..<(b + wireLen)])
-            buffer.removeFirst(wireLen)
-
-            switch mode {
-            case let .tls13(secret, cipherSuite, appKeys, handshakeKeys):
-                // Plaintext ClientHello/ServerHello (22) or middlebox CCS (20)
-                // do not consume encrypted record sequence numbers.
-                guard contentType == 23 else { continue }
-                if !inAppPhase {
-                    // Attempt application-traffic key at seq 0 first so captures
-                    // lacking handshake secrets skip handshake records seamlessly.
-                    if let dec = appKeys.decryptRecord(
-                        contentType: contentType,
-                        legacyVersion: legacyVersion,
-                        ciphertext: fragment,
-                        sequenceNumber: 0)
-                    {
-                        inAppPhase = true
-                        appSeq = 1
-                        if dec.contentType == 23 && !dec.plaintext.isEmpty {
-                            plaintextChunks.append(dec.plaintext)
-                        }
-                    } else if let hsKeys = handshakeKeys,
-                        hsKeys.decryptRecord(
-                            contentType: contentType,
-                            legacyVersion: legacyVersion,
-                            ciphertext: fragment,
-                            sequenceNumber: hsSeq) != nil
-                    {
-                        hsSeq += 1
-                    }
-                    // Otherwise: encrypted handshake record without handshake key; skip.
-                } else {
-                    if let dec = appKeys.decryptRecord(
-                        contentType: contentType,
-                        legacyVersion: legacyVersion,
-                        ciphertext: fragment,
-                        sequenceNumber: appSeq)
-                    {
-                        appSeq += 1
-                        if dec.contentType == 23 && !dec.plaintext.isEmpty {
-                            plaintextChunks.append(dec.plaintext)
-                        } else if dec.contentType == 22, Self.endsWithKeyUpdate(dec.plaintext) {
-                            // The sender's next record uses new keys, counted
-                            // from zero (RFC 8446 §7.2).
-                            let next = TLS13TrafficKeys.hkdfExpandLabel(
-                                prk: secret, label: "traffic upd", length: secret.count,
-                                useSHA384: secret.count == 48)
-                            guard
-                                let keys = TLS13TrafficKeys(
-                                    trafficSecret: next, cipherSuite: cipherSuite)
-                            else {
-                                fail()
-                                return plaintextChunks
-                            }
-                            mode = .tls13(
-                                secret: next, cipherSuite: cipherSuite, appKeys: keys,
-                                handshakeKeys: handshakeKeys)
-                            appSeq = 0
-                        }
-                    } else {
-                        // Records are missing, so the sequence number is unknown.
-                        fail()
-                        return plaintextChunks
-                    }
-                }
-
-            case let .tls12(keyBlock, isClient):
-                if !tls12Encrypted {
-                    if contentType == 20 {  // ChangeCipherSpec flips encryption on
-                        tls12Encrypted = true
-                        tls12Seq = 0
-                    }
-                    continue
-                }
-                if let plain = keyBlock.decryptRecord(
-                    contentType: contentType,
-                    version: legacyVersion,
-                    fragment: fragment,
-                    sequenceNumber: tls12Seq,
-                    isClient: isClient)
-                {
-                    tls12Seq += 1
-                    if contentType == 23 && !plain.isEmpty {
-                        plaintextChunks.append(plain)
-                    }
-                } else {
-                    fail()
-                    return plaintextChunks
-                }
-            }
-        }
-        return plaintextChunks
-    }
-
-    /// Whether the last message in a decrypted handshake record is a KeyUpdate.
-    private static func endsWithKeyUpdate(_ plaintext: Data) -> Bool {
-        var rest = plaintext
-        while rest.count >= 4 {
-            let start = rest.startIndex
-            let length =
-                Int(rest[start + 1]) << 16 | Int(rest[start + 2]) << 8 | Int(rest[start + 3])
-            if rest.count == 4 + length { return rest[start] == 24 && length == 1 }
-            rest = rest.dropFirst(4 + length)
-        }
-        return false
-    }
-
-    /// Stops decrypting this direction: record sequence numbers cannot be
-    /// recovered once bytes are missing.
-    mutating func fail() {
-        failed = true
-        buffer.removeAll()
-    }
-}
-
 /// Per-connection TLS analyzer with optional offline TLS 1.2 / 1.3 decryption.
 ///
 /// Always reports the cleartext handshake as a `"tls"` ``Transaction`` (SNI,
 /// ALPN, JA3/JA3S, JA4/JA4S, negotiated version/cipher, TLS ≤ 1.2 certificates
 /// with JA4X). When constructed with an `SSLKeyLog` (or registered through
 /// `AnalyzerRegistry.registerTLS(keyLog:ports:)`), it
-/// also decrypts application-data records and feeds the plaintext stream into
-/// an inner `HTTPConnectionAnalyzer` or `HTTP2ConnectionAnalyzer`, emitting
-/// decrypted HTTP/1.x or HTTP/2 transactions and carved files transparently.
+/// also opens the records and hands their content to the analyzer of the
+/// protocol inside, such as HTTP/2, DNS or IMAP. That is chosen by ALPN, then by
+/// port, then by content. The handshake record then also tells what TLS 1.3
+/// encrypts: the chosen protocol, the certificates and the client's refusal.
 public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     public static let defaultPorts: [UInt16] = [443, 8443]
 
@@ -362,7 +199,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     private var clientBytes = 0
     private var serverBytes = 0
 
-    // Offline decryption state (allocated only when `keyLog != nil`).
+    // State for a key log (used only when `keyLog != nil`).
     private var pendingClientRaw = Data()
     private var pendingServerRaw = Data()
     /// Bytes are missing from a direction's pending data, so it cannot be
@@ -372,11 +209,29 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     private var serverRawBroken = false
     private static let maxPendingRaw = 262_144
     private var decryptionInitialized = false
-    private var clientDecryptor: TLSDecryptDirection?
-    private var serverDecryptor: TLSDecryptDirection?
-    private var innerAnalyzer: (any ProtocolAnalyzer)?
-    private var innerProbe = Data()
-    private var innerPendingEvents: [(StreamDirection, Data, Duration)] = []
+    private var clientOpener: TLSRecordOpener?
+    private var serverOpener: TLSRecordOpener?
+    private var clientMessages = TLSHandshakeReader()
+    private var serverMessages = TLSHandshakeReader()
+    /// The randoms of a renegotiation, whose hellos are encrypted.
+    private var newClientRandom: Data?
+    private var clientFinished = false
+    private var serverFinished = false
+    /// The client refused the handshake, or the server gave it up, with an
+    /// encrypted alert.
+    private var hiddenRefusal = false
+    /// The protocol that a TLS 1.3 server chose.
+    private var hiddenProtocol: String?
+    /// What the client sent before the server's answer, until that says whether
+    /// it is accepted.
+    private var earlyData: [(Data, Duration)] = []
+    private static let maxEarlyBytes = 262_144
+    /// What reads the content.
+    private let contents: AnalyzerRegistry?
+    private var inner: ConnectionAnalysis?
+    /// The protocol that switched to TLS reads the content itself.
+    private var isUpgrade = false
+    private var opened: [ConnectionStreamEvent] = []
 
     public init(connection: TCPConnectionID) {
         self.init(connection: connection, keyLog: nil)
@@ -389,10 +244,16 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     /// Creates a TLS analyzer with optional offline decryption secrets.
     /// `computesMD5` applies to files in decrypted HTTP; see
     /// ``AnalyzerRegistry/computesMD5``.
-    public init(connection: TCPConnectionID, keyLog: SSLKeyLog?, computesMD5: Bool = true) {
+    /// `contents` analyzes what is inside, and defaults to every protocol of
+    /// this library.
+    public init(
+        connection: TCPConnectionID, keyLog: SSLKeyLog?, computesMD5: Bool = true,
+        contents: AnalyzerRegistry? = nil
+    ) {
         self.id = connection
         self.keyLog = keyLog
         self.computesMD5 = computesMD5
+        self.contents = contents
     }
 
     public mutating func handle(
@@ -418,9 +279,8 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
                     out += feedEncrypted(data, direction: .clientToServer, at: now)
                 }
             }
-            out += complete(at: now)
-            out += tryActivateDecryption(at: now)
-            return out
+            let inside = tryActivateDecryption(at: now)
+            return complete(at: now) + out + inside
 
         case .data(.serverToClient, let data):
             var out: [Transaction] = []
@@ -444,29 +304,30 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
                     out += feedEncrypted(data, direction: .serverToClient, at: now)
                 }
             }
-            out += complete(at: now)
-            out += tryActivateDecryption(at: now)
-            return out
+            let inside = tryActivateDecryption(at: now)
+            return complete(at: now) + out + inside
 
         case .gap(.clientToServer, let length):
             if clientHello == nil { clientParser.release() }
-            clientDecryptor?.fail()
+            clientOpener?.fail()
             if !decryptionInitialized { clientRawBroken = true }
             clientVerdict.finish()
-            return complete(at: now)
-                + (innerAnalyzer?.handle(.gap(.clientToServer, length), at: now) ?? [])
+            return complete(at: now) + handleInside(.gap(.clientToServer, length), at: now)
 
         case .gap(.serverToClient, let length):
             var out: [Transaction] = []
             if !serverSettled, !emitted { out += settle(at: now) }
-            serverDecryptor?.fail()
+            serverOpener?.fail()
             if !decryptionInitialized { serverRawBroken = true }
-            out += innerAnalyzer?.handle(.gap(.serverToClient, length), at: now) ?? []
+            out += complete(at: now)
+            out += handleInside(.gap(.serverToClient, length), at: now)
             return out
 
         case .closed(let reason):
             var out: [Transaction] = []
             clientVerdict.finish()
+            clientOpener?.fail()
+            serverOpener?.fail()
             if !emitted {
                 out += settle(at: now)
                 if !emitted, clientHello != nil {
@@ -484,7 +345,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             serverParser.release()
             pendingClientRaw.removeAll(keepingCapacity: false)
             pendingServerRaw.removeAll(keepingCapacity: false)
-            out += innerAnalyzer?.handle(.closed(reason), at: now) ?? []
+            out += handleInside(.closed(reason), at: now)
             return out
         }
     }
@@ -503,61 +364,30 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     }
 
     private mutating func tryActivateDecryption(at now: Duration) -> [Transaction] {
-        guard !decryptionInitialized, let keyLog,
-            let ch = clientHello, let sh = serverHello
+        guard !decryptionInitialized, let keyLog, let ch = clientHello, let sh = serverHello
         else { return [] }
         decryptionInitialized = true
 
         if sh.negotiatedVersion >= 0x0304 {
-            if let cSecret = keyLog.secret(forClientRandom: ch.random, label: .clientTrafficSecret0),
-                let cApp = TLS13TrafficKeys(trafficSecret: cSecret, cipherSuite: sh.cipherSuite)
-            {
-                let cHS = keyLog.secret(
-                    forClientRandom: ch.random, label: .clientHandshakeTrafficSecret
-                ).flatMap { TLS13TrafficKeys(trafficSecret: $0, cipherSuite: sh.cipherSuite) }
-                clientDecryptor = TLSDecryptDirection(
-                    mode: .tls13(
-                        secret: cSecret, cipherSuite: sh.cipherSuite, appKeys: cApp,
-                        handshakeKeys: cHS))
-            }
-            if let sSecret = keyLog.secret(forClientRandom: ch.random, label: .serverTrafficSecret0),
-                let sApp = TLS13TrafficKeys(trafficSecret: sSecret, cipherSuite: sh.cipherSuite)
-            {
-                let sHS = keyLog.secret(
-                    forClientRandom: ch.random, label: .serverHandshakeTrafficSecret
-                ).flatMap { TLS13TrafficKeys(trafficSecret: $0, cipherSuite: sh.cipherSuite) }
-                serverDecryptor = TLSDecryptDirection(
-                    mode: .tls13(
-                        secret: sSecret, cipherSuite: sh.cipherSuite, appKeys: sApp,
-                        handshakeKeys: sHS))
-            }
-        } else if sh.negotiatedVersion == 0x0303 {
-            if let master = keyLog.secret(forClientRandom: ch.random, label: .clientRandom),
-                let block = TLS12KeyBlock.derive(
-                    masterSecret: master,
-                    clientRandom: ch.random,
-                    serverRandom: sh.random,
-                    cipherSuite: sh.cipherSuite)
-            {
-                clientDecryptor = TLSDecryptDirection(mode: .tls12(keyBlock: block, isClient: true))
-                serverDecryptor = TLSDecryptDirection(mode: .tls12(keyBlock: block, isClient: false))
-            }
+            clientOpener = TLSRecordOpener(
+                keyLog: keyLog, clientRandom: ch.random, suite: sh.cipherSuite, isClient: true)
+            serverOpener = TLSRecordOpener(
+                keyLog: keyLog, clientRandom: ch.random, suite: sh.cipherSuite, isClient: false)
+        } else if sh.negotiatedVersion == 0x0303,
+            let keys = Self.keyBlock(keyLog, ch.random, sh.random, sh.cipherSuite)
+        {
+            clientOpener = TLSRecordOpener(keys: keys, isClient: true)
+            serverOpener = TLSRecordOpener(keys: keys, isClient: false)
         }
-
-        if sh.alpnProtocol == "h2" {
-            innerAnalyzer = HTTP2ConnectionAnalyzer(connection: id, computesMD5: computesMD5)
-        } else if sh.alpnProtocol == "http/1.1" || sh.alpnProtocol == "http/1.0" {
-            innerAnalyzer = HTTPConnectionAnalyzer(connection: id, computesMD5: computesMD5)
-        }
-
-        if clientRawBroken { clientDecryptor = nil }
-        if serverRawBroken { serverDecryptor = nil }
+        clientMessages.version = sh.negotiatedVersion
+        serverMessages.version = sh.negotiatedVersion
+        if clientRawBroken { clientOpener = nil }
+        if serverRawBroken { serverOpener = nil }
 
         let clientBuffered = pendingClientRaw
         let serverBuffered = pendingServerRaw
         pendingClientRaw.removeAll(keepingCapacity: false)
         pendingServerRaw.removeAll(keepingCapacity: false)
-
         var out: [Transaction] = []
         if !clientBuffered.isEmpty {
             out += feedEncrypted(clientBuffered, direction: .clientToServer, at: now)
@@ -568,61 +398,112 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         return out
     }
 
+    private static func keyBlock(
+        _ keyLog: SSLKeyLog, _ clientRandom: Data, _ serverRandom: Data, _ suite: UInt16
+    ) -> TLS12KeyBlock? {
+        keyLog.secret(forClientRandom: clientRandom, label: .clientRandom).flatMap {
+            TLS12KeyBlock.derive(
+                masterSecret: $0, clientRandom: clientRandom, serverRandom: serverRandom,
+                cipherSuite: suite)
+        }
+    }
+
     private mutating func feedEncrypted(
         _ data: Data, direction: StreamDirection, at now: Duration
     ) -> [Transaction] {
-        let chunks: [Data]
-        switch direction {
-        case .clientToServer:
-            chunks = clientDecryptor?.consume(data) ?? []
-        case .serverToClient:
-            chunks = serverDecryptor?.consume(data) ?? []
-        }
+        let isClient = direction == .clientToServer
+        let parts = (isClient ? clientOpener?.consume(data) : serverOpener?.consume(data)) ?? []
         var out: [Transaction] = []
-        for plaintext in chunks {
-            out += dispatchDecrypted(plaintext, direction: direction, at: now)
+        for part in parts {
+            switch part {
+            case .data(let plain):
+                out += deliverEarlyData()
+                out += handleInside(.data(direction, plain), at: now)
+            case .early(let plain):
+                if earlyData.reduce(plain.count, { $0 + $1.0.count }) <= Self.maxEarlyBytes {
+                    earlyData.append((plain, now))
+                }
+            case .handshake(let plain):
+                let messages =
+                    isClient ? clientMessages.receive(plain) : serverMessages.receive(plain)
+                for message in messages { out += note(message, fromClient: isClient) }
+            case .alert(let level, let code):
+                // Fatal alerts end a handshake. A client can also cancel it.
+                if !clientFinished, level == 2 || code == 90 { hiddenRefusal = true }
+            }
         }
         return out
     }
 
-    private mutating func dispatchDecrypted(
-        _ plaintext: Data, direction: StreamDirection, at now: Duration
+    private mutating func deliverEarlyData() -> [Transaction] {
+        guard !earlyData.isEmpty else { return [] }
+        let waiting = earlyData
+        earlyData = []
+        return waiting.flatMap { handleInside(.data(.clientToServer, $0.0), at: $0.1) }
+    }
+
+    /// Reads an encrypted handshake message.
+    private mutating func note(_ message: TLSHandshakeMessage, fromClient: Bool) -> [Transaction] {
+        switch message {
+        case .encryptedExtensions(let list) where !fromClient:
+            var isAccepted = false
+            for item in list {
+                if item.type == 42 { isAccepted = true }
+                if case .applicationProtocols(let names) = item.content { hiddenProtocol = names.first }
+            }
+            if isAccepted { return deliverEarlyData() }
+            earlyData = []
+        case .certificate(_, let entries) where !fromClient,
+            .compressedCertificate(_, _, let entries) where !fromClient:
+            if certificates.isEmpty { certificates = entries.compactMap(\.certificate) }
+        case .finished:
+            if fromClient { clientFinished = true } else { serverFinished = true }
+        case .clientHello(let hello) where fromClient:
+            newClientRandom = Data(hello.random)
+        case .serverHello(let hello) where !fromClient:
+            guard let keyLog, let random = newClientRandom, let suite = hello.cipherSuites.first,
+                let keys = Self.keyBlock(keyLog, random, Data(hello.random), suite)
+            else { break }
+            newClientRandom = nil
+            clientOpener?.rekey(keys)
+            serverOpener?.rekey(keys)
+        default: break
+        }
+        return []
+    }
+
+    /// Hands an event to the protocol inside.
+    private mutating func handleInside(
+        _ event: ConnectionStreamEvent, at now: Duration
     ) -> [Transaction] {
-        if let events = innerAnalyzer?.handle(.data(direction, plaintext), at: now) {
-            return events
-        }
-
-        // Content-detect inner HTTP/2 vs HTTP/1.x when ALPN was absent.
-        if direction == .clientToServer {
-            if innerProbe.count < 64 {
-                innerProbe.append(plaintext.prefix(64 - innerProbe.count))
-            }
-        }
-        innerPendingEvents.append((direction, plaintext, now))
-
-        var chosen: (any ProtocolAnalyzer)?
-        if HTTP2Framer.looksLikeHTTP2Preface(innerProbe) {
-            chosen = HTTP2ConnectionAnalyzer(connection: id, computesMD5: computesMD5)
-        } else if HTTPFramer.looksLikeHTTPRequest(innerProbe) {
-            chosen = HTTPConnectionAnalyzer(connection: id, computesMD5: computesMD5)
-        }
-
-        guard var analyzer = chosen else {
-            if innerProbe.count >= 64 || innerPendingEvents.count > 16 {
-                innerPendingEvents.removeAll(keepingCapacity: false)
-            }
+        if isUpgrade {
+            if case .data = event { opened.append(event) } else if inner != nil { opened.append(event) }
+            // Only marks that something was inside.
+            inner = inner ?? ConnectionAnalysis()
             return []
         }
-
-        let replayEvents = innerPendingEvents
-        innerPendingEvents.removeAll(keepingCapacity: false)
-        innerProbe.removeAll(keepingCapacity: false)
-        var out: [Transaction] = []
-        for (dir, bytes, ts) in replayEvents {
-            out += analyzer.handle(.data(dir, bytes), at: ts)
+        let contents = contents ?? (computesMD5 ? .everything : .everythingWithoutMD5)
+        if inner == nil {
+            guard case .data = event else { return [] }
+            inner = contents.analysis(of: id, negotiated: serverHello?.alpnProtocol ?? hiddenProtocol)
         }
-        innerAnalyzer = analyzer
-        return out
+        return contents.advance(&inner!, of: id, with: event, at: now)
+    }
+
+    /// What was inside since the last call, for the protocol that switched to
+    /// TLS.
+    mutating func takeContents() -> [ConnectionStreamEvent] {
+        guard !opened.isEmpty else { return [] }
+        defer { opened = [] }
+        return opened
+    }
+
+    /// Whether the rest of an encrypted handshake is still to come, and will be
+    /// readable.
+    private var awaitsSecrets: Bool {
+        guard let serverHello, serverHello.negotiatedVersion >= 0x0304, !hiddenRefusal else { return false }
+        if !serverFinished { return serverOpener?.opensHandshake == true }
+        return !clientFinished && clientOpener?.opensHandshake == true
     }
 
     // MARK: - Handshake completion
@@ -694,12 +575,12 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             // its answer.
             let awaitsClient =
                 !certificates.isEmpty && !serverMovedOn && server.negotiatedVersion < 0x0304
-            guard !awaitsClient || clientVerdict.isDecided else { return [] }
+            guard !awaitsSecrets, !awaitsClient || clientVerdict.isDecided else { return [] }
             emitted = true
             clientParser.release()
             serverParser.release()
             let status: Transaction.Status =
-                awaitsClient && clientVerdict.isRejection ? .error : .ok
+                hiddenRefusal || awaitsClient && clientVerdict.isRejection ? .error : .ok
             return [handshakeEvent(client: client, server: server, status: status, at: settled)]
         }
         return []
@@ -729,20 +610,8 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             buffers[.tlsJa4s] = Array(server.ja4s.utf8)
             buffers[.tlsVersion] = Array(server.negotiatedVersionName.utf8)
             buffers[.tlsCipher] = Array(server.cipherSuiteName.utf8)
-            if let alpn = server.alpnProtocol {
+            if let alpn = server.alpnProtocol ?? hiddenProtocol {
                 buffers[.tlsAlpn] = Array(alpn.utf8)
-            }
-        }
-
-        let chain = certificates.map(CertificateInfo.init(certificate:))
-        if let leaf = chain.first {
-            buffers[.tlsCertSubject] = Array(leaf.subject.utf8)
-            buffers[.tlsCertIssuer] = Array(leaf.issuer.utf8)
-            buffers[.tlsCertSerial] = Array(leaf.serial.utf8)
-            let colonSHA1 = certificates.first?.sha1FingerprintColonSeparated ?? leaf.colonSeparatedSHA1
-            buffers[.tlsCertFingerprint] = Array(colonSHA1.utf8)
-            if let ja4x = leaf.ja4x {
-                buffers[.tlsCertJa4x] = Array(ja4x.utf8)
             }
         }
 
@@ -760,7 +629,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             bytesIn: serverBytes,
             buffers: buffers
         )
-        event.certificates = chain
+        event.noteCertificates(certificates)
         return event
     }
 
@@ -792,6 +661,20 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             bytesIn: serverBytes,
             buffers: buffers
         )
+    }
+}
+
+extension Transaction {
+    /// Adds the certificates of a server, its own first.
+    mutating func noteCertificates(_ certificates: [X509Certificate]) {
+        self.certificates = certificates.map(CertificateInfo.init(certificate:))
+        guard let leaf = self.certificates.first else { return }
+        buffers[.tlsCertSubject] = Array(leaf.subject.utf8)
+        buffers[.tlsCertIssuer] = Array(leaf.issuer.utf8)
+        buffers[.tlsCertSerial] = Array(leaf.serial.utf8)
+        let colonSHA1 = certificates.first?.sha1FingerprintColonSeparated ?? leaf.colonSeparatedSHA1
+        buffers[.tlsCertFingerprint] = Array(colonSHA1.utf8)
+        if let ja4x = leaf.ja4x { buffers[.tlsCertJa4x] = Array(ja4x.utf8) }
     }
 }
 
@@ -849,6 +732,7 @@ extension TLSConnectionAnalyzer {
         at now: Duration, into transactions: inout [Transaction]
     ) -> TLSConnectionAnalyzer {
         var tls = TLSConnectionAnalyzer(connection: connection, keyLog: keyLog)
+        tls.isUpgrade = true
         if !client.isEmpty {
             transactions += tls.handle(.data(.clientToServer, Data(client.unread)), at: now)
         }
@@ -858,5 +742,24 @@ extension TLSConnectionAnalyzer {
         client.removeAll()
         server.removeAll()
         return tls
+    }
+}
+
+/// A protocol that can switch its connection to TLS, as with `STARTTLS`. With a
+/// key log it goes on to read what is inside.
+protocol UpgradableAnalyzer: ProtocolAnalyzer {
+    var upgradedTLS: TLSConnectionAnalyzer? { get set }
+    /// Reads an event of the protocol itself, before or inside TLS.
+    mutating func read(_ event: ConnectionStreamEvent, at now: Duration) -> [Transaction]
+}
+
+extension UpgradableAnalyzer {
+    public mutating func handle(
+        _ event: ConnectionStreamEvent, at now: Duration
+    ) -> [Transaction] {
+        guard upgradedTLS != nil else { return read(event, at: now) }
+        var out = upgradedTLS!.handle(event, at: now)
+        for event in upgradedTLS!.takeContents() { out += read(event, at: now) }
+        return out
     }
 }

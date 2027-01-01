@@ -14,7 +14,7 @@ import SwiftPacketCore
 /// user/database extraction, and Simple Query (`'Q'`) / Extended `Parse` (`'P'`)
 /// correlation against `CommandComplete` (`'C'`), `ReadyForQuery` (`'Z'`), and
 /// `ErrorResponse` (`'E'`).
-public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer {
+public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
     public static let defaultPorts: [UInt16] = [5432]
 
     private struct PendingQuery: Sendable {
@@ -67,7 +67,7 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer {
     private var isQueryReported = false
     /// The server is past the Parse messages and answers a Bind or Execute.
     private var isExecuting = false
-    private var upgradedTLS: TLSConnectionAnalyzer?
+    var upgradedTLS: TLSConnectionAnalyzer?
 
     public init(connection: TCPConnectionID) {
         self.id = connection
@@ -79,11 +79,10 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer {
         self.keyLog = keyLog
     }
 
-    public mutating func handle(
+    mutating func read(
         _ event: ConnectionStreamEvent,
         at now: Duration
     ) -> [Transaction] {
-        if let events = upgradedTLS?.handle(event, at: now) { return events }
         if isOpaque { return [] }
 
         switch event {
@@ -154,6 +153,7 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer {
 
     private mutating func upgradeToTLS(at now: Duration) -> [Transaction] {
         var out: [Transaction] = []
+        requestedEncryption = nil
         upgradedTLS = .takingOver(
             id, keyLog: keyLog, client: &client.buffer, server: &server.buffer,
             at: now, into: &out)
@@ -218,11 +218,11 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer {
     }
 
     private mutating func drainClient(at now: Duration) -> [Transaction] {
+        let isInside = upgradedTLS != nil
         while !startupDone {
-            guard requestedEncryption == nil, !isOpaque, upgradedTLS == nil,
-                let out = readStartup(at: now)
+            guard requestedEncryption == nil, !isOpaque, let out = readStartup(at: now)
             else { return [] }
-            if !out.isEmpty || upgradedTLS != nil { return out }
+            if !out.isEmpty || (upgradedTLS != nil) != isInside { return out }
         }
 
         while let frame = client.next(
@@ -396,7 +396,7 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer {
 }
 
 /// Per-connection MySQL / MariaDB wire-protocol analyzer (port 3306).
-public struct MySQLConnectionAnalyzer: ProtocolAnalyzer {
+public struct MySQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
     public static let defaultPorts: [UInt16] = [3306]
 
     private struct PendingQuery: Sendable {
@@ -431,7 +431,7 @@ public struct MySQLConnectionAnalyzer: ProtocolAnalyzer {
     /// Nothing more to read: Zstandard, or a loss among compressed bytes.
     private var isOpaque = false
     private var pending = ReplyQueue<PendingQuery>(capacity: 256)
-    private var upgradedTLS: TLSConnectionAnalyzer?
+    var upgradedTLS: TLSConnectionAnalyzer?
 
     public init(connection: TCPConnectionID) {
         self.init(connection: connection, keyLog: nil)
@@ -442,11 +442,10 @@ public struct MySQLConnectionAnalyzer: ProtocolAnalyzer {
         self.keyLog = keyLog
     }
 
-    public mutating func handle(
+    mutating func read(
         _ event: ConnectionStreamEvent,
         at now: Duration
     ) -> [Transaction] {
-        if let events = upgradedTLS?.handle(event, at: now) { return events }
         if isOpaque { return [] }
 
         switch event {

@@ -292,14 +292,22 @@ public struct QUICConnectionTracker: Sendable {
         public var sweepInterval: Duration
         /// Maximum CRYPTO reassembly bytes buffered per direction per flow.
         public var maxCryptoBufferBytes: Int
+        /// The secrets of connections to open. Their HTTP/3 requests and DNS
+        /// questions are then reported as well.
+        public var keyLog: SSLKeyLog?
+        /// Whether files inside HTTP/3 get an MD5. ``FlowEngine`` takes this
+        /// from its ``AnalyzerRegistry``.
+        public var computesMD5 = true
 
         public init(
             inactivityTimeout: Duration = .seconds(60),
             handshakeTimeout: Duration = .seconds(5),
             maxActiveConnections: Int = 100_000,
             sweepInterval: Duration = .seconds(1),
-            maxCryptoBufferBytes: Int = 16_384
+            maxCryptoBufferBytes: Int = 16_384,
+            keyLog: SSLKeyLog? = nil
         ) {
+            self.keyLog = keyLog
             self.inactivityTimeout = inactivityTimeout
             self.handshakeTimeout = handshakeTimeout
             self.maxActiveConnections = max(1, maxActiveConnections)
@@ -347,6 +355,10 @@ public struct QUICConnectionTracker: Sendable {
         var serverHello: ServerHandshake?
         /// The error with which the server refused the handshake.
         var refusal: String?
+        /// When the server answered.
+        var answeredAt: Duration?
+        /// What the key log shows of the rest.
+        var contents: QUICContents?
         var emitted: Bool
     }
 
@@ -384,6 +396,9 @@ public struct QUICConnectionTracker: Sendable {
                     !sample.message.cryptoFragments.isEmpty,
                     sample.message.destinationConnectionIDBytes != state.clientDCID
                 else { return nil }
+                if var old = state.contents {
+                    emitted += Self.stamp(old.finish(at: now), state)
+                }
                 state = Self.makeState(for: sample, at: now, configuration)
             }
             if sample.sourceEndpoint == state.client {
@@ -408,10 +423,14 @@ public struct QUICConnectionTracker: Sendable {
         }
 
         if flows.count >= configuration.maxActiveConnections,
-            let oldest = flows.popLRU()?.value,
-            !oldest.emitted, let tx = Self.makeTransaction(oldest, latency: nil)
+            let oldest = flows.popLRU()?.value
         {
-            emitted.append(tx)
+            if !oldest.emitted, let tx = Self.makeTransaction(oldest, latency: nil) {
+                emitted.append(tx)
+            }
+            if var contents = oldest.contents {
+                emitted += Self.stamp(contents.finish(at: now), oldest)
+            }
         }
 
         var state = Self.makeState(for: sample, at: now, configuration)
@@ -419,6 +438,32 @@ public struct QUICConnectionTracker: Sendable {
         Self.absorbClientSample(sample, into: &state, at: now)
         flows.upsert(key, value: state)
         return emitted
+    }
+
+    /// Whether packets after the handshake are of use; see ``Configuration``.
+    var opensContents: Bool { configuration.keyLog != nil }
+
+    /// Reads the packets of one datagram with the key log. Call it after
+    /// ``observe(_:at:)`` for the same datagram, which opens the connection.
+    mutating func observe(
+        datagram: Data, flowKey: FlowKey, source: FlowEndpoint, at now: Duration
+    ) -> [Transaction] {
+        flows.update(flowKey) { state -> [Transaction] in
+            guard state.contents != nil else { return [] }
+            state.lastSeen = now
+            let inside = state.contents!.receive(
+                datagram, fromServer: source == state.server, at: now)
+            let handshake = Self.completeIfReady(&state, at: now)
+            return (handshake.map { [$0] } ?? []) + Self.stamp(inside, state)
+        } ?? []
+    }
+
+    private static func stamp(_ transactions: [Transaction], _ state: FlowState) -> [Transaction] {
+        transactions.map {
+            var transaction = $0
+            transaction.uid = state.uid
+            return transaction
+        }
     }
 
     /// The state of a connection whose first client Initial is `sample`, before
@@ -444,6 +489,11 @@ public struct QUICConnectionTracker: Sendable {
             clientHello: nil,
             serverHello: nil,
             refusal: nil,
+            contents: configuration.keyLog.map {
+                QUICContents(
+                    keyLog: $0, client: sample.sourceEndpoint, server: sample.destinationEndpoint,
+                    computesMD5: configuration.computesMD5)
+            },
             emitted: false
         )
     }
@@ -463,6 +513,9 @@ public struct QUICConnectionTracker: Sendable {
             if let tx = Self.makeTransaction(state, latency: nil) {
                 out.append(tx)
             }
+        }
+        for state in flows.values {
+            if var contents = state.contents { out += Self.stamp(contents.finish(at: now), state) }
         }
         flows.removeAll()
         return out.sorted { $0.start < $1.start }
@@ -558,10 +611,15 @@ public struct QUICConnectionTracker: Sendable {
         guard !state.emitted, state.clientHello != nil,
             state.serverHello != nil || state.refusal != nil
         else { return nil }
+        let answered = state.answeredAt ?? now
+        state.answeredAt = answered
+        // The server's certificates and the client's answer are still to come.
+        guard state.refusal != nil || state.contents?.awaitsHandshake != true else { return nil }
+        if state.refusal == nil { state.refusal = state.contents?.refusal }
         state.emitted = true
         state.clientCrypto.release()
         state.serverCrypto.release()
-        let latency = now >= state.start ? (now - state.start) : .zero
+        let latency = answered >= state.start ? (answered - state.start) : .zero
         return makeTransaction(state, latency: state.refusal == nil ? latency : nil)
     }
 
@@ -603,7 +661,7 @@ public struct QUICConnectionTracker: Sendable {
             } else {
                 .ok
             }
-        return Transaction(
+        var transaction = Transaction(
             type: "quic",
             transport: .udp,
             client: state.client,
@@ -618,6 +676,8 @@ public struct QUICConnectionTracker: Sendable {
             uid: state.uid,
             buffers: buffers
         )
+        transaction.noteCertificates(state.contents?.certificates ?? [])
+        return transaction
     }
 
     private mutating func sweepIfDue(at now: Duration) -> [Transaction] {
@@ -654,9 +714,9 @@ public struct QUICConnectionTracker: Sendable {
             state.serverCrypto.release()
             if let tx = Self.makeTransaction(state, latency: nil) { emitted.append(tx) }
         }
-        for state in flows.removeAll(where: { now - $0.lastSeen > inactivity })
-        where !state.emitted {
-            if let tx = Self.makeTransaction(state, latency: nil) { emitted.append(tx) }
+        for state in flows.removeAll(where: { now - $0.lastSeen > inactivity }) {
+            if var contents = state.contents { emitted += Self.stamp(contents.finish(at: now), state) }
+            if !state.emitted, let tx = Self.makeTransaction(state, latency: nil) { emitted.append(tx) }
         }
         return emitted.sorted { $0.start < $1.start }
     }

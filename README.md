@@ -103,6 +103,10 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
   `SSH_MSG_KEXDH_REPLY` server host-key fingerprints), SIP, syslog, DHCP, NTP,
   CoAP, Modbus, BGP and TACACS+ — all emitting the
   shared neutral `Transaction` schema with named detection buffers.
+- **Contents of encrypted connections** — with an `SSLKEYLOGFILE` key log,
+  TLS 1.2, TLS 1.3 and QUIC open, including STARTTLS, early data, resumption and
+  key updates. What is inside (HTTP/1.1 to HTTP/3, DNS, mail, FTP, LDAP,
+  databases and more) goes to the same analyzers.
 - **File carver** — request *and* response bodies stream through SHA-256/MD5
   with a bounded MIME-sniff prefix (re-exporting `SwiftPacketCore.MIMESniffer`),
   so files are hashed in full past the 4 KiB inspect cap without ever being

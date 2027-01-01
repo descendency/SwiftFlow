@@ -75,7 +75,8 @@ let package = Package(
                 .product(name: "SwiftPacket", package: "SwiftPacket"),
                 .product(name: "SwiftPacketCore", package: "SwiftPacket"),
                 .product(name: "SwiftPacketReassembly", package: "SwiftPacket"),
-            ]
+            ],
+            resources: [.copy("Fixtures")]
         ),
     ],
     // Swift 6 language mode: complete concurrency checking is on by default,

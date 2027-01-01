@@ -168,7 +168,9 @@ public struct FlowEngine: Sendable {
             self.flows = FlowTable(configuration: configuration.flowTable)
             self.reassembler = TCPReassembler(configuration: configuration.reassembler)
             self.dnsTracker = DNSTransactionTracker(configuration: configuration.dns)
-            self.quicTracker = QUICConnectionTracker(configuration: configuration.quic)
+            var quic = configuration.quic
+            quic.computesMD5 = analyzers.computesMD5
+            self.quicTracker = QUICConnectionTracker(configuration: quic)
             self.dtlsTracker = DTLSConnectionTracker(configuration: configuration.dtls)
             self.kerberosTracker = KerberosUDPTracker(configuration: configuration.kerberos)
             self.datagramTracker = DatagramTracker(configuration: configuration.datagrams)
@@ -226,6 +228,14 @@ public struct FlowEngine: Sendable {
                 for transaction in quicTracker.observe(sample, at: time.offset) {
                     publishTransaction(
                         transaction, at: time, pendingClosedFlows: &closedFlows)
+                }
+            }
+            if quicTracker.opensContents, let identity, let payload = session.udp?.payload {
+                let transactions = quicTracker.observe(
+                    datagram: Data(payload), flowKey: identity.key, source: identity.source,
+                    at: time.offset)
+                for transaction in transactions {
+                    publishTransaction(transaction, at: time, pendingClosedFlows: &closedFlows)
                 }
             }
 
