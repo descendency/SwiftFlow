@@ -1,151 +1,13 @@
 import Foundation
 import SwiftPacketCore
 
-/// Parses one direction of an SSH connection: the cleartext identifier
-/// banner (`SSH-2.0-OpenSSH_9.6`) and the KEXINIT algorithm lists, from
-/// which the HASSH fingerprint is derived. Everything after key exchange is
-/// encrypted and ignored.
-///
-/// The *stateless* pieces — banner parsing and KEXINIT payload decoding
-/// (with the HASSH/HASSHServer fingerprints) — are SwiftPacket's
-/// `SSHIdentification` and `SSHKEXInit`; this type owns the stateful
-/// accumulation: waiting for a complete banner line and framing the SSH
-/// binary packet so an incomplete packet is distinguished from a malformed
-/// one.
-struct SSHDirectionParser {
-    private(set) var version: String?
-    private(set) var hassh: String?
-    /// The type of the server's key, such as `ssh-rsa`.
-    private(set) var hostKeyAlgorithm: String?
-    /// The host key algorithms this side named, best first.
-    private(set) var hostKeyAlgorithms: [String] = []
-    private(set) var hostKeyFingerprint: String?
-    private var buffer: [UInt8] = []
-    private var bannerDone = false
-    private var kexDone = false
-    /// The server's KEXINIT was read, and its host key may still come.
-    private(set) var awaitsHostKey = false
-
-    /// Guards against unbounded buffering on non-SSH or malformed input.
-    private let maxBuffer = 1 << 16
-
-    /// Feeds bytes; `isClient` picks the c2s vs s2c algorithm lists for
-    /// HASSH. Returns true once both the banner and KEXINIT are parsed.
-    mutating func consume(_ data: Data, isClient: Bool) -> Bool {
-        guard !(bannerDone && kexDone) || awaitsHostKey else { return true }
-        buffer.append(contentsOf: data)
-        if buffer.count > maxBuffer {
-            release()
-            return false
-        }
-        if awaitsHostKey {
-            parseHostKey()
-            return true
-        }
-
-        if !bannerDone { parseBanner() }
-        if bannerDone, !kexDone { parseBinaryPackets(isClient: isClient) }
-        if bannerDone, kexDone, !awaitsHostKey {
-            buffer.removeAll(keepingCapacity: false)
-        }
-        return bannerDone && kexDone
-    }
-
-    mutating func release() {
-        buffer.removeAll(keepingCapacity: false)
-        bannerDone = true
-        kexDone = true
-        awaitsHostKey = false
-    }
-
-    /// Parses the RFC 4253 §4.2 identification string (skipping any printable
-    /// pre-banner lines) using SwiftPacket 0.4's `SSHIdentification.parse`.
-    private mutating func parseBanner() {
-        guard let identification = SSHIdentification.parse(Data(buffer)) else {
-            if buffer.count > 4096 { release() }
-            return
-        }
-        version = identification.raw
-        if identification.bytesConsumed <= buffer.count {
-            buffer.removeFirst(identification.bytesConsumed)
-        }
-        bannerDone = true
-    }
-
-    /// Frames SSH binary packets via SwiftPacket 0.4's `SSHBinaryPacket.parse`,
-    /// skipping RFC 4253 ignorable messages (`IGNORE`, `DEBUG`, `UNIMPLEMENTED`,
-    /// `EXT_INFO`) that may precede `SSH_MSG_KEXINIT`. The server's host key is
-    /// read from the key exchange reply that follows.
-    private mutating func parseBinaryPackets(isClient: Bool) {
-        while !buffer.isEmpty {
-            switch SSHBinaryPacket.parse(Data(buffer), maximumPacketLength: maxBuffer) {
-            case .incomplete:
-                return
-            case .malformed:
-                kexDone = true
-                return
-            case let .packet(messageCode, payload, bytesConsumed):
-                buffer.removeFirst(bytesConsumed)
-                if SSHMessageCode.isIgnorable(messageCode) {
-                    continue
-                }
-                if messageCode == SSHMessageCode.kexInit {
-                    if let kexInit = SSHKEXInit.parsePayload(payload) {
-                        hassh = isClient ? kexInit.hassh : kexInit.hasshServer
-                        hostKeyAlgorithms = kexInit.serverHostKeyAlgorithms
-                    }
-                    kexDone = true
-                    if !isClient {
-                        awaitsHostKey = true
-                        parseHostKey()
-                    }
-                    return
-                }
-                if !isClient, messageCode == SSHMessageCode.kexDHReply,
-                    let reply = SSHKEXDHReply.parsePayload(payload)
-                {
-                    hostKeyAlgorithm = reply.hostKeyAlgorithm
-                    hostKeyFingerprint = reply.sha256Fingerprint
-                    continue
-                }
-                // Any other non-ignorable message before KEXINIT: give up on KEXINIT.
-                kexDone = true
-                return
-            }
-        }
-    }
-
-    /// Reads the server's messages after KEXINIT up to the one with its host
-    /// key. Without one, NEWKEYS ends the search: what follows is encrypted.
-    private mutating func parseHostKey() {
-        while awaitsHostKey {
-            switch SSHBinaryPacket.parse(Data(buffer), maximumPacketLength: maxBuffer) {
-            case .incomplete:
-                return
-            case .malformed:
-                awaitsHostKey = false
-            case .packet(SSHMessageCode.newKeys, _, _), .packet(SSHMessageCode.disconnect, _, _):
-                awaitsHostKey = false
-            case .packet(let messageCode, var payload, let bytesConsumed):
-                buffer.removeFirst(bytesConsumed)
-                // SSH_MSG_KEX_DH_GEX_REPLY has the same layout, and follows a
-                // message 31 without a key (RFC 4419 §3).
-                if messageCode == 33 { payload[payload.startIndex] = SSHMessageCode.kexDHReply }
-                if let reply = SSHKEXDHReply.parsePayload(payload) {
-                    hostKeyAlgorithm = reply.hostKeyAlgorithm
-                    hostKeyFingerprint = reply.sha256Fingerprint
-                    awaitsHostKey = false
-                }
-            }
-        }
-        buffer.removeAll(keepingCapacity: false)
-    }
-}
-
 /// Per-connection SSH analyzer. Reports the handshake as a transaction: the
 /// client's version banner as the "query", the server's as the "response",
-/// with HASSH / HASSHServer fingerprints (and server host-key algorithm /
-/// SHA-256 fingerprint when `SSH_MSG_KEXDH_REPLY` is observed). No decryption.
+/// with HASSH / HASSHServer fingerprints and the server's host key.
+///
+/// With the secrets of a key log it also reports each login (`ssh-auth`), each
+/// channel (`ssh-channel`), each forwarding of a port (`ssh-forward`), and each
+/// file operation (`sftp`). Passwords never go into a record.
 public struct SSHConnectionAnalyzer: ProtocolAnalyzer {
     public static let defaultPorts: [UInt16] = [22]
 
@@ -155,102 +17,151 @@ public struct SSHConnectionAnalyzer: ProtocolAnalyzer {
     public static func claims(_ data: Data) -> Bool { matchesContent(data) }
 
     private let id: TCPConnectionID
-    private var clientParser = SSHDirectionParser()
-    private var serverParser = SSHDirectionParser()
-    private var clientReady = false
-    private var serverReady = false
+    private var connection: SSHConnection
+    /// What goes on inside the encryption, if there is a key log.
+    private var session: SSHSessionReader?
+    /// The algorithms that each side named first, the client's in front.
+    private var offers: [SSHKEXInit?] = [nil, nil]
+    /// Whether each side named its algorithms, or will not any more.
+    private var isReady = [false, false]
+    /// The server's host key came, or cannot come any more.
+    private var hasKey = false
     private var emitted = false
+    /// A part of one side is missing, so its packets have no known start.
+    private var isLost = [false, false]
     /// When both sides had named their algorithms.
     private var negotiatedAt: Duration?
     private var firstSeen: Duration?
-    private var clientBytes = 0
-    private var serverBytes = 0
+    private var byteCounts = [0, 0]
+    /// The start of a server that sends no version.
+    private var greeting = Data()
+    private var notes = ProtocolDetails()
 
-    public init(connection: TCPConnectionID) {
-        self.id = connection
+    public init(connection: TCPConnectionID) { self.init(connection: connection, keyLog: nil) }
+
+    public init(connection: TCPConnectionID, keyLog: SSHKeyLog?, computesMD5: Bool = true) {
+        id = connection
+        self.connection = SSHConnection(keyLog: keyLog ?? SSHKeyLog())
+        session = keyLog.map { _ in SSHSessionReader(id: connection, computesMD5: computesMD5) }
     }
 
-    public mutating func handle(
-        _ event: ConnectionStreamEvent,
-        at now: Duration
-    ) -> [Transaction] {
+    public var connectionDetails: ProtocolDetails {
+        var details = session.map { notes.adding($0.notes) } ?? notes
+        if connection.keyExchangeCount > 1 { details.add("ssh.keyExchanges", String(connection.keyExchangeCount)) }
+        guard !emitted else { return details }
+        // A connection without a record still tells who spoke.
+        details.add("ssh.clientVersion", connection.clientIdentification?.raw)
+        details.add("ssh.serverVersion", connection.serverIdentification?.raw)
+        if connection.serverIdentification == nil {
+            details.add("ssh.greeting", lines(of: greeting))
+        }
+        return details
+    }
+
+    public mutating func handle(_ event: ConnectionStreamEvent, at now: Duration) -> [Transaction] {
         switch event {
-        case .data(.clientToServer, let data):
+        case .data(let direction, let data):
             if firstSeen == nil { firstSeen = now }
-            if !clientReady {
-                clientBytes += data.count
-                clientReady = clientParser.consume(data, isClient: true)
+            let side = direction == .clientToServer ? 0 : 1
+            guard !isLost[side] else { return [] }
+            if !isReady[side] { byteCounts[side] += data.count }
+            if side == 1, connection.serverIdentification == nil, greeting.count < 256 {
+                greeting.append(data.prefix(256 - greeting.count))
             }
-            return complete(at: now)
-        case .data(.serverToClient, let data):
-            if firstSeen == nil { firstSeen = now }
-            if !serverReady {
-                serverBytes += data.count
-                serverReady = serverParser.consume(data, isClient: false)
-            } else if serverParser.awaitsHostKey {
-                _ = serverParser.consume(data, isClient: false)
+            var out: [Transaction] = []
+            for packet in connection.receive(data, fromServer: side == 1) {
+                follow(packet, side)
+                // The record of the handshake comes first.
+                if !emitted { out += complete(at: now) }
+                if let message = packet.message {
+                    out += session?.read(message, side: side, bytes: packet.payload.count, at: now) ?? []
+                }
             }
-            return complete(at: now)
-        case .gap(.clientToServer, _):
-            if !clientReady {
-                clientParser.release()
-                clientReady = true
+            if connection.isSealed(fromServer: side == 1) {
+                isReady[side] = true
+                if side == 1 { hasKey = true }
             }
-            return []
-        case .gap(.serverToClient, _):
-            if !serverReady {
-                serverParser.release()
-                serverReady = true
-                return []
-            }
-            serverParser.release()
-            return negotiatedAt == nil ? [] : complete(at: now)
+            return emitted ? out : out + complete(at: now)
+        case .gap(let direction, _):
+            let side = direction == .clientToServer ? 0 : 1
+            isLost[side] = true
+            session?.lose(side)
+            let wasReady = isReady[side]
+            isReady[side] = true
+            if side == 1 { hasKey = true }
+            return wasReady && negotiatedAt != nil ? complete(at: now) : []
         case .closed:
-            clientParser.release()
-            serverParser.release()
+            var out: [Transaction] = []
             // Emit whatever we recovered if we at least saw both banners.
-            if !emitted, clientParser.version != nil, serverParser.version != nil {
+            if !emitted, connection.clientIdentification != nil, connection.serverIdentification != nil {
                 emitted = true
-                return [makeEvent(at: negotiatedAt ?? now)]
+                out.append(makeEvent(at: negotiatedAt ?? now))
             }
-            return []
+            return out + (session?.close(at: now) ?? [])
         }
     }
 
+    private mutating func follow(_ packet: SSHPacket, _ side: Int) {
+        switch packet.message {
+        case .keyExchangeInit(let offer):
+            if offers[side] == nil { offers[side] = offer }
+            isReady[side] = true
+            return
+        case .disconnect(let reason, let text):
+            notes.add("ssh.disconnect", reason.description)
+            notes.add("ssh.disconnectText", text)
+            if side == 1 { hasKey = true }
+        case .newKeys: if side == 1 { hasKey = true }
+        case .ignore, .debug, .unimplemented, .extensions: return
+        default: break
+        }
+        if side == 1, connection.hostKey != nil { hasKey = true }
+        // Nothing else comes before the algorithms.
+        isReady[side] = true
+    }
+
     private mutating func complete(at now: Duration) -> [Transaction] {
-        guard !emitted, clientReady, serverReady else { return [] }
-        guard clientParser.version != nil || serverParser.version != nil else { return [] }
+        guard !emitted, isReady[0], isReady[1] else { return [] }
+        guard connection.clientIdentification != nil || connection.serverIdentification != nil else { return [] }
         let negotiated = negotiatedAt ?? now
         negotiatedAt = negotiated
         // The key comes one round trip later.
-        guard !serverParser.awaitsHostKey else { return [] }
+        guard hasKey || offers[1] == nil else { return [] }
         emitted = true
         return [makeEvent(at: negotiated)]
     }
 
+    private func lines(of data: Data) -> [String] {
+        String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).map(String.init)
+    }
+
     private func makeEvent(at now: Duration) -> Transaction {
         var buffers: [TransactionField: [UInt8]] = [:]
-        if let version = clientParser.version {
-            buffers[.sshClientVersion] = Array(version.utf8)
+        func set(_ field: TransactionField, _ text: String?) { if let text { buffers[field] = Array(text.utf8) } }
+        set(.sshClientVersion, connection.clientIdentification?.raw)
+        set(.sshServerVersion, connection.serverIdentification?.raw)
+        set(.sshHassh, offers[0]?.hassh)
+        set(.sshHasshServer, offers[1]?.hasshServer)
+        if let key = connection.hostKey {
+            // The first one of the client that the server has too (RFC 4253 §7.1).
+            // It says more than the type of the key: `rsa-sha2-256` uses a key of
+            // type `ssh-rsa`.
+            let agreed = offers[0]?.serverHostKeyAlgorithms.first {
+                offers[1]?.serverHostKeyAlgorithms.contains($0) == true
+            }
+            set(.sshHostKeyAlgorithm, agreed ?? key.hostKeyAlgorithm)
+            set(.sshHostKeyFingerprint, key.sha256Fingerprint)
         }
-        if let version = serverParser.version {
-            buffers[.sshServerVersion] = Array(version.utf8)
+        var details = ProtocolDetails()
+        if let algorithms = connection.algorithms {
+            details.add("kex", algorithms.keyExchange)
+            details.add("cipher", algorithms.ciphers)
+            details.add("mac", algorithms.macs)
+            details.add("compression", algorithms.compressions.filter { $0 != "none" })
+            if connection.isStrict { details.add("kexOption", "strict") }
         }
-        if let hassh = clientParser.hassh { buffers[.sshHassh] = Array(hassh.utf8) }
-        if let hassh = serverParser.hassh { buffers[.sshHasshServer] = Array(hassh.utf8) }
-        // The first one of the client that the server has too (RFC 4253 §7.1).
-        // It says more than the type of the key: `rsa-sha2-256` uses a key of
-        // type `ssh-rsa`.
-        let agreed = clientParser.hostKeyAlgorithms.first {
-            serverParser.hostKeyAlgorithms.contains($0)
-        }
-        if let type = serverParser.hostKeyAlgorithm {
-            let alg = agreed ?? type
-            buffers[.sshHostKeyAlgorithm] = Array(alg.utf8)
-        }
-        if let fp = serverParser.hostKeyFingerprint {
-            buffers[.sshHostKeyFingerprint] = Array(fp.utf8)
-        }
+        if let isRight = connection.isGuessRight { details.add("kexGuess", isRight ? "right" : "wrong") }
+        details.add("greeting", connection.greeting)
         let start = firstSeen ?? now
         return Transaction(
             type: "ssh",
@@ -260,11 +171,12 @@ public struct SSHConnectionAnalyzer: ProtocolAnalyzer {
             start: start,
             latency: max(.zero, now - start),
             status: .ok,
-            query: clientParser.version,
-            response: serverParser.version,
-            bytesOut: clientBytes,
-            bytesIn: serverBytes,
-            buffers: buffers
+            query: connection.clientIdentification?.raw,
+            response: connection.serverIdentification?.raw,
+            bytesOut: byteCounts[0],
+            bytesIn: byteCounts[1],
+            buffers: buffers,
+            details: details
         )
     }
 }

@@ -42,9 +42,15 @@ public protocol ProtocolAnalyzer: Sendable {
         _ event: ConnectionStreamEvent,
         at now: Duration
     ) -> [Transaction]
+
+    /// What to add to the record of the flow when the connection closes: facts
+    /// that no transaction has. The default is nothing.
+    /// Mutating, so that nothing copies the analyzer.
+    var connectionDetails: ProtocolDetails { mutating get }
 }
 
 extension ProtocolAnalyzer {
+    public var connectionDetails: ProtocolDetails { ProtocolDetails() }
     public static func matchesContent(_ data: Data) -> Bool { false }
     public static func claims(_ data: Data) -> Bool { false }
 }
@@ -81,8 +87,23 @@ public struct AnalyzerRegistry: Sendable {
     private var factories: [UInt16: Factory] = [:]
     /// Content detectors for dynamic protocol detection, in registration
     /// order: `(does this look like my protocol?, make one)`.
-    private var detectors:
-        [(matches: @Sendable (Data) -> Bool, claims: @Sendable (Data) -> Bool, make: Factory)] = []
+    private var detectors: [Detector] = []
+    private struct Detector: Sendable {
+        /// Nil for a custom factory.
+        let type: ObjectIdentifier?
+        let matches, claims: @Sendable (Data) -> Bool
+        let make: Factory
+    }
+    /// A later registration of an analyzer takes the place of the first.
+    private mutating func detect<A: ProtocolAnalyzer>(_ type: A.Type, _ make: @escaping Factory) {
+        let id = ObjectIdentifier(type)
+        let new = Detector(type: id, matches: { A.matchesContent($0) }, claims: { A.claims($0) }, make: make)
+        if let index = detectors.firstIndex(where: { $0.type == id }) {
+            detectors[index] = new
+        } else {
+            detectors.append(new)
+        }
+    }
     /// The connections fed to ``observe(_:at:)``. The engine keeps those it
     /// analyzes itself, with everything else it knows about them.
     private var connections: [TCPConnectionID: ConnectionAnalysis] = [:]
@@ -100,7 +121,8 @@ public struct AnalyzerRegistry: Sendable {
 
     /// Registers `type` for its default ports, or for `ports` if given.
     /// Later registrations for the same port win. The analyzer's content
-    /// detector (if any) is added for off-port dynamic detection.
+    /// detector (if any) finds its protocol on other ports. Registering a
+    /// type again replaces its detector.
     public mutating func register<A: ProtocolAnalyzer>(
         _ type: A.Type,
         ports: [UInt16]? = nil
@@ -114,28 +136,97 @@ public struct AnalyzerRegistry: Sendable {
         for port in ports ?? A.defaultPorts {
             factories[port] = make
         }
-        detectors.append((
-            matches: { A.matchesContent($0) }, claims: { A.claims($0) }, make: make
-        ))
+        detect(A.self, make)
     }
 
-    /// Registers `TLSConnectionAnalyzer` configured with an `SSLKeyLog` for
-    /// offline TLS 1.2/1.3 decryption into inner HTTP/1.x or HTTP/2 streams.
+    /// Registers TLS with the secrets of a key log. `contents` analyzes what is
+    /// inside, and defaults to every protocol of this library. For
+    /// connections that begin in cleartext, see ``registerUpgrades(keyLog:)``.
     public mutating func registerTLS(
         keyLog: SSLKeyLog?,
-        ports: [UInt16]? = nil
+        ports: [UInt16]? = nil,
+        contents: AnalyzerRegistry? = nil
     ) {
         let computesMD5 = computesMD5
         let make: Factory = {
-            TLSConnectionAnalyzer(connection: $0, keyLog: keyLog, computesMD5: computesMD5)
+            TLSConnectionAnalyzer(
+                connection: $0, keyLog: keyLog, computesMD5: computesMD5, contents: contents)
         }
         for port in ports ?? TLSConnectionAnalyzer.defaultPorts {
             factories[port] = make
         }
-        detectors.append((
-            matches: { TLSConnectionAnalyzer.matchesContent($0) },
-            claims: { TLSConnectionAnalyzer.claims($0) }, make: make
-        ))
+        detect(TLSConnectionAnalyzer.self, make)
+    }
+
+    /// Registers the protocols that can switch to TLS, so that they read on
+    /// with the secrets of `keyLog`. Use this in place of ``register(_:ports:)``
+    /// for them.
+    public mutating func registerUpgrades(keyLog: SSLKeyLog?) {
+        let computesMD5 = computesMD5
+        add(SMTPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, computesMD5: computesMD5) }
+        add(IMAPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, computesMD5: computesMD5) }
+        add(POP3ConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, computesMD5: computesMD5) }
+        add(FTPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
+        add(LDAPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
+        add(MySQLConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, computesMD5: computesMD5) }
+        add(PostgreSQLConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
+    }
+
+    /// Registers a protocol whose analyzers `make` creates.
+    mutating func add<A: ProtocolAnalyzer>(
+        _ type: A.Type, _ make: @escaping @Sendable (TCPConnectionID) -> A
+    ) {
+        for port in A.defaultPorts { factories[port] = make }
+        detect(A.self, make)
+    }
+
+    /// Every analyzer of a protocol that can be inside TLS, on its own ports
+    /// and on those that it has for TLS.
+    static let everything = inside(computesMD5: true)
+    static let everythingWithoutMD5 = inside(computesMD5: false)
+
+    private static func inside(computesMD5: Bool) -> AnalyzerRegistry {
+        var registry = AnalyzerRegistry(computesMD5: computesMD5)
+        func add<A: ProtocolAnalyzer>(_ type: A.Type, _ ports: UInt16...) {
+            registry.register(type, ports: A.defaultPorts + ports)
+        }
+        // Both match the HTTP/2 preface, so the more exact one comes first.
+        add(HTTP2ConnectionAnalyzer.self)
+        add(HTTPConnectionAnalyzer.self)
+        add(DNSTCPConnectionAnalyzer.self, 853)
+        add(SMTPConnectionAnalyzer.self, 465)
+        add(IMAPConnectionAnalyzer.self, 993)
+        add(POP3ConnectionAnalyzer.self, 995)
+        add(FTPConnectionAnalyzer.self, 990)
+        add(LDAPConnectionAnalyzer.self, 636, 3269)
+        add(SIPConnectionAnalyzer.self, 5061)
+        add(SyslogConnectionAnalyzer.self, 6514)
+        add(ModbusConnectionAnalyzer.self, 802)
+        add(RESPConnectionAnalyzer.self)
+        add(MySQLConnectionAnalyzer.self)
+        add(PostgreSQLConnectionAnalyzer.self)
+        add(SSHConnectionAnalyzer.self)
+        add(KerberosConnectionAnalyzer.self)
+        return registry
+    }
+
+    /// The analysis of the content of a TLS connection. `negotiated` is its
+    /// ALPN protocol.
+    func analysis(of id: TCPConnectionID, negotiated: String?) -> ConnectionAnalysis {
+        let analyzer: (any ProtocolAnalyzer)? =
+            switch negotiated {
+            case "h2": HTTP2ConnectionAnalyzer(connection: id, computesMD5: computesMD5)
+            case "http/1.1", "http/1.0":
+                HTTPConnectionAnalyzer(connection: id, computesMD5: computesMD5)
+            case "dot": DNSTCPConnectionAnalyzer(connection: id)
+            case "imap": IMAPConnectionAnalyzer(connection: id, computesMD5: computesMD5)
+            case "pop3": POP3ConnectionAnalyzer(connection: id, computesMD5: computesMD5)
+            case "ftp": FTPConnectionAnalyzer(connection: id)
+            case "postgresql": PostgreSQLConnectionAnalyzer(connection: id)
+            case "sip/2": SIPConnectionAnalyzer(connection: id)
+            default: nil
+            }
+        return analyzer.map { ConnectionAnalysis(analyzer: $0) } ?? analysis(of: id)
     }
 
     /// Registers a custom analyzer factory for `ports` and an optional DPD
@@ -148,7 +239,7 @@ public struct AnalyzerRegistry: Sendable {
         for port in ports {
             factories[port] = factory
         }
-        detectors.append((matches: matches, claims: { _ in false }, make: factory))
+        detectors.append(Detector(type: nil, matches: matches, claims: { _ in false }, make: factory))
     }
 
     /// The set of ports currently claimed by some analyzer.
@@ -197,6 +288,12 @@ public struct AnalyzerRegistry: Sendable {
         }
         // Decide by content across the opening bytes.
         return ConnectionAnalysis(probe: detectors.isEmpty ? nil : .init())
+    }
+
+    /// The registered TLS analyzer, with its key log.
+    func tlsAnalyzer(of id: TCPConnectionID) -> TLSConnectionAnalyzer? {
+        let hello = Data([0x16, 3, 1, 0, 1, 1])
+        return detectors.lazy.filter { $0.claims(hello) }.compactMap { $0.make(id) as? TLSConnectionAnalyzer }.first
     }
 
     /// Feeds one event to a connection's analysis.

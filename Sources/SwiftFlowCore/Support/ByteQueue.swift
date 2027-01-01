@@ -61,6 +61,15 @@ struct ByteQueue: Sendable {
         return true
     }
 
+    /// Takes the bytes through the next line feed, `nil` if there is none.
+    mutating func takeLine() -> Data? {
+        let unread = unread
+        guard let end = unread.firstIndex(of: 0x0A) else { return nil }
+        let line = Data(unread[...end])
+        removeFirst(line.count)
+        return line
+    }
+
     mutating func removeAll() {
         storage = Data()
         consumed = 0

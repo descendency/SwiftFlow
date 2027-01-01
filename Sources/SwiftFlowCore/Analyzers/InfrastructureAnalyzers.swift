@@ -138,7 +138,7 @@ public struct SyslogConnectionAnalyzer: ProtocolAnalyzer {
                     Transaction(
                         type: message.type, transport: .tcp, client: place.source, server: place.destination,
                         start: now, latency: nil, status: .ok, query: message.text, response: nil,
-                        bytesOut: count, bytesIn: 0, buffers: message.fields))
+                        bytesOut: count, bytesIn: 0, buffers: message.fields, details: message.details))
             }
         }
         return out
@@ -198,9 +198,11 @@ public struct ModbusConnectionAnalyzer: ProtocolAnalyzer {
         let function = modbus.functionName ?? "FUNCTION_\(modbus.function)"
         message.set(.modbusFunction, function)
         message.set(.modbusUnit, String(modbus.unitID))
+        let body = modbus.body(isRequest: isRequest)
+        message.details = ProtocolDetails(modbus, body)
         if isRequest {
             message.text = "\(function) unit \(modbus.unitID)"
-        } else if case .exception(let exception)? = modbus.body(isRequest: false) {
+        } else if case .exception(let exception)? = body {
             message.text = exception.description
             message.isError = true
         } else {
@@ -227,6 +229,7 @@ public struct BGPConnectionAnalyzer: ProtocolAnalyzer {
         let start: Duration
         let bytes: Int
         var fields: [TransactionField: [UInt8]] = [:]
+        var details = ProtocolDetails()
     }
 
     private let id: TCPConnectionID
@@ -295,24 +298,29 @@ public struct BGPConnectionAnalyzer: ProtocolAnalyzer {
             let text = "OPEN AS\(open.autonomousSystem) \(open.identifier)"
             opens[side] = open
             let number = Array(String(open.autonomousSystem).utf8)
-            if let first = pendingOpen, first.side != side {
+            let details = ProtocolDetails(open)
+            if var first = pendingOpen, first.side != side {
                 pendingOpen = nil
+                first.details.add(details)
                 out.append(transaction(first, response: text, .ok, bytesIn: size, [.bgpPeerAS: number], at: now))
             } else {
                 out += takeOpen()
                 pendingOpen = item(text)
                 pendingOpen?.fields = [.bgpAS: number]
+                pendingOpen?.details = details
             }
             return out
         case .update:
             let out = takeLatest()
-            latest = item(describe(message, side))
+            let (text, details) = describe(message, side)
+            latest = item(text)
+            latest?.details = details
             return out
         case .routeRefresh:
             let out = takeLatest()
             var text = "ROUTE-REFRESH"
             if let refresh = message.routeRefresh {
-                text += " \(Self.name(refresh.family))"
+                text += " \(ProtocolDetails.name(refresh.family))"
                 if refresh.kind == .begin { text += " begin" } else if refresh.kind == .end { text += " end" }
             }
             latest = item(text)
@@ -320,6 +328,7 @@ public struct BGPConnectionAnalyzer: ProtocolAnalyzer {
         case .notification:
             guard let notification = message.notification else { return takeLatest() }
             let text = "NOTIFICATION \(notification.name)"
+            let code = "\(notification.code).\(notification.subcode)"
             var fields: [TransactionField: [UInt8]] = [:]
             if let reason = notification.shutdownReason { fields[.bgpReason] = Array(reason.utf8) }
             var subject: Message?
@@ -337,19 +346,25 @@ public struct BGPConnectionAnalyzer: ProtocolAnalyzer {
             default: break
             }
             let out = takeLatest() + takeOpen()
-            if let subject { return out + [transaction(subject, response: text, .error, bytesIn: size, fields, at: now)] }
-            return out + [transaction(item(text), response: nil, .error, bytesIn: 0, fields, at: now)]
+            let isAnswer = subject != nil
+            var message = subject ?? item(text)
+            message.details.add("error", code)
+            return out + [
+                transaction(
+                    message, response: isAnswer ? text : nil, .error, bytesIn: isAnswer ? size : 0, fields, at: now)
+            ]
         }
     }
 
     /// The routes that an UPDATE brings and takes away.
-    private func describe(_ message: BGPMessage, _ side: StreamDirection) -> String {
+    private func describe(_ message: BGPMessage, _ side: StreamDirection) -> (String, ProtocolDetails) {
         var options = BGPSessionOptions()
         if let own = opens[side], let other = opens[side == .clientToServer ? .serverToClient : .clientToServer] {
             options = BGPSessionOptions(sender: own, receiver: other)
         }
-        guard let update = message.update(options: options) else { return "UPDATE" }
-        if let family = update.endOfRIB { return "End-of-RIB \(Self.name(family))" }
+        guard let update = message.update(options: options) else { return ("UPDATE", ProtocolDetails()) }
+        let details = ProtocolDetails(update)
+        if let family = update.endOfRIB { return ("End-of-RIB \(ProtocolDetails.name(family))", details) }
         var (added, removed) = (update.announced.count, update.withdrawn.count)
         for attribute in update.attributes {
             switch attribute.value {
@@ -358,12 +373,7 @@ public struct BGPConnectionAnalyzer: ProtocolAnalyzer {
             default: break
             }
         }
-        return "UPDATE +\(added) -\(removed)"
-    }
-
-    /// `ipv4-unicast`
-    private static func name(_ family: BGPFamily) -> String {
-        family.description.lowercased().replacingOccurrences(of: " ", with: "-")
+        return ("UPDATE +\(added) -\(removed)", details)
     }
 
     private mutating func takeLatest() -> [Transaction] {
@@ -385,7 +395,7 @@ public struct BGPConnectionAnalyzer: ProtocolAnalyzer {
             type: "bgp", transport: .tcp, client: place.source, server: place.destination, start: message.start,
             latency: response == nil ? nil : max(.zero, now - message.start), status: status, query: message.text,
             response: response, bytesOut: message.bytes, bytesIn: bytesIn,
-            buffers: message.fields.merging(fields) { $1 })
+            buffers: message.fields.merging(fields) { $1 }, details: message.details)
     }
 }
 
@@ -413,6 +423,7 @@ public struct TACACSConnectionAnalyzer: ProtocolAnalyzer {
         var fields: [TransactionField: [UInt8]] = [:]
         /// The server asked for the name of the user.
         var asksForUser = false
+        var details = ProtocolDetails()
         var lastReply: Duration?
     }
 
@@ -503,6 +514,7 @@ public struct TACACSConnectionAnalyzer: ProtocolAnalyzer {
             return [transaction(session, response: "hidden", .ok, at: now)]
         }
         let (name, isGood, isLast, text) = Self.outcome(of: message)
+        session.details.add("status", name)
         if !text.isEmpty { session.fields[.tacacsMessage] = Array(text.utf8) }
         if isLast {
             out.append(transaction(session, response: name, isGood ? .ok : .error, at: now))
@@ -574,7 +586,7 @@ public struct TACACSConnectionAnalyzer: ProtocolAnalyzer {
             type: "tacacs", transport: .tcp, client: id.client, server: id.server, start: session.start,
             latency: end.map { max(.zero, $0 - session.start) }, status: status,
             query: words.filter { !$0.isEmpty }.joined(separator: " "), response: response,
-            bytesOut: session.bytesOut, bytesIn: session.bytesIn, buffers: fields)
+            bytesOut: session.bytesOut, bytesIn: session.bytesIn, buffers: fields, details: session.details)
     }
 }
 
@@ -591,17 +603,33 @@ extension TACACSConnectionAnalyzer.Session {
         fields[.tacacsCommand] = Array(kept.joined(separator: " ").utf8)
     }
 
+    private static func method(_ start: TACACSPlusMessage.AuthenticationStart) -> String? {
+        if start.action == .changePassword { return "change-password" }
+        if start.origin.isEnable { return "enable" }
+        switch start.origin.authenticationType {
+        case .ascii: return "ascii"
+        case .pap: return "pap"
+        case .chap: return "chap"
+        case .msCHAP: return "mschap"
+        case .msCHAPv2: return "mschapv2"
+        default: return nil
+        }
+    }
+
     /// Notes what a message of the client tells.
     fileprivate mutating func note(_ message: TACACSPlusMessage?) {
         var origin: TACACSPlusOrigin?
         switch message {
-        case .authenticationStart(let start): origin = start.origin
+        case .authenticationStart(let start):
+            origin = start.origin
+            details.add("method", Self.method(start))
         case .authenticationContinue(let more):
             if asksForUser, !more.isAbort { user = more.userMessage }
             asksForUser = false
         case .authorizationRequest(let request):
             origin = request.origin
             note(command: request.command)
+            details.add("method", request.command == nil ? "shell" : "command")
         case .accountingRequest(let request):
             origin = request.origin
             account = request.isStop ? "stop" : request.isStart ? "start" : request.isWatchdog ? "watchdog" : ""

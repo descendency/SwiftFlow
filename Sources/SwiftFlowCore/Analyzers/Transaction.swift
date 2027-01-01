@@ -21,7 +21,7 @@ public enum TransactionField: String, Sendable, Hashable, Codable {
     /// negotiated version and cipher names, and the ALPN protocol the server
     /// selected.
     case tlsVersion, tlsCipher, tlsAlpn
-    /// Leaf-certificate facts (TLS ≤ 1.2 / DTLS ≤ 1.2). The fingerprint is the
+    /// Leaf-certificate facts (TLS 1.3 and QUIC need a key log). The fingerprint is the
     /// SHA-1, colon-separated as Suricata renders it; `tlsCertJa4x` is FoxIO JA4X.
     case tlsCertSubject, tlsCertIssuer, tlsCertSerial, tlsCertFingerprint, tlsCertJa4x
     /// SSH banner versions, HASSH fingerprints, cleartext server host key, and JA4SSH.
@@ -203,8 +203,11 @@ public struct Transaction: Codable, Sendable {
     /// analyzers that expose buffers, empty otherwise.
     public var buffers: [TransactionField: [UInt8]] = [:]
 
-    /// The server's certificate chain, leaf first (TLS ≤ 1.2 only —
-    /// TLS 1.3 encrypts certificates). Excluded from Codable like `buffers`.
+    /// More facts, by name. Excluded from Codable like `buffers`.
+    public var details = ProtocolDetails()
+
+    /// The server's certificate chain, leaf first. TLS 1.3 and QUIC
+    /// encrypt it, so they need a key log. Excluded from Codable like `buffers`.
     public var certificates: [CertificateInfo] = []
 
     /// Structured DNS answers, for `dns` events with a response. Excluded
@@ -234,8 +237,11 @@ public struct Transaction: Codable, Sendable {
         bytesOut: Int,
         bytesIn: Int,
         uid: String? = nil,
-        buffers: [TransactionField: [UInt8]] = [:]
+        buffers: [TransactionField: [UInt8]] = [:],
+        details: ProtocolDetails = ProtocolDetails(),
+        files: [FileObject] = []
     ) {
+        self.files = files
         self.type = type
         self.transport = transport
         self.client = client
@@ -249,6 +255,7 @@ public struct Transaction: Codable, Sendable {
         self.bytesIn = bytesIn
         self.uid = uid
         self.buffers = buffers
+        self.details = details
     }
 
     /// A buffer decoded as UTF-8 text (for logging), or nil if the analyzer

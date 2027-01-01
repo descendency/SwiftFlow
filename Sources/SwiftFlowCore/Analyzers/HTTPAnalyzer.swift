@@ -82,6 +82,8 @@ struct HTTPDirectionParser: Sendable {
     private var fileHasher: FileHasher?
 
     private var availableCount: Int { bytes.count - readOffset }
+    /// What follows the messages so far.
+    var unread: Data { Data(bytes[readOffset...]) }
 
     init(role: Role, computesMD5: Bool, bodyInspectLimit: Int = 4096) {
         self.role = role
@@ -398,17 +400,6 @@ struct HTTPDirectionParser: Sendable {
     }
 }
 
-extension HTTPHeader {
-    /// Whether the field is called `name`, which must be lowercase ASCII.
-    fileprivate func isNamed(_ name: StaticString) -> Bool {
-        self.name.utf8.elementsEqual(
-            UnsafeBufferPointer(start: name.utf8Start, count: name.utf8CodeUnitCount)
-        ) { byte, expected in
-            (byte >= 0x41 && byte <= 0x5A ? byte | 0x20 : byte) == expected
-        }
-    }
-}
-
 extension HTTPMessage {
     /// Whether this response ends HTTP on its connection: a protocol switch,
     /// or the success of a CONNECT (which has no body, RFC 9110 §9.3.6).
@@ -467,6 +458,7 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         let file: FileObject?
         let requestTime: Duration
         let bytes: Int
+        var details: ProtocolDetails
         /// Whether a gap in the server's bytes may have swallowed the response.
         var mayHaveLostResponse = false
     }
@@ -490,8 +482,13 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     /// Set once the connection stops carrying HTTP (a WebSocket upgrade, a
     /// CONNECT tunnel). Later bytes belong to another protocol.
     private var tunneled = false
+    /// What it carries instead, if that is a WebSocket.
+    /// An array, as the record is large and few connections have one.
+    private var sockets: [WebSocketRecord] = []
     /// When the request whose body is still arriving was first seen.
     private var requestInProgressSince: Duration?
+    /// The interim answers to it.
+    private var interim: [String] = []
     /// Whether that request already got its final response.
     private var requestInProgressIsAnswered = false
 
@@ -527,6 +524,10 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             pendingHeadIndex = 0
         }
         return request
+    }
+
+    public var connectionDetails: ProtocolDetails {
+        mutating get { http2?.connectionDetails ?? ProtocolDetails() }
     }
 
     public mutating func handle(
@@ -578,7 +579,11 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         at now: Duration
     ) -> [Transaction] {
         switch event {
-        case .data where tunneled, .gap where tunneled:
+        case .data(let direction, let data) where tunneled:
+            if !sockets.isEmpty { sockets[0].receive(data, fromServer: direction == .serverToClient) }
+            return []
+        case .gap(let direction, _) where tunneled:
+            if !sockets.isEmpty { sockets[0].lose(fromServer: direction == .serverToClient) }
             return []
         case .data(.clientToServer, let data):
             return ingestRequests(data, at: now)
@@ -639,10 +644,12 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             return []
         }
         guard
-            let request = makeRequest(
+            var request = makeRequest(
                 message.head, headerBlock: message.headerBlock, body: message.body,
                 file: message.file, bytes: message.byteCount, at: now)
         else { return [] }
+        request.details.add("interim", interim)
+        interim = []
         var lost: [Transaction] = []
         while oldestPending?.mayHaveLostResponse == true, let request = popPending() {
             lost.append(unanswered(request))
@@ -658,7 +665,7 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         _ head: HTTPMessage, headerBlock: [UInt8], body: [UInt8], file: FileObject?, bytes: Int,
         at time: Duration
     ) -> PendingRequest? {
-        guard case let .request(method, target, _) = head.kind else { return nil }
+        guard case let .request(method, target, version) = head.kind else { return nil }
         // One pass, looking only at names of the right length: comparing every
         // name with each of these costs more than the rest of the request.
         var host: String?
@@ -674,6 +681,9 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             default: break
             }
         }
+        var details = ProtocolDetails()
+        if version != "HTTP/1.1" { details.add("version", version) }
+        details.add(requestHeaders: head.headers)
         return PendingRequest(
             method: method,
             target: target,
@@ -686,7 +696,8 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             body: body,
             file: file,
             requestTime: time,
-            bytes: bytes)
+            bytes: bytes,
+            details: details)
     }
 
     /// The request whose body is still arriving, as far as it got.
@@ -714,11 +725,17 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         while let message = responseParser.consume(input, requestMethod: methodAwaitingResponse) {
             input = Data()
             let opensTunnel = message.head.opensTunnel(forRequestMethod: methodAwaitingResponse)
-            if let event = pairResponse(message, at: now) {
-                events.append(event)
-            }
+            let event = pairResponse(message, at: now)
+            if let event { events.append(event) }
             if opensTunnel {
                 tunneled = true
+                if message.head.header("Upgrade")?.lowercased() == "websocket", let event {
+                    var socket = WebSocketRecord(opening: event, at: now)
+                    // Frames may share the segment of the answer.
+                    socket.receive(responseParser.unread, fromServer: true)
+                    socket.receive(requestParser.unread, fromServer: false)
+                    sockets = [socket]
+                }
                 requestParser.reset()
                 responseParser.reset()
                 break
@@ -729,13 +746,16 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
 
     private mutating func finish(at now: Duration) -> [Transaction] {
         var events: [Transaction] = []
+        for socket in sockets { events.append(socket.transaction(at: now)) }
+        sockets = []
         if let message = responseParser.finishAtClose(),
             let event = pairResponse(message, at: now)
         {
             events.append(event)
         }
-        events += pending[pendingHeadIndex...].map(unanswered)
-        if let request = requestInProgress() { events.append(unanswered(request)) }
+        // Most connections end with nothing open, and a request is large to copy.
+        if pendingHeadIndex < pending.count { events += pending[pendingHeadIndex...].map(unanswered) }
+        if requestInProgressSince != nil, let request = requestInProgress() { events.append(unanswered(request)) }
         pending.removeAll()
         pendingHeadIndex = 0
         return events
@@ -754,7 +774,8 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             response: nil,
             bytesOut: request.bytes,
             bytesIn: 0,
-            buffers: buffers(for: request)
+            buffers: buffers(for: request),
+            details: request.details
         )
         event.files = [request.file].compactMap { $0 }
         return event
@@ -812,6 +833,11 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         // the pending request queue. (101 Switching Protocols terminates the
         // HTTP/1.1 exchange and pairs normally.)
         if (100..<200).contains(status), status != 101 {
+            if pendingHeadIndex < pending.count {
+                pending[pendingHeadIndex].details.add("interim", "\(status)")
+            } else if requestInProgressSince != nil {
+                interim.append("\(status)")
+            }
             return nil
         }
 
@@ -823,7 +849,12 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             // Servers may answer before the request's body is complete.
             answered = inProgress
             requestInProgressIsAnswered = true
+            answered?.details.add("interim", interim)
+            answered?.details.add("stream", "early-answer")
+            interim = []
         }
+        var details = answered?.details ?? ProtocolDetails()
+        details.add(responseHeaders: message.head.headers)
         guard let request = answered else {
             var buffers: [TransactionField: [UInt8]] = [
                 .httpStatus: Array("\(status)".utf8)
@@ -844,7 +875,8 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
                 response: responseText,
                 bytesOut: 0,
                 bytesIn: message.byteCount,
-                buffers: buffers
+                buffers: buffers,
+                details: details
             )
             event.files = [message.file].compactMap { $0 }
             return event
@@ -872,7 +904,8 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             response: responseText,
             bytesOut: request.bytes,
             bytesIn: message.byteCount,
-            buffers: buffers
+            buffers: buffers,
+            details: details
         )
         event.files = [request.file, message.file].compactMap { $0 }
         return event

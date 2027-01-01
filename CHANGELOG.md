@@ -3,6 +3,46 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## 0.18.0
+
+### Added
+- `Transaction.details` and `Flow.details` hold what else the messages say, as lists of text
+  under short names: header facts of HTTP, flags and options of DNS, offered cipher suites
+  and groups of TLS, types and row counts of databases, and more for every protocol.
+  `FlowEngine` adds what becomes known later in a connection to the flow record.
+- Secrets open encrypted traffic. `SessionSecrets` reads a key log for TLS, QUIC, SSH and SMB
+  and the secret of a TACACS+ server, and `AnalyzerRegistry.register(secrets:)` uses them:
+  - TLS 1.2, TLS 1.3 and QUIC: HTTP/1.1, HTTP/2, HTTP/3, DNS, mail, FTP, LDAP, databases and
+    the other protocols that SwiftFlow knows, also after STARTTLS. HTTP/3 requests are `http3`
+    transactions. Set `QUICConnectionTracker.Configuration.keyLog` for QUIC. The records also get the
+    certificate, the chosen application protocol, and the alert of a client that refuses the
+    certificate.
+  - SSH: `ssh-auth`, `ssh-channel`, `ssh-forward` and `sftp` transactions, and the files of SFTP.
+  - SMB: the calls and files of encrypted sessions.
+- Files of SMB and FTP with their names, mail messages as `message/rfc822`, and their
+  attachments. A file of SMB or SFTP is reported if it is read or written whole and in order.
+- `ftp-data` transactions for the data connections of FTP (`Configuration.ftpData`).
+- `websocket` transactions with the counts of messages and bytes in each direction.
+- `FlowEvent.exportedFlow` for each flow record of NetFlow 5, NetFlow 9 and IPFIX that a router
+  sends over UDP or TCP (`Configuration.flowExports`, on by default for ports 2055, 4739, 9995
+  and 9996). `FlowExportReader.read(file:from:to:)` reads IPFIX files. A lost or unreadable
+  message is a `weird`.
+- Logins, prepared statements and commands of MySQL and PostgreSQL, and signed LDAP messages.
+
+### Changed
+- **Breaking:** `FlowEvent` has the case `exportedFlow`. An exhaustive `switch` needs it.
+- MySQL and PostgreSQL report a `LOGIN` and other commands, where there were only queries.
+- A connection that secrets open is named after the protocol inside, such as `http`, not `ssl`.
+- A file of SMB is reported when it is closed, with the hash of the whole file.
+- Registering an analyzer again also replaces its content detection on other ports.
+- Reading the details takes time. Per packet, the engine needs 1 to 4% more for HTTP, 12% more
+  for DNS, 16% more for SSH, and 28% more for connections that are only a TLS handshake.
+
+### Fixed
+- The `dhcp` record has the vendor class of the client, not that of the server.
+- With several workers, both directions of a DHCP exchange reach the same one.
+- IMAP commands that share a packet get their own answers.
+
 ## 0.17.0
 
 ### Added

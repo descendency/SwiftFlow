@@ -9,6 +9,7 @@ private enum Observation: Encodable {
                      certificates: [CertificateInfo], answers: [DNSAnswer], files: [FileObject])
     case file(FileEvent)
     case weird(Weird)
+    case exportedFlow(ExportedFlow)
 }
 
 /// JSON encoding dominates verification. Give each task its own encoder
@@ -73,6 +74,8 @@ struct ObservationEncoder {
             value = .file(file)
         case .weird(let weird):
             value = .weird(weird)
+        case .exportedFlow(let flow, _):
+            value = .exportedFlow(flow)
         case .packet, .stream, .activeFlows:
             preconditionFailure("Benchmark configuration disables packet, stream and snapshot events")
         }
@@ -100,6 +103,7 @@ private extension FlowEvent {
         case .transaction(let tx, _): [tx.uid] + tx.files.map(\.fuid)
         case .file(let file): [file.uid, file.file.fuid]
         case .weird(let weird): [weird.uid]
+        case .exportedFlow(let flow, _): [flow.uid]
         case .packet, .stream, .activeFlows: []
         }
     }

@@ -26,11 +26,14 @@ public struct FileObject: Codable, Sendable, Equatable {
     /// Empty when MD5 was turned off (``AnalyzerRegistry/computesMD5``).
     public var md5: String
     public var sha256: String
+    /// The name that the protocol gives, as for an attachment.
+    public var name: String?
 
     public init(
         fuid: String, source: String, fromClient: Bool, mimeType: String?,
-        totalBytes: Int, md5: String, sha256: String
+        totalBytes: Int, md5: String, sha256: String, name: String? = nil
     ) {
+        self.name = name
         self.fuid = fuid
         self.source = source
         self.fromClient = fromClient
@@ -114,6 +117,55 @@ struct FileHasher: @unchecked Sendable {
             }
             return count
         }
+    }
+}
+
+/// Puts the parts of one file in order and hashes it.
+struct FileAssembler: Sendable {
+    private var hasher: FileHasher
+    private var next: UInt64 = 0
+    /// The parts that arrived ahead of their turn.
+    private var waiting: [UInt64: Data] = [:]
+    private(set) var waitingBytes = 0
+    /// A part is missing or was replaced.
+    private var isBroken = false
+
+    init(computesMD5: Bool) { hasher = FileHasher(computesMD5: computesMD5) }
+
+    /// Takes the part that starts at `offset`. `room` is how much may wait.
+    mutating func add(_ data: Data, at offset: UInt64, room: inout Int, isWrite: Bool = false) {
+        guard !isBroken, !data.isEmpty else { return }
+        guard offset <= next else {
+            guard data.count <= room, waiting[offset] == nil else { return lose(&room) }
+            waiting[offset] = Data(data)
+            waitingBytes += data.count
+            room -= data.count
+            return
+        }
+        guard offset == next else {
+            // Reading a part again brings nothing new, writing one may.
+            if isWrite { isBroken = true }
+            return
+        }
+        hasher.update(data)
+        next += UInt64(data.count)
+        while let part = waiting.removeValue(forKey: next) {
+            hasher.update(part)
+            next += UInt64(part.count)
+            waitingBytes -= part.count
+            room += part.count
+        }
+    }
+
+    /// Notes that a part is missing.
+    mutating func lose(_ room: inout Int) {
+        room += waitingBytes
+        (isBroken, waiting, waitingBytes) = (true, [:], 0)
+    }
+
+    /// The whole file, or `nil` if a part is missing.
+    func finalize(source: String, fromClient: Bool) -> FileObject? {
+        isBroken || !waiting.isEmpty ? nil : hasher.finalize(source: source, fromClient: fromClient)
     }
 }
 

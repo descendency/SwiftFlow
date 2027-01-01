@@ -25,6 +25,8 @@ struct ProtocolMessage: Sendable, Equatable {
     var text: String?
     var isError = false
     var fields: [TransactionField: [UInt8]] = [:]
+    /// More facts. A transaction has those of all its messages.
+    var details = ProtocolDetails()
     /// How much a request with an answer in parts has returned. The text
     /// then tells the unit, such as `bytes`.
     var count: Int?
@@ -101,17 +103,21 @@ struct TransactionMatcher: Sendable {
                     type: message.type, transport: place.transport, client: place.source,
                     server: place.destination, start: now, latency: nil,
                     status: message.isError ? .error : .ok, query: message.text, response: nil,
-                    bytesOut: place.bytes, bytesIn: 0, uid: place.uid, buffers: message.fields)
+                    bytesOut: place.bytes, bytesIn: 0, uid: place.uid, buffers: message.fields, details: message.details)
             ]
         case .request: return noteRequest(message, place, key, at: now)
         case .progress:
-            pending.modify(key) { $0.lastSeen = max($0.lastSeen, now) }
+            pending.modify(key) {
+                $0.lastSeen = max($0.lastSeen, now)
+                $0.request.details.add(message.details)
+            }
             return []
         case .partialReply:
             pending.modify(key) {
                 $0.lastSeen = max($0.lastSeen, now)
                 $0.bytesIn += place.bytes
                 $0.count += message.count ?? 0
+                $0.request.details.add(message.details)
             }
             return []
         case .reply: return noteReply(message, place, key, at: now)
@@ -149,7 +155,7 @@ struct TransactionMatcher: Sendable {
                     type: message.type, transport: place.transport, client: place.destination,
                     server: place.source, start: now, latency: nil, status: .unmatched, query: nil,
                     response: Self.text(message, before: 0), bytesOut: 0, bytesIn: place.bytes,
-                    uid: place.uid, buffers: message.fields)
+                    uid: place.uid, buffers: message.fields, details: message.details)
             ]
         }
         entry.lastSeen = max(entry.lastSeen, now)
@@ -159,6 +165,7 @@ struct TransactionMatcher: Sendable {
         entry.isAnswered = true
         if entry.request.isRemembered { pending.upsert(key, value: entry) }
         if isCopy { return [] }
+        entry.request.details.add(message.details)
         let start = isNotice ? now : min(entry.start, now)
         return [
             Transaction(
@@ -168,7 +175,7 @@ struct TransactionMatcher: Sendable {
                 query: isNotice ? entry.request.noticeText : entry.request.text,
                 response: Self.text(message, before: entry.count), bytesOut: isNotice ? 0 : entry.bytesOut,
                 bytesIn: entry.bytesIn + place.bytes, uid: entry.place.uid,
-                buffers: entry.request.fields.merging(message.fields) { $1 })
+                buffers: entry.request.fields.merging(message.fields) { $1 }, details: entry.request.details)
         ]
     }
 
@@ -182,7 +189,7 @@ struct TransactionMatcher: Sendable {
             type: entry.request.type, transport: entry.place.transport, client: entry.place.source,
             server: entry.place.destination, start: entry.start, latency: nil, status: .unanswered,
             query: entry.request.text, response: nil, bytesOut: entry.bytesOut, bytesIn: entry.bytesIn,
-            uid: entry.place.uid, buffers: entry.request.fields)
+            uid: entry.place.uid, buffers: entry.request.fields, details: entry.request.details)
     }
 
     /// Reports requests that timed out, scanning at most once a second.

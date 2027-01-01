@@ -242,11 +242,11 @@ struct StreamAnalyzerTests {
                         + message("C", Array("SELECT 1\0".utf8))
                 ),
                 (.clientToServer, message("Q", Array("DELETE\0".utf8))),
-                (.serverToClient, message("C", Array("DELETE 3\0".utf8))),
+                (.serverToClient, message("C", Array("DELETE 3\0".utf8)) + message("Z", [73])),
             ])
         #expect(
             summary(transactions) == [
-                "SELECT 1 = ParseComplete", "SELECT 2 = ParseComplete", "DELETE = DELETE 3",
+                "SELECT 1 = ParseComplete", "SELECT 2 = ParseComplete", "LOGIN = OK", "DELETE = DELETE 3",
             ])
     }
 
@@ -454,7 +454,9 @@ struct StreamAnalyzerTests {
         #expect(out.count == 1)  // reported at once, not when the tunnel closes
         out += analyzer.handle(.data(.clientToServer, Data(inner.utf8)), at: .seconds(2))
         out += analyzer.handle(.closed(.finished), at: .seconds(3))
-        #expect(out.count == 1)
+        // Bytes that are not frames leave a socket without an end.
+        #expect(out.map(\.type) == (connect ? ["http"] : ["http", "websocket"]))
+        #expect(out.last?.status == (connect ? .ok : .unanswered))
         #expect(out.first?.files.isEmpty == true)
     }
 

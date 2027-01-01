@@ -94,6 +94,7 @@ extension ProtocolMessage {
         self.init(type: "sip", role: .request, id: "\(call) \(sequence.number) \(sequence.method)")
         isRemembered = true
         timeout = .seconds(32)  // timers B and F
+        details = ProtocolDetails(sip)
         switch sip.kind {
         case .request(let method, let uri, _):
             guard method != "ACK" else { return nil }
@@ -134,8 +135,8 @@ extension ProtocolMessage {
         let name = kind == nil ? "BOOTP" : dhcp.messageTypeName
         ignoresAddresses = true
         isRemembered = true
+        details = ProtocolDetails(dhcp)
         timeout = .seconds(64)  // the longest wait before a client repeats itself
-        set(.dhcpVendorClass, dhcp.vendorClassIdentifier)
         set(.dhcpServer, dhcp.serverIdentifier?.description)
         if role == .request {
             let hardware = dhcp.clientHardwareAddress.map { byte in
@@ -146,6 +147,8 @@ extension ProtocolMessage {
             // No server answers a client that gives its address back.
             if kind == 4 || kind == 7 { role = .report }
             set(.dhcpHostName, dhcp.hostname)
+            // A server can answer with a class of its own.
+            set(.dhcpVendorClass, dhcp.vendorClassIdentifier)
             set(.dhcpClientHardware, hardware)
         } else {
             // A lease query names the address as that of the client.
@@ -166,7 +169,11 @@ extension ProtocolMessage {
     /// Nil for bytes that are not NTP.
     static func messages(of ntp: NTP) -> [ProtocolMessage]? {
         guard (1...4).contains(ntp.version) else { return nil }
-        if let control = ntp.control { return [ProtocolMessage(control)] }
+        if let control = ntp.control {
+            var message = ProtocolMessage(control)
+            message.details = ProtocolDetails(ntp)
+            return [message]
+        }
         if let message = ntp.privateMessage { return [ProtocolMessage(message)] }
         var reply = ProtocolMessage(type: "ntp", role: .reply, id: "time")
         reply.instance = String(ntp.transmitTimestamp)
@@ -186,6 +193,8 @@ extension ProtocolMessage {
         var request = ProtocolMessage(type: "ntp", role: .request, id: "time")
         request.instance = reply.instance
         request.text = "\(ntp.modeName) v\(ntp.version)"
+        request.details = ProtocolDetails(ntp)
+        reply.details = request.details
         switch ntp.mode {
         case 1:
             // The next message of a peer answers the one before.
@@ -223,6 +232,7 @@ extension ProtocolMessage {
         self.init(type: "ntp", role: .request, id: "private \(message.requestCode)")
         guard message.isResponse else {
             text = "private \(message.requestCode)"
+            details.add("private", message.requestName)
             return
         }
         if message.errorCode != 0 {
@@ -257,6 +267,7 @@ extension ProtocolMessage {
         self.init(type: "coap", role: .request, id: token, instance: String(coap.messageID))
         isRemembered = true
         timeout = .seconds(93)  // MAX_TRANSMIT_WAIT
+        details = ProtocolDetails(coap)
         if coap.code.isRequest {
             let query = coap.uriQuery.isEmpty ? "" : "?" + coap.uriQuery.joined(separator: "&")
             let target = coap.proxyURI ?? coap.uriPath + query
@@ -301,5 +312,6 @@ extension ProtocolMessage {
         set(.syslogHost, contents.hostName)
         set(.syslogProgram, contents.appName)
         set(.syslogMessage, contents.text)
+        details = ProtocolDetails(contents)
     }
 }
