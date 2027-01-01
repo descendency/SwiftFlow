@@ -107,8 +107,14 @@ struct InfrastructureAnalyzerTests {
 
     private func ntp(_ first: UInt8, _ stratum: UInt8, _ source: [UInt8], origin: UInt8, sent: UInt8) -> [UInt8] {
         let zeros = [UInt8](repeating: 0, count: 7)
-        return [first, stratum, 6, 0] + [UInt8](repeating: 0, count: 8) + source + zeros + [0] + zeros + [origin]
-            + zeros + [0] + zeros + [sent]
+        var packet: [UInt8] = [first, stratum, 6, 0]
+        packet += [UInt8](repeating: 0, count: 8)
+        packet += source
+        for last in [0, origin, 0, sent] {
+            packet += zeros
+            packet.append(last)
+        }
+        return packet
     }
 
     @Test("NTP pairs polls, peers and answers in parts")
