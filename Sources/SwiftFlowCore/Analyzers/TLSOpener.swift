@@ -1,7 +1,7 @@
 import Foundation
 import SwiftPacketCore
 
-/// Opens the records of one direction of a TLS 1.2 or 1.3 connection with the
+/// Opens the records of one direction of an SSL 3.0 to TLS 1.3 connection with the
 /// secrets of an ``SSLKeyLog``.
 struct TLSRecordOpener: Sendable {
     enum Part: Sendable {
@@ -25,7 +25,7 @@ struct TLSRecordOpener: Sendable {
         case modern(stages: [Stage], suite: UInt16)
         /// The keys in use, if encryption is on, and those of the next
         /// ChangeCipherSpec.
-        case classic(current: TLS12KeyBlock?, next: TLS12KeyBlock?)
+        case classic(current: TLSRecordDecryptor?, next: TLSRecordDecryptor?)
     }
 
     private var mode: Mode
@@ -37,8 +37,8 @@ struct TLSRecordOpener: Sendable {
     private let maxBufferBytes = 4 * 1024 * 1024
     private(set) var failed = false
 
-    /// TLS 1.2. The keys start with the first ChangeCipherSpec.
-    init(keys: TLS12KeyBlock, isClient: Bool) {
+    /// SSL 3.0 to TLS 1.2. The keys start with the first ChangeCipherSpec.
+    init(keys: TLSRecordDecryptor, isClient: Bool) {
         mode = .classic(current: nil, next: keys)
         self.isClient = isClient
     }
@@ -73,7 +73,7 @@ struct TLSRecordOpener: Sendable {
     }
 
     /// The keys that follow the next ChangeCipherSpec, for a renegotiation.
-    mutating func rekey(_ keys: TLS12KeyBlock) {
+    mutating func rekey(_ keys: TLSRecordDecryptor) {
         if case .classic(let current, _) = mode { mode = .classic(current: current, next: keys) }
     }
 
@@ -105,26 +105,24 @@ struct TLSRecordOpener: Sendable {
                 guard type == 23 else { continue }
                 openModern(fragment, version, &stages, suite, into: &parts)
             case .classic(let current, let next):
-                guard let current else {
-                    if type == 20, let next { (mode, sequence) = (.classic(current: next, next: nil), 0) }
+                guard var current else {
+                    if type == 20, let next { mode = .classic(current: next, next: nil) }
                     continue
                 }
-                guard
-                    let plain = current.decryptRecord(
-                        contentType: type, version: version, fragment: fragment,
-                        sequenceNumber: sequence, isClient: isClient)
-                else {
+                // Old ciphers change with every record.
+                mode = .classic(current: nil, next: next)
+                guard let plain = current.decrypt(contentType: type, version: version, fragment: fragment) else {
                     fail()
                     return parts
                 }
-                sequence += 1
+                mode = .classic(current: current, next: next)
                 if type == 20 {
                     // A renegotiation without known secrets.
                     guard let next else {
                         fail()
                         return parts
                     }
-                    (mode, sequence) = (.classic(current: next, next: nil), 0)
+                    mode = .classic(current: next, next: nil)
                 } else {
                     Self.add(type, plain, .application, to: &parts)
                 }
