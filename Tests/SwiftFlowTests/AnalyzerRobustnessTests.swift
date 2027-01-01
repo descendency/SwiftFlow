@@ -330,6 +330,17 @@ struct AnalyzerRobustnessTests {
         let fixed = flags + [UInt8](repeating: 0, count: 28)
         return my(1, fixed + (user.map { Array($0.utf8) + [0, 0] } ?? []))
     }
+    /// A zlib stream with one stored block.
+    private func storedZlib(_ data: Data) -> Data {
+        var (a, b): (UInt32, UInt32) = (1, 0)
+        for byte in data {
+            a = (a + UInt32(byte)) % 65521
+            b = (b + a) % 65521
+        }
+        let size = UInt8(data.count)
+        return Data([0x78, 1, 1, size, 0, ~size, 0xFF]) + data
+            + Data([UInt8(b >> 8), UInt8(b & 0xFF), UInt8(a >> 8), UInt8(a & 0xFF)])
+    }
     private var myGreeting: Data {
         my(
             0,
@@ -362,7 +373,7 @@ struct AnalyzerRobustnessTests {
         #expect(transactions.first?.bufferText(.dbUser) == "bob")
     }
 
-    @Test("MySQL stops at encryption and compression, and survives gaps")
+    @Test("MySQL reads compression, stops at encryption, and survives gaps")
     func mysqlFraming() {
         let encrypted = play(
             MySQLConnectionAnalyzer(connection: Self.id),
@@ -372,10 +383,33 @@ struct AnalyzerRobustnessTests {
                 .server(Data(TLSFixture.serverHello())), .close,
             ])
         #expect(encrypted.first?.type == "tls")
+        // Short packets are not worth compressing, and go with a length of zero.
+        func wrapped(_ packets: Data) -> Data {
+            Data([UInt8(packets.count), 0, 0, 0, 0, 0, 0]) + packets
+        }
+        let long = myQuery("SELECT '" + String(repeating: "a", count: 40) + "'")
+        let zipped = Data([UInt8(storedZlib(long).count), 0, 0, 0, UInt8(long.count), 0, 0]) + storedZlib(long)
+        let login: [Step] = [
+            .server(myGreeting), .client(myLogin(0x0220)), .server(my(2, [0xFE])), .client(my(3, [1, 2])),
+        ]
         let compressed = play(
             MySQLConnectionAnalyzer(connection: Self.id),
-            [.server(myGreeting), .client(myLogin(0x0220)), .client(myQuery("x")), .server(my(1, [0]))])
-        #expect(compressed.isEmpty)
+            login + [
+                .server(my(4, [0, 0, 0])), .client(wrapped(myQuery("x"))), .server(wrapped(my(1, [0]))),
+                .client(zipped.prefix(20)), .client(zipped.dropFirst(20)),
+                .server(wrapped(my(1, [1]) + my(2, [3]))), .client(wrapped(myQuery("late"))), .serverGap(9),
+                .server(wrapped(my(1, [0]))), .client(wrapped(myQuery("unread"))), .close,
+            ])
+        #expect(
+            summary(compressed) == [
+                "x = OK", "SELECT '" + String(repeating: "a", count: 40) + "' = RESULTSET", "late = -",
+            ])
+        let zstandard = play(
+            MySQLConnectionAnalyzer(connection: Self.id),
+            login + [
+                .server(my(4, [0, 0, 0])), .client(Data([4, 0, 0, 0, 90, 0, 0, 0x28, 0xB5, 0x2F, 0xFD])), .close,
+            ])
+        #expect(zstandard.isEmpty)
         let gaps = play(
             MySQLConnectionAnalyzer(connection: Self.id),
             [

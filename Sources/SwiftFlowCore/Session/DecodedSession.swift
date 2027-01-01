@@ -240,6 +240,9 @@ public struct DecodedSession {
     /// need not look for one.
     var hasOverflowLayers: Bool { !stack.overflow.isEmpty }
 
+    /// The layers without a slot, from the outside in.
+    var overflowLayers: [any Layer] { stack.overflow }
+
     /// ``layer(_:)`` for a type that has no slot.
     func overflowLayer<L: Layer>(_ type: L.Type) -> L? {
         for candidate in stack.overflow where Swift.type(of: candidate) == L.self {

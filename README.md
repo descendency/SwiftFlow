@@ -100,7 +100,8 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
   `CRYPTO` fragment reassembly + Server Initial decryption via client DCID,
   recovering SNI, ALPN, cipher, `q13d` JA4, `q13` JA4S, and `CYU`), and SSH
   (banners, ignorable pre-KEXINIT packet skipping, HASSH/HASSHServer, and
-  `SSH_MSG_KEXDH_REPLY` server host-key fingerprints) — all emitting the
+  `SSH_MSG_KEXDH_REPLY` server host-key fingerprints), SIP, syslog, DHCP, NTP,
+  CoAP, Modbus, BGP and TACACS+ — all emitting the
   shared neutral `Transaction` schema with named detection buffers.
 - **File carver** — request *and* response bodies stream through SHA-256/MD5
   with a bounded MIME-sniff prefix (re-exporting `SwiftPacketCore.MIMESniffer`),
@@ -112,8 +113,8 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
   composable `AsyncSequence<CapturedPacket>` pipelines (`run(_:bus:)`) and
   SwiftPacket 0.4's zero-copy `PacketSource` borrow loop
   (`run(source:bus:batchSize:)`): a single decode of each packet drives flow
-  tracking, packet summaries, anomaly detection, DNS/QUIC/DTLS correlation,
-  and stream analysis, publishing typed `FlowEvent`s (`packet` / `flow` /
+  tracking, packet summaries, anomaly detection, correlation of DNS, QUIC, DTLS
+  and other UDP protocols, and stream analysis, publishing typed `FlowEvent`s (`packet` / `flow` /
   `transaction` / `file` / `weird`) to a bus. Every transaction is stamped with
   its flow UID and feeds its service back to the flow table, so all logs share
   one connection identity.
@@ -185,10 +186,11 @@ overload waits for a full batch, EOF, cancellation or an input error.
 
 A run keeps one batch in flight. Both directions of each host pair stay on one
 worker. Packet-triggered events reach subscribers serially in input order.
-Each worker has its own share of the flow, TCP, DNS, QUIC and DTLS limits and
+Each worker has its own share of the limits for flows, TCP and UDP protocols, and
 runs its own idle sweeps. A busy worker can evict earlier, and a quiet worker
 can emit timeouts later. EOF drains in worker order. Keep using `run` for
-global eviction and timeout behavior or active flow snapshots.
+global eviction and timeout behavior or active flow snapshots. A DHCP broadcast and
+its answer have different addresses, so parallel workers can report them apart.
 
 See the [benchmark comparison](Docs/ParallelFlowEngine.md) for the tradeoffs.
 

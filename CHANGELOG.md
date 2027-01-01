@@ -3,6 +3,23 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## 0.17.0
+
+### Added
+- `FlowEngine` reports SIP, DHCP, NTP, CoAP and syslog over UDP as `sip`, `dhcp`, `ntp`,
+  `coap` and `syslog` transactions, and names these services in flow records.
+  `DatagramTracker` does this outside the engine.
+- `SIPConnectionAnalyzer`, `SyslogConnectionAnalyzer`, `ModbusConnectionAnalyzer`,
+  `BGPConnectionAnalyzer` and `TACACSConnectionAnalyzer` for TCP. Register those you need.
+  TACACS+ hides its contents, so give the shared secret to
+  `AnalyzerRegistry.registerTACACS(secret:)` to see users and commands.
+- `MySQLConnectionAnalyzer` reads sessions with zlib compression.
+- `TransactionField` has cases for these protocols. An exhaustive `switch` over it needs them.
+
+### Changed
+- Use SwiftPacket 0.10.1. Encrypted QUIC and TLS decode faster, and valid NTP control
+  messages and SIP keep-alives are no longer reported as `weird`.
+
 ## 0.16.0
 
 ### Added

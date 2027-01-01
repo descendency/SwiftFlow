@@ -424,7 +424,11 @@ public struct MySQLConnectionAnalyzer: ProtocolAnalyzer {
     private var database: String?
     /// The server asked for a local file; the reply comes after it.
     private var isUploading = false
-    /// Both sides compress from here on.
+    /// Compression starts after the server accepts the login.
+    private var willCompress = false
+    /// The compressed bytes of each side, from then on.
+    private var compressed: (client: ByteQueue, server: ByteQueue)?
+    /// Nothing more to read: Zstandard, or a loss among compressed bytes.
     private var isOpaque = false
     private var pending = ReplyQueue<PendingQuery>(capacity: 256)
     private var upgradedTLS: TLSConnectionAnalyzer?
@@ -447,11 +451,21 @@ public struct MySQLConnectionAnalyzer: ProtocolAnalyzer {
 
         switch event {
         case .data(.clientToServer, let data):
+            if compressed != nil {
+                compressed?.client.append(data)
+                return drainCompressed(at: now)
+            }
             client.append(data)
             return drainClient(at: now)
         case .data(.serverToClient, let data):
+            if compressed != nil {
+                compressed?.server.append(data)
+                return drainCompressed(at: now)
+            }
             server.append(data)
             return drainServer(at: now)
+        case .gap where willCompress || compressed != nil:
+            return stopReading(at: now)
         case .gap(.clientToServer, let length):
             client.lose(length)
             return []
@@ -470,6 +484,40 @@ public struct MySQLConnectionAnalyzer: ProtocolAnalyzer {
         }
     }
 
+    private mutating func stopReading(at now: Duration) -> [Transaction] {
+        isOpaque = true
+        compressed = nil
+        return unanswered(at: now)
+    }
+
+    /// What follows the login is compressed.
+    private mutating func startCompression(at now: Duration) -> [Transaction] {
+        willCompress = false
+        compressed = (client.buffer, server.buffer)
+        client = FrameStream(headerBytes: 4)
+        server = FrameStream(headerBytes: 4)
+        return drainCompressed(at: now)
+    }
+
+    /// Expands the whole compressed packets that have arrived. Those of the
+    /// client go first, because a reply needs its request.
+    private mutating func drainCompressed(at now: Duration) -> [Transaction] {
+        var out: [Transaction] = []
+        while let bytes = compressed?.client.unread, let packet = MySQLCompressedPacket.parse(bytes) {
+            guard let contents = packet.contents else { return out + stopReading(at: now) }
+            compressed?.client.removeFirst(packet.bytesConsumed)
+            client.append(contents)
+            out += drainClient(at: now)
+        }
+        while let bytes = compressed?.server.unread, let packet = MySQLCompressedPacket.parse(bytes) {
+            guard let contents = packet.contents else { return out + stopReading(at: now) }
+            compressed?.server.removeFirst(packet.bytesConsumed)
+            server.append(contents)
+            out += drainServer(at: now)
+        }
+        return out
+    }
+
     /// The sequence number and payload length of the packet at the front.
     private static func header(_ bytes: Data) -> FrameStream.Header {
         let b = bytes.startIndex
@@ -480,7 +528,9 @@ public struct MySQLConnectionAnalyzer: ProtocolAnalyzer {
 
     private mutating func drainClient(at now: Duration) -> [Transaction] {
         let isConnecting = clientCapabilities == nil
-        while let frame = client.next(
+        // A command that arrives before the answer to the login is compressed.
+        while !(willCompress && client.buffer.unread.dropFirst(3).first == 0),
+            let frame = client.next(
             header: { bytes in
                 let header = Self.header(bytes)
                 // A command starts a new sequence; only the login does not.
@@ -521,7 +571,7 @@ public struct MySQLConnectionAnalyzer: ProtocolAnalyzer {
                 }
                 let compression = Capability.connectWithCompression | Capability.zstdCompression
                 if capabilities & (serverCapabilities ?? .max) & compression != 0 {
-                    isOpaque = true
+                    willCompress = true
                     return []
                 }
             }
@@ -602,7 +652,9 @@ public struct MySQLConnectionAnalyzer: ProtocolAnalyzer {
                     starts: { header, first in
                         header.type == 1 && isWaiting || header.type == 0 && first == 0x0A && isGreeting
                     },
-                    wanted: { isWaiting || isGreeting && $0.type == 0 ? 4096 : 0 })
+                    wanted: { [willCompress] in
+                        isWaiting || isGreeting && $0.type == 0 ? 4096 : willCompress ? 1 : 0
+                    })
             else { return out }
 
             if isGreeting, frame.type == 0, frame.bytes == frame.body.count + 4 {
@@ -613,6 +665,9 @@ public struct MySQLConnectionAnalyzer: ProtocolAnalyzer {
                     serverCapabilities = greeting.capabilities
                     continue
                 }
+            }
+            if willCompress, frame.type > 1, frame.body.first == 0 {
+                return out + startCompression(at: now)
             }
             // A reply starts with sequence number 1. Later ones are rows, or
             // the outcome of an upload.
