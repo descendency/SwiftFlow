@@ -10,11 +10,18 @@ public struct SessionSecrets: Sendable {
     public var smb: [UInt64: Data]
     /// The secret that the devices and the servers of TACACS+ share.
     public var tacacs: String?
+    /// The keys of services, such as those of a keytab file, for what Kerberos
+    /// seals in LDAP.
+    public var kerberos: [KerberosKey]
+    /// The MD4 hashes of passwords, for what NTLM seals in LDAP.
+    public var ntlm: [Data]
 
     public init(
-        tls: SSLKeyLog? = nil, ssh: SSHKeyLog? = nil, smb: [UInt64: Data] = [:], tacacs: String? = nil
+        tls: SSLKeyLog? = nil, ssh: SSHKeyLog? = nil, smb: [UInt64: Data] = [:], tacacs: String? = nil,
+        kerberos: [KerberosKey] = [], ntlm: [Data] = []
     ) {
         (self.tls, self.ssh, self.smb, self.tacacs) = (tls, ssh, smb, tacacs)
+        (self.kerberos, self.ntlm) = (kerberos, ntlm)
     }
 
     /// Reads one file with the secrets of every protocol, a line for each:
@@ -23,9 +30,12 @@ public struct SessionSecrets: Sendable {
     /// - `<cookie> SHARED_SECRET <secret>`, as Wireshark reads for SSH;
     /// - `SMB_SESSION <session ID> <session key>`, the ID with its first byte
     ///   on the wire first, as Wireshark shows it;
+    /// - `KERBEROS_KEY <encryption type> <key>`, the type as a number, such as
+    ///   18 for AES with 256 bits;
+    /// - `NTLM_HASH <MD4 hash of a password>`;
     /// - `TACACS_SECRET <text>`.
     ///
-    /// Everything but the last is hexadecimal. Other lines are ignored.
+    /// Everything else but the last is hexadecimal. Other lines are ignored.
     public static func parse(_ text: String) -> SessionSecrets {
         var secrets = SessionSecrets(tls: .parse(text), ssh: .parse(text))
         if secrets.tls?.entries.isEmpty == true { secrets.tls = nil }
@@ -39,11 +49,27 @@ public struct SessionSecrets: Sendable {
             case "SMB_SESSION" where parts.count == 3:
                 guard let id = bytes(parts[1]), id.count == 8, let key = bytes(parts[2]), key.count >= 16 else { continue }
                 secrets.smb[id.reversed().reduce(0) { $0 << 8 | UInt64($1) }] = key
+            case "KERBEROS_KEY" where parts.count == 3:
+                guard let type = Int32(parts[1]), let bytes = bytes(parts[2]),
+                    let key = KerberosKey(encryptionType: type, bytes: bytes), !secrets.kerberos.contains(key)
+                else { continue }
+                secrets.kerberos.append(key)
+            case "NTLM_HASH" where parts.count == 2:
+                guard let hash = bytes(parts[1]), hash.count == 16, !secrets.ntlm.contains(hash) else { continue }
+                secrets.ntlm.append(hash)
             default: break
             }
         }
         if !hasSSH { secrets.ssh = nil }
         return secrets
+    }
+
+    /// Adds the keys of a keytab file, such as that of an LDAP server. Returns
+    /// whether the file has any.
+    public mutating func add(keytab: Data) -> Bool {
+        guard let keys = KerberosKeytab(keytab)?.keys, !keys.isEmpty else { return false }
+        for key in keys where !kerberos.contains(key) { kerberos.append(key) }
+        return true
     }
 
     private static func bytes(_ digits: Substring) -> Data? {
@@ -62,7 +88,8 @@ extension AnalyzerRegistry {
     /// registration counts.
     public mutating func register(secrets: SessionSecrets) {
         registerTLS(keyLog: secrets.tls)
-        registerUpgrades(keyLog: secrets.tls)
+        registerUpgrades(
+            keyLog: secrets.tls, serviceKeys: ServiceKeys(kerberos: secrets.kerberos, ntlm: secrets.ntlm))
         let (smb, computesMD5) = (secrets.smb, computesMD5)
         add(SMB2ConnectionAnalyzer.self) { .init(connection: $0, sessionKeys: smb, computesMD5: computesMD5) }
         let ssh = secrets.ssh
