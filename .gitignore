@@ -2,3 +2,5 @@
 .build/
 .swiftpm/
 *.pcap
+# Generated traffic that the tests read.
+!Tests/*/Fixtures/*.pcap
