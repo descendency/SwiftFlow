@@ -56,7 +56,7 @@ public struct SessionSecrets: Sendable {
 extension AnalyzerRegistry {
     /// Registers every protocol that the secrets can open: TLS, those that can
     /// switch to TLS, SMB, SSH and, with its secret, TACACS+. QUIC has its own
-    /// place for a key log, in ``QUICTracker/Configuration``.
+    /// place for a key log, in ``QUICConnectionTracker/Configuration``.
     ///
     /// Do not register the same protocols again afterwards: the last
     /// registration counts.

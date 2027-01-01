@@ -32,7 +32,9 @@ public struct ProtocolDetails: Sendable, Equatable {
         items.contains { $0.name == name && $0.value == value }
     }
 
-    mutating func add(_ name: String, _ value: String?) {
+    /// Adds a value. A repeated or empty one changes nothing, and long or many
+    /// values are cut off.
+    public mutating func add(_ name: String, _ value: String?) {
         guard let value, !value.isEmpty, items.count < Self.maxItems else { return }
         let text = value.utf8.count > Self.maxLength ? String(value.prefix(Self.maxLength)) : value
         var count = 0

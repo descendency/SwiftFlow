@@ -428,8 +428,8 @@ public struct FlowEngine: Sendable {
                 followExports(slot, id, streamEvent, at: time, pendingClosedFlows: &pendingClosedFlows)
             }
             if case .closed = streamEvent {
-                if let flow = connections[slot].flow, let uid = flow.uid,
-                    let details = connections[slot].analysis.analyzer?.connectionDetails, !details.isEmpty,
+                if let details = connections[slot].analysis.analyzer?.connectionDetails, !details.isEmpty,
+                    let flow = connections[slot].flow, let uid = flow.uid,
                     !pendingClosedFlows.noteDetails(details, uid: uid)
                 {
                     _ = flows.noteDetails(details, for: flow.key, hash: flow.hash, uid: uid)

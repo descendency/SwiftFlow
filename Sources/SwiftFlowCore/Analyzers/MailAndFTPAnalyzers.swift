@@ -116,7 +116,7 @@ public struct SMTPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
     }
 
     public var connectionDetails: ProtocolDetails {
-        later.adding(upgradedTLS?.connectionDetails ?? ProtocolDetails())
+        mutating get { later.adding(upgradedTLS?.connectionDetails ?? ProtocolDetails()) }
     }
 
     mutating func read(
@@ -553,7 +553,7 @@ public struct IMAPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
     }
 
     public var connectionDetails: ProtocolDetails {
-        later.adding(upgradedTLS?.connectionDetails ?? ProtocolDetails())
+        mutating get { later.adding(upgradedTLS?.connectionDetails ?? ProtocolDetails()) }
     }
 
     mutating func read(
@@ -1039,7 +1039,7 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
     }
 
     public var connectionDetails: ProtocolDetails {
-        later.adding(upgradedTLS?.connectionDetails ?? ProtocolDetails())
+        mutating get { later.adding(upgradedTLS?.connectionDetails ?? ProtocolDetails()) }
     }
 
     mutating func read(
@@ -1524,7 +1524,9 @@ struct FTPDataAnalyzer: ProtocolAnalyzer {
         self.tls?.keepsContents()
     }
 
-    var connectionDetails: ProtocolDetails { tls?.connectionDetails ?? ProtocolDetails() }
+    var connectionDetails: ProtocolDetails {
+        mutating get { tls?.connectionDetails ?? ProtocolDetails() }
+    }
 
     mutating func handle(_ event: ConnectionStreamEvent, at now: Duration) -> [Transaction] {
         if !isStarted, case .data(_, let data) = event {

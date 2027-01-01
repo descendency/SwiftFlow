@@ -125,7 +125,7 @@ public struct MySQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer, Fil
     }
 
     public var connectionDetails: ProtocolDetails {
-        later.adding(upgradedTLS?.connectionDetails ?? ProtocolDetails())
+        mutating get { later.adding(upgradedTLS?.connectionDetails ?? ProtocolDetails()) }
     }
 
     mutating func read(

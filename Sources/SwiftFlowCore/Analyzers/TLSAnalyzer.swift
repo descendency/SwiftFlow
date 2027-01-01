@@ -469,7 +469,10 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     }
 
     public var connectionDetails: ProtocolDetails {
-        outline.details.subtracting(reported).prefixed("tls.").adding(laterDetails).adding(inner?.analyzer?.connectionDetails ?? ProtocolDetails())
+        mutating get {
+            let own = outline.details.subtracting(reported).prefixed("tls.").adding(laterDetails)
+            return own.adding(inner?.analyzer?.connectionDetails ?? ProtocolDetails())
+        }
     }
 
     private mutating func deliverEarlyData() -> [Transaction] {
@@ -818,5 +821,7 @@ extension UpgradableAnalyzer {
         for event in upgradedTLS!.takeContents() { out += read(event, at: now) }
         return out
     }
-    public var connectionDetails: ProtocolDetails { upgradedTLS?.connectionDetails ?? ProtocolDetails() }
+    public var connectionDetails: ProtocolDetails {
+        mutating get { upgradedTLS?.connectionDetails ?? ProtocolDetails() }
+    }
 }

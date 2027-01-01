@@ -115,15 +115,17 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer
     private static let serverTypes = Set("123ACDEGHIKNRSTVWZcdnstv".utf8)
 
     public var connectionDetails: ProtocolDetails {
-        var details = later
-        for (type, name) in Self.clientNames where clientMessages.contains(type.asciiValue!) {
-            details.add("pgsql.message", name)
+        mutating get {
+            var details = later
+            for (type, name) in Self.clientNames where clientMessages.contains(type.asciiValue!) {
+                details.add("pgsql.message", name)
+            }
+            for (type, name) in Self.serverNames where serverMessages.contains(type.asciiValue!) {
+                details.add("pgsql.message", name)
+            }
+            details.add(upgradedTLS?.connectionDetails ?? ProtocolDetails())
+            return details
         }
-        for (type, name) in Self.serverNames where serverMessages.contains(type.asciiValue!) {
-            details.add("pgsql.message", name)
-        }
-        details.add(upgradedTLS?.connectionDetails ?? ProtocolDetails())
-        return details
     }
 
     mutating func read(

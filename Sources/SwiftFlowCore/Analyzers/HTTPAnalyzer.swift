@@ -483,7 +483,8 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     /// CONNECT tunnel). Later bytes belong to another protocol.
     private var tunneled = false
     /// What it carries instead, if that is a WebSocket.
-    private var socket: WebSocketRecord?
+    /// An array, as the record is large and few connections have one.
+    private var sockets: [WebSocketRecord] = []
     /// When the request whose body is still arriving was first seen.
     private var requestInProgressSince: Duration?
     /// The interim answers to it.
@@ -525,7 +526,9 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         return request
     }
 
-    public var connectionDetails: ProtocolDetails { http2?.connectionDetails ?? ProtocolDetails() }
+    public var connectionDetails: ProtocolDetails {
+        mutating get { http2?.connectionDetails ?? ProtocolDetails() }
+    }
 
     public mutating func handle(
         _ event: ConnectionStreamEvent,
@@ -577,10 +580,10 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     ) -> [Transaction] {
         switch event {
         case .data(let direction, let data) where tunneled:
-            socket?.receive(data, fromServer: direction == .serverToClient)
+            if !sockets.isEmpty { sockets[0].receive(data, fromServer: direction == .serverToClient) }
             return []
         case .gap(let direction, _) where tunneled:
-            socket?.lose(fromServer: direction == .serverToClient)
+            if !sockets.isEmpty { sockets[0].lose(fromServer: direction == .serverToClient) }
             return []
         case .data(.clientToServer, let data):
             return ingestRequests(data, at: now)
@@ -727,10 +730,11 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             if opensTunnel {
                 tunneled = true
                 if message.head.header("Upgrade")?.lowercased() == "websocket", let event {
-                    socket = WebSocketRecord(opening: event, at: now)
+                    var socket = WebSocketRecord(opening: event, at: now)
                     // Frames may share the segment of the answer.
-                    socket?.receive(responseParser.unread, fromServer: true)
-                    socket?.receive(requestParser.unread, fromServer: false)
+                    socket.receive(responseParser.unread, fromServer: true)
+                    socket.receive(requestParser.unread, fromServer: false)
+                    sockets = [socket]
                 }
                 requestParser.reset()
                 responseParser.reset()
@@ -742,15 +746,16 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
 
     private mutating func finish(at now: Duration) -> [Transaction] {
         var events: [Transaction] = []
-        if let socket { events.append(socket.transaction(at: now)) }
-        socket = nil
+        for socket in sockets { events.append(socket.transaction(at: now)) }
+        sockets = []
         if let message = responseParser.finishAtClose(),
             let event = pairResponse(message, at: now)
         {
             events.append(event)
         }
-        events += pending[pendingHeadIndex...].map(unanswered)
-        if let request = requestInProgress() { events.append(unanswered(request)) }
+        // Most connections end with nothing open, and a request is large to copy.
+        if pendingHeadIndex < pending.count { events += pending[pendingHeadIndex...].map(unanswered) }
+        if requestInProgressSince != nil, let request = requestInProgress() { events.append(unanswered(request)) }
         pending.removeAll()
         pendingHeadIndex = 0
         return events

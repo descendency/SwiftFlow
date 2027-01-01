@@ -8,6 +8,8 @@ struct MailCapture: Sendable {
     static let maxBytes = 4 << 20
 
     private var bytes = Data()
+    /// How many of `bytes` the hasher has seen. It is slow with single lines.
+    private var hashed = 0
     private var hasher: FileHasher
     private var isTooLong = false
     private var isIncomplete = false
@@ -20,9 +22,16 @@ struct MailCapture: Sendable {
 
     mutating func append(_ data: Data) {
         guard !isIncomplete else { return }
-        hasher.update(data)
         if bytes.count + data.count > Self.maxBytes { isTooLong = true }
         if !isTooLong { bytes.append(data) }
+        if isTooLong || bytes.count - hashed >= 16_384 { hashRest() }
+        if isTooLong { hasher.update(data) }
+    }
+
+    private mutating func hashRest() {
+        guard hashed < bytes.count else { return }
+        hasher.update(bytes[(bytes.startIndex + hashed)...])
+        hashed = bytes.count
     }
 
     /// A line of a message that ends with a lone dot. Lines that start with a
@@ -39,7 +48,9 @@ struct MailCapture: Sendable {
     func finish(source: String, fromClient: Bool, isWhole: Bool = true) -> (files: [FileObject], details: ProtocolDetails) {
         var files: [FileObject] = []
         var details = ProtocolDetails()
-        if isWhole, !isIncomplete, var file = hasher.finalize(source: source, fromClient: fromClient) {
+        var whole = self
+        whole.hashRest()
+        if isWhole, !isIncomplete, var file = whole.hasher.finalize(source: source, fromClient: fromClient) {
             file.mimeType = "message/rfc822"
             files.append(file)
         }

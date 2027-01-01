@@ -36,6 +36,9 @@ struct SecretsTests {
         var registry = AnalyzerRegistry()
         registry.register(HTTP2ConnectionAnalyzer.self)
         registry.register(HTTPConnectionAnalyzer.self)
+        // The later registration counts, also where the content decides, as for
+        // the data connections of FTP.
+        registry.register(TLSConnectionAnalyzer.self)
         registry.registerTLS(keyLog: keyLog)
         registry.registerUpgrades(keyLog: keyLog)
         let sink = Sink()

@@ -38,7 +38,7 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
     private var notes = ProtocolDetails()
 
     public var connectionDetails: ProtocolDetails {
-        upgradedTLS.map { notes.adding($0.connectionDetails) } ?? notes
+        mutating get { notes.adding(upgradedTLS?.connectionDetails ?? ProtocolDetails()) }
     }
 
     public init(connection: TCPConnectionID) {

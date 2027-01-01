@@ -45,7 +45,8 @@ public protocol ProtocolAnalyzer: Sendable {
 
     /// What to add to the record of the flow when the connection closes: facts
     /// that no transaction has. The default is nothing.
-    var connectionDetails: ProtocolDetails { get }
+    /// Mutating, so that nothing copies the analyzer.
+    var connectionDetails: ProtocolDetails { mutating get }
 }
 
 extension ProtocolAnalyzer {
@@ -86,8 +87,23 @@ public struct AnalyzerRegistry: Sendable {
     private var factories: [UInt16: Factory] = [:]
     /// Content detectors for dynamic protocol detection, in registration
     /// order: `(does this look like my protocol?, make one)`.
-    private var detectors:
-        [(matches: @Sendable (Data) -> Bool, claims: @Sendable (Data) -> Bool, make: Factory)] = []
+    private var detectors: [Detector] = []
+    private struct Detector: Sendable {
+        /// Nil for a custom factory.
+        let type: ObjectIdentifier?
+        let matches, claims: @Sendable (Data) -> Bool
+        let make: Factory
+    }
+    /// A later registration of an analyzer takes the place of the first.
+    private mutating func detect<A: ProtocolAnalyzer>(_ type: A.Type, _ make: @escaping Factory) {
+        let id = ObjectIdentifier(type)
+        let new = Detector(type: id, matches: { A.matchesContent($0) }, claims: { A.claims($0) }, make: make)
+        if let index = detectors.firstIndex(where: { $0.type == id }) {
+            detectors[index] = new
+        } else {
+            detectors.append(new)
+        }
+    }
     /// The connections fed to ``observe(_:at:)``. The engine keeps those it
     /// analyzes itself, with everything else it knows about them.
     private var connections: [TCPConnectionID: ConnectionAnalysis] = [:]
@@ -105,7 +121,8 @@ public struct AnalyzerRegistry: Sendable {
 
     /// Registers `type` for its default ports, or for `ports` if given.
     /// Later registrations for the same port win. The analyzer's content
-    /// detector (if any) is added for off-port dynamic detection.
+    /// detector (if any) finds its protocol on other ports. Registering a
+    /// type again replaces its detector.
     public mutating func register<A: ProtocolAnalyzer>(
         _ type: A.Type,
         ports: [UInt16]? = nil
@@ -119,9 +136,7 @@ public struct AnalyzerRegistry: Sendable {
         for port in ports ?? A.defaultPorts {
             factories[port] = make
         }
-        detectors.append((
-            matches: { A.matchesContent($0) }, claims: { A.claims($0) }, make: make
-        ))
+        detect(A.self, make)
     }
 
     /// Registers TLS with the secrets of a key log. `contents` analyzes what is
@@ -140,10 +155,7 @@ public struct AnalyzerRegistry: Sendable {
         for port in ports ?? TLSConnectionAnalyzer.defaultPorts {
             factories[port] = make
         }
-        detectors.append((
-            matches: { TLSConnectionAnalyzer.matchesContent($0) },
-            claims: { TLSConnectionAnalyzer.claims($0) }, make: make
-        ))
+        detect(TLSConnectionAnalyzer.self, make)
     }
 
     /// Registers the protocols that can switch to TLS, so that they read on
@@ -165,9 +177,7 @@ public struct AnalyzerRegistry: Sendable {
         _ type: A.Type, _ make: @escaping @Sendable (TCPConnectionID) -> A
     ) {
         for port in A.defaultPorts { factories[port] = make }
-        detectors.append((
-            matches: { A.matchesContent($0) }, claims: { A.claims($0) }, make: make
-        ))
+        detect(A.self, make)
     }
 
     /// Every analyzer of a protocol that can be inside TLS, on its own ports
@@ -229,7 +239,7 @@ public struct AnalyzerRegistry: Sendable {
         for port in ports {
             factories[port] = factory
         }
-        detectors.append((matches: matches, claims: { _ in false }, make: factory))
+        detectors.append(Detector(type: nil, matches: matches, claims: { _ in false }, make: factory))
     }
 
     /// The set of ports currently claimed by some analyzer.
