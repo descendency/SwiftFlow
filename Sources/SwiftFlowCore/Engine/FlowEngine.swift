@@ -260,6 +260,12 @@ public struct FlowEngine: Sendable {
                         transaction, at: time, pendingClosedFlows: &closedFlows)
                 }
             }
+            if let identity, let payload = session.udp?.payload,
+                let uid = quicTracker.follow(
+                    payload, from: identity.source, to: identity.destination, on: identity.key, at: time.offset)
+            {
+                linkMovedFlow(identity.key, hash, to: uid)
+            }
             if quicTracker.opensContents, let identity, let payload = session.udp?.payload {
                 let transactions = quicTracker.observe(
                     datagram: Data(payload), flowKey: identity.key, source: identity.source,
@@ -271,11 +277,16 @@ public struct FlowEngine: Sendable {
             let quicPacket = session.quicPacketType
             if let identity, quicTracker.opensContents || quicPacket != nil {
                 if let quicPacket { quicTracker.note(quicPacket, of: identity.key) }
-                if let (details, uid) = quicTracker.takeDetails(of: identity.key),
-                    !closedFlows.noteDetails(details, uid: uid)
-                {
-                    _ = flows.noteDetails(details, for: identity.key, hash: hash, uid: uid)
-                }
+            }
+            if let identity, quicTracker.opensContents || quicPacket != nil || quicTracker.hasMoves,
+                let (details, key, uid) = quicTracker.takeDetails(of: identity.key),
+                !closedFlows.noteDetails(details, uid: uid),
+                !flows.noteDetails(
+                    details, for: key, hash: key == identity.key ? hash : LRUMap<FlowKey, Bool>.hash(key), uid: uid),
+                key != identity.key, let current = flows.uid(for: identity.key, hash: hash)
+            {
+                // The first flow of a connection that moved has ended since.
+                _ = flows.noteDetails(details, for: identity.key, hash: hash, uid: current)
             }
 
             // DTLS 1.0/1.2/1.3 handshakes (multi-datagram handshake reassembly,
@@ -333,6 +344,15 @@ public struct FlowEngine: Sendable {
             {
                 bus.publish(.activeFlows(actives, time))
             }
+        }
+
+        /// Notes on a flow that it continues the connection of another.
+        private mutating func linkMovedFlow(_ key: FlowKey, _ hash: UInt32, to first: String) {
+            guard let uid = flows.uid(for: key, hash: hash) else { return }
+            _ = flows.noteService("quic", for: key, hash: hash, uid: uid)
+            var details = ProtocolDetails()
+            details.add("quic.connection", first)
+            _ = flows.noteDetails(details, for: key, hash: hash, uid: uid)
         }
 
         mutating func flush() -> Summary {

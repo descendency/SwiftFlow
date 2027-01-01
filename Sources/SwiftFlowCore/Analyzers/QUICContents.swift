@@ -28,6 +28,15 @@ struct QUICContents: Sendable {
     private var news = ProtocolDetails()
     private var frameKinds: UInt64 = 0
     private var serverIDs = Set<Data>()
+    /// The ID with which the client last addressed the server.
+    private(set) var serverID: Data?
+    /// IDs that the server gave itself since the last call.
+    private var newIDs: [Data] = []
+    mutating func takeIdentifiers() -> [Data] {
+        guard !newIDs.isEmpty else { return [] }
+        defer { newIDs = [] }
+        return newIDs
+    }
 
     /// Streams of DNS questions to collect at once.
     private static let maxQuestions = 1024
@@ -109,6 +118,9 @@ struct QUICContents: Sendable {
         case .encryptedExtensions(let list):
             handshakeDetails.add(hidden: message, fromClient: !fromServer)
             handshakeDetails.add("serverParameter", quicParametersOf: list)
+            for case .quicParameters(let parameters) in list.map(\.content) where fromServer {
+                if let address = parameters.preferredAddress { newIDs.append(Data(address.connectionID)) }
+            }
         case .certificate, .compressedCertificate: handshakeDetails.add(hidden: message, fromClient: !fromServer)
         case .newSessionTicket: fact("quic.ticket", "new")
         default: break
@@ -244,6 +256,7 @@ struct QUICContents: Sendable {
                 frameKinds |= 1 << 62
                 fact("quic.packet", "1-rtt")
             }
+            if !fromServer { serverID = packet.destinationConnectionID }
             if !fromServer, !serverIDs.isEmpty, serverIDs.contains(packet.destinationConnectionID) {
                 fact("quic.path", "new-id")
             }
@@ -293,7 +306,7 @@ struct QUICContents: Sendable {
         case .resetStream(_, let error, _), .stopSending(_, let error):
             fact("quic.error", Self.applicationError(error, isWeb: isWeb))
         case .newConnectionID(_, _, let id, _):
-            if fromServer, serverIDs.count < 64 { serverIDs.insert(id) }
+            if fromServer, serverIDs.count < 64, serverIDs.insert(Data(id)).inserted { newIDs.append(Data(id)) }
         case .connectionClose(let error, _, let reason):
             fact("quic.close", error.description)
             if let alert = error.alert { fact("quic.alert", alert.descriptionName) }

@@ -29,6 +29,8 @@ public struct QUICMessageView: Sendable, Equatable {
     /// Raw destination connection ID bytes (retained so the tracker can derive
     /// RFC 9001 / RFC 9369 Server Initial keys for the reverse direction).
     public let destinationConnectionIDBytes: Data
+    /// Raw source connection ID bytes, which name the sender in later packets.
+    public let sourceConnectionIDBytes: Data
     /// SNI hostname recovered from a single-packet decrypted Initial ClientHello, if any.
     public let serverName: String?
     /// Offered ALPN protocols (e.g. `["h3"]`).
@@ -58,6 +60,7 @@ public struct QUICMessageView: Sendable, Equatable {
         ja4: String? = nil,
         cyu: String? = nil,
         destinationConnectionIDBytes: Data = Data(),
+        sourceConnectionIDBytes: Data = Data(),
         cryptoFragments: [QUICCryptoSlice] = [],
         rawInitialPayload: Data? = nil
     ) {
@@ -66,6 +69,7 @@ public struct QUICMessageView: Sendable, Equatable {
         self.destinationConnectionID = destinationConnectionID
         self.sourceConnectionID = sourceConnectionID
         self.destinationConnectionIDBytes = destinationConnectionIDBytes
+        self.sourceConnectionIDBytes = sourceConnectionIDBytes
         self.serverName = serverName
         self.alpnProtocols = alpnProtocols
         self.ja3 = ja3
@@ -148,6 +152,7 @@ extension DecodedSession {
                 ja4: quic.ja4,
                 cyu: quic.cyu,
                 destinationConnectionIDBytes: ownedData(quic.destinationConnectionID),
+                sourceConnectionIDBytes: ownedData(quic.sourceConnectionID),
                 cryptoFragments: fragments,
                 rawInitialPayload: rawPayload
             ),
@@ -414,6 +419,11 @@ public struct QUICConnectionTracker: Sendable {
         /// What the key log shows of the rest.
         var contents: QUICContents?
         var emitted: Bool
+        /// What the server calls itself in packets to it, and the flows on
+        /// which the connection went on. The tracker finds the connection by
+        /// either.
+        var identifiers: [Data] = []
+        var paths: [FlowKey] = []
 
         mutating func note(_ kind: QUIC.PacketType) {
             let (bit, name): (UInt8, String) =
@@ -433,6 +443,12 @@ public struct QUICConnectionTracker: Sendable {
     private let configuration: Configuration
     /// Tracked flows, most recently seen first.
     private var flows = LRUMap<FlowKey, FlowState>()
+    /// The connection of each flow that began as another one, and its server.
+    private var moves: [FlowKey: (origin: FlowKey, server: FlowEndpoint)] = [:]
+    /// The connection that each connection ID of a server belongs to.
+    private var identifiers: [Data: FlowKey] = [:]
+    /// A bit for every length that an ID has.
+    private var identifierLengths: UInt32 = 0
     private var sweepClock = SweepClock()
 
     public init(configuration: Configuration = Configuration()) {
@@ -451,6 +467,8 @@ public struct QUICConnectionTracker: Sendable {
     ) -> [Transaction] {
         var emitted = sweepIfDue(at: now)
         let key = sample.flowKey
+        // A connection moves only after its handshake, so this is another one.
+        if !moves.isEmpty { moves[key] = nil }
 
         let configuration = configuration
         let tracked: Transaction?? = flows.update(key) { state in
@@ -467,7 +485,9 @@ public struct QUICConnectionTracker: Sendable {
                 if var old = state.contents {
                     emitted += Self.stamp(old.finish(at: now), state)
                 }
+                let (identifiers, paths) = (state.identifiers, state.paths)
                 state = Self.makeState(for: sample, at: now, configuration)
+                (state.identifiers, state.paths) = (identifiers, paths)
             }
             if sample.sourceEndpoint == state.client {
                 state.bytesOut += sample.bytes
@@ -479,6 +499,9 @@ public struct QUICConnectionTracker: Sendable {
             return Self.completeIfReady(&state, at: now)
         }
         if let completed = tracked {
+            if sample.message.rawInitialPayload != nil, !sample.message.sourceConnectionIDBytes.isEmpty {
+                identify([sample.message.sourceConnectionIDBytes], as: key, by: sample.sourceEndpoint)
+            }
             if let completed { emitted.append(completed) }
             return emitted
         }
@@ -490,9 +513,8 @@ public struct QUICConnectionTracker: Sendable {
             return emitted
         }
 
-        if flows.count >= configuration.maxActiveConnections,
-            let oldest = flows.popLRU()?.value
-        {
+        if flows.count >= configuration.maxActiveConnections, let (key, oldest) = flows.popLRU() {
+            forget(oldest, key)
             if !oldest.emitted, let tx = Self.makeTransaction(oldest) {
                 emitted.append(tx)
             }
@@ -511,12 +533,76 @@ public struct QUICConnectionTracker: Sendable {
     /// Notes the kind of a packet that is not an Initial. Packets of some kinds
     /// carry nothing else that can be read without a key log.
     mutating func note(_ kind: QUIC.PacketType, of key: FlowKey) {
-        flows.update(key) { $0.note(kind) }
+        flows.update(moves[key]?.origin ?? key) { $0.note(kind) }
+    }
+
+    // MARK: Connections that move
+
+    /// Remembers what a server calls itself. Only its own packets can say so.
+    private mutating func identify(_ new: [Data], as key: FlowKey, by sender: FlowEndpoint) {
+        let fresh: [Data]? = flows.update(key) { state in
+            guard sender == state.server else { return [] }
+            let fresh = new.filter { (4...20).contains($0.count) && !state.identifiers.contains($0) }
+            let kept = Array(fresh.prefix(max(0, Self.maxIdentifiers - state.identifiers.count)))
+            state.identifiers += kept
+            return kept
+        }
+        for id in fresh ?? [] where identifiers[id] == nil {
+            identifiers[id] = key
+            identifierLengths |= 1 << UInt32(id.count)
+        }
+    }
+    private static let maxIdentifiers = 64
+    /// Changes of the path that one connection can make.
+    private static let maxPaths = 64
+
+    private mutating func forget(_ state: FlowState, _ key: FlowKey) {
+        for id in state.identifiers where identifiers[id] == key { identifiers[id] = nil }
+        for path in state.paths where moves[path]?.origin == key { moves[path] = nil }
+        if identifiers.isEmpty { identifierLengths = 0 }
+    }
+
+    /// Recognizes the first packet of a connection on other ports or addresses
+    /// (RFC 9000 section 9), by the connection ID of its server. Returns the
+    /// ID of the flow on which the connection began.
+    ///
+    /// The ID from the handshake shows in the clear. A client that moves on
+    /// purpose takes another, which only a key log reveals beforehand.
+    mutating func follow(
+        _ payload: Data, from source: FlowEndpoint, to destination: FlowEndpoint, on key: FlowKey, at now: Duration
+    ) -> String? {
+        guard identifierLengths != 0, let first = payload.first, first & 0xC0 == 0x40, moves[key] == nil
+        else { return nil }
+        let isKnown: Void? = flows.update(key) { $0.lastSeen = now }
+        guard isKnown == nil else { return nil }
+        let rest = payload.dropFirst()
+        for length in 4...20 where identifierLengths >> UInt32(length) & 1 == 1 {
+            let id = Data(rest.prefix(length))
+            guard let origin = identifiers[id] else { continue }
+            let uid: String?? = flows.update(origin) { state in
+                // One side stays where it was.
+                guard state.paths.count < Self.maxPaths,
+                    source.address == state.client.address || destination == state.server
+                else { return nil }
+                state.lastSeen = now
+                state.paths.append(key)
+                // A router on the way that forgot the client gives it another
+                // port, and the client does not know.
+                let usual = state.contents?.serverID ?? state.identifiers.first
+                state.news.add("quic.path", id == usual ? "rebinding" : "migration")
+                return state.uid
+            }
+            guard let uid = uid ?? nil else { continue }
+            moves[key] = (origin, destination)
+            return uid
+        }
+        return nil
     }
 
     /// What is new about the whole connection since the last call, and the ID
     /// of its flow.
-    mutating func takeDetails(of key: FlowKey) -> (details: ProtocolDetails, uid: String)? {
+    mutating func takeDetails(of path: FlowKey) -> (details: ProtocolDetails, key: FlowKey, uid: String)? {
+        let key = moves[path]?.origin ?? path
         let news: (ProtocolDetails, String)?? = flows.update(key) { state in
             var news = state.news
             state.news = ProtocolDetails()
@@ -524,8 +610,11 @@ public struct QUICConnectionTracker: Sendable {
             guard !news.isEmpty, let uid = state.uid else { return nil }
             return (news, uid)
         }
-        return news ?? nil
+        return (news ?? nil).map { ($0.0, key, $0.1) }
     }
+
+    /// Whether any connection is now on another flow than the one it began on.
+    var hasMoves: Bool { !moves.isEmpty }
 
     /// Whether packets after the handshake are of use; see ``Configuration``.
     var opensContents: Bool { configuration.keyLog != nil }
@@ -535,14 +624,22 @@ public struct QUICConnectionTracker: Sendable {
     mutating func observe(
         datagram: Data, flowKey: FlowKey, source: FlowEndpoint, at now: Duration
     ) -> [Transaction] {
-        flows.update(flowKey) { state -> [Transaction] in
+        let move = moves[flowKey]
+        let key = move?.origin ?? flowKey
+        var identifiers: [Data] = []
+        var server: FlowEndpoint?
+        let transactions = flows.update(key) { state -> [Transaction] in
             guard state.contents != nil else { return [] }
             state.lastSeen = now
             let inside = state.contents!.receive(
-                datagram, fromServer: source == state.server, at: now)
+                datagram, fromServer: source == move?.server ?? state.server, at: now)
+            identifiers = state.contents!.takeIdentifiers()
+            server = state.server
             let handshake = Self.completeIfReady(&state, at: now)
             return (handshake.map { [$0] } ?? []) + Self.stamp(inside, state)
-        } ?? []
+        }
+        if let server, !identifiers.isEmpty { identify(identifiers, as: key, by: server) }
+        return transactions ?? []
     }
 
     private static func stamp(_ transactions: [Transaction], _ state: FlowState) -> [Transaction] {
@@ -605,6 +702,9 @@ public struct QUICConnectionTracker: Sendable {
             if var contents = state.contents { out += Self.stamp(contents.finish(at: now), state) }
         }
         flows.removeAll()
+        moves = [:]
+        identifiers = [:]
+        identifierLengths = 0
         return out.sorted { $0.start < $1.start }
     }
 
@@ -812,6 +912,7 @@ public struct QUICConnectionTracker: Sendable {
             if let tx = Self.makeTransaction(state) { emitted.append(tx) }
         }
         for state in flows.removeAll(where: { now - $0.lastSeen > inactivity }) {
+            forget(state, FlowKey(transport: .udp, between: state.client, and: state.server))
             if var contents = state.contents { emitted += Self.stamp(contents.finish(at: now), state) }
             if !state.emitted, let tx = Self.makeTransaction(state) { emitted.append(tx) }
         }
