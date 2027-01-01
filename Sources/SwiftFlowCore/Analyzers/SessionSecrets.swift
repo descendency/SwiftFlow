@@ -55,13 +55,18 @@ public struct SessionSecrets: Sendable {
 
 extension AnalyzerRegistry {
     /// Registers every protocol that the secrets can open: TLS, those that can
-    /// switch to TLS, SMB and, with its secret, TACACS+. QUIC has its own
+    /// switch to TLS, SMB, SSH and, with its secret, TACACS+. QUIC has its own
     /// place for a key log, in ``QUICTracker/Configuration``.
+    ///
+    /// Do not register the same protocols again afterwards: the last
+    /// registration counts.
     public mutating func register(secrets: SessionSecrets) {
         registerTLS(keyLog: secrets.tls)
         registerUpgrades(keyLog: secrets.tls)
         let (smb, computesMD5) = (secrets.smb, computesMD5)
         add(SMB2ConnectionAnalyzer.self) { .init(connection: $0, sessionKeys: smb, computesMD5: computesMD5) }
+        let ssh = secrets.ssh
+        add(SSHConnectionAnalyzer.self) { .init(connection: $0, keyLog: ssh, computesMD5: computesMD5) }
         if let tacacs = secrets.tacacs { registerTACACS(secret: Data(tacacs.utf8)) }
     }
 }

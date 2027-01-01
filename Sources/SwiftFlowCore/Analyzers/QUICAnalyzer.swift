@@ -493,7 +493,7 @@ public struct QUICConnectionTracker: Sendable {
         if flows.count >= configuration.maxActiveConnections,
             let oldest = flows.popLRU()?.value
         {
-            if !oldest.emitted, let tx = Self.makeTransaction(oldest, latency: nil) {
+            if !oldest.emitted, let tx = Self.makeTransaction(oldest) {
                 emitted.append(tx)
             }
             if var contents = oldest.contents {
@@ -597,7 +597,7 @@ public struct QUICConnectionTracker: Sendable {
     public mutating func flush(at now: Duration = .zero) -> [Transaction] {
         var out: [Transaction] = []
         for state in flows.values where !state.emitted {
-            if let tx = Self.makeTransaction(state, latency: nil) {
+            if let tx = Self.makeTransaction(state) {
                 out.append(tx)
             }
         }
@@ -712,11 +712,10 @@ public struct QUICConnectionTracker: Sendable {
         state.clientCrypto.release()
         state.serverCrypto.release()
         state.outline.release()
-        let latency = answered >= state.start ? (answered - state.start) : .zero
-        return makeTransaction(state, latency: state.refusal == nil ? latency : nil)
+        return makeTransaction(state)
     }
 
-    private static func makeTransaction(_ state: FlowState, latency: Duration?) -> Transaction? {
+    private static func makeTransaction(_ state: FlowState) -> Transaction? {
         guard let client = state.clientHello else { return nil }
         var buffers: [TransactionField: [UInt8]] = [
             .tlsVersion: Array(state.versionName.utf8)
@@ -760,7 +759,7 @@ public struct QUICConnectionTracker: Sendable {
             client: state.client,
             server: state.server,
             start: state.start,
-            latency: latency,
+            latency: state.refusal == nil ? state.answeredAt.map { max(.zero, $0 - state.start) } : nil,
             status: status,
             query: client.serverName ?? state.versionName,
             response: state.refusal ?? responseParts.joined(separator: ", "),
@@ -802,18 +801,19 @@ public struct QUICConnectionTracker: Sendable {
         var emitted: [Transaction] = []
 
         flows.updateAll { state in
-            guard !state.emitted, state.clientHello != nil, now - state.waitingSince >= hsTimeout else {
-                return
-            }
+            guard !state.emitted, state.clientHello != nil, now - state.waitingSince >= hsTimeout,
+                // The server answered, and a key log opens the rest when it comes.
+                state.answeredAt == nil || state.contents?.awaitsHandshake != true
+            else { return }
             state.emitted = true
             state.clientCrypto.release()
             state.serverCrypto.release()
             state.outline.release()
-            if let tx = Self.makeTransaction(state, latency: nil) { emitted.append(tx) }
+            if let tx = Self.makeTransaction(state) { emitted.append(tx) }
         }
         for state in flows.removeAll(where: { now - $0.lastSeen > inactivity }) {
             if var contents = state.contents { emitted += Self.stamp(contents.finish(at: now), state) }
-            if !state.emitted, let tx = Self.makeTransaction(state, latency: nil) { emitted.append(tx) }
+            if !state.emitted, let tx = Self.makeTransaction(state) { emitted.append(tx) }
         }
         return emitted.sorted { $0.start < $1.start }
     }
