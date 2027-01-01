@@ -44,7 +44,7 @@ private func isFTPGreeting(_ data: Data) -> Bool {
 }
 
 /// Per-connection SMTP analyzer (RFC 5321) with `STARTTLS` handoff to TLS.
-public struct SMTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
+public struct SMTPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
     public static let defaultPorts: [UInt16] = [25, 587]
 
     public static func matchesContent(_ data: Data) -> Bool {
@@ -65,6 +65,8 @@ public struct SMTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
         let start: Duration
         let bytesOut: Int
         let envelope: Envelope
+        var details = ProtocolDetails()
+        var files: [FileObject] = []
     }
 
     /// What the client may send next when the server's go-ahead was lost.
@@ -81,6 +83,9 @@ public struct SMTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
     private var serverBuffer = ByteQueue()
     private var greetingSeen = false
     private var inDataBody = false
+    private var message: MailCapture?
+    private let computesMD5: Bool
+    private var later = ProtocolDetails()
     /// Part of the message is missing, which may include its end.
     private var bodyEndMayBeLost = false
     private var possibleContent: PossibleContent?
@@ -94,14 +99,24 @@ public struct SMTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
     var upgradedTLS: TLSConnectionAnalyzer?
     private let maxBufferBytes = 65_536
 
-    public init(connection: TCPConnectionID) {
-        self.id = connection
-        self.keyLog = nil
-    }
+    public init(connection: TCPConnectionID) { self.init(connection: connection, keyLog: nil) }
 
     public init(connection: TCPConnectionID, keyLog: SSLKeyLog?) {
+        self.init(connection: connection, keyLog: keyLog, computesMD5: true)
+    }
+
+    init(connection: TCPConnectionID, computesMD5: Bool) {
+        self.init(connection: connection, keyLog: nil, computesMD5: computesMD5)
+    }
+
+    init(connection: TCPConnectionID, keyLog: SSLKeyLog?, computesMD5: Bool) {
         self.id = connection
         self.keyLog = keyLog
+        self.computesMD5 = computesMD5
+    }
+
+    public var connectionDetails: ProtocolDetails {
+        later.adding(upgradedTLS?.connectionDetails ?? ProtocolDetails())
     }
 
     mutating func read(
@@ -128,6 +143,7 @@ public struct SMTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
 
         case .gap(.clientToServer, let length):
             clientBuffer.removeAll()
+            message?.lose()
             chunkBytesRemaining = max(0, chunkBytesRemaining - length)
             bodyEndMayBeLost = inDataBody
             return []
@@ -159,27 +175,38 @@ public struct SMTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
         while !clientBuffer.isEmpty, pending.last?.verb != "STARTTLS" {
             if chunkBytesRemaining > 0 {
                 let skipped = min(chunkBytesRemaining, clientBuffer.count)
+                message?.append(clientBuffer.unread.prefix(skipped))
                 clientBuffer.removeFirst(skipped)
                 chunkBytesRemaining -= skipped
+                if chunkBytesRemaining == 0, isLastChunk {
+                    isLastChunk = false
+                    var commands = pending
+                    finishMessage { commands.modifyLast($0) }
+                    pending = commands
+                }
                 continue
             }
             if expectingAuthResponse {
-                guard clientBuffer.removeLine() else { break }
+                guard let line = clientBuffer.takeLine() else { break }
                 expectingAuthResponse = false
+                if line.first == UInt8(ascii: "*"), line.count <= 3 {
+                    pending.modifyFirst { $0.details.add("auth", "cancelled") }
+                }
                 continue
             }
             if inDataBody {
                 // Wait for `<CRLF>.<CRLF>` or leading `.<CRLF>`.
-                let before = clientBuffer.count
-                let endsBody = Self.isLoneDot(clientBuffer.unread)
-                guard clientBuffer.removeLine() else { break }
-                if endsBody {
+                guard let line = clientBuffer.takeLine() else { break }
+                if Self.isLoneDot(line) {
                     inDataBody = false
                     bodyEndMayBeLost = false
-                    pending.append(
-                        PendingCommand(
-                            verb: "DATA_END", argument: "", start: now,
-                            bytesOut: before - clientBuffer.count, envelope: envelope))
+                    var command = PendingCommand(
+                        verb: "DATA_END", argument: "", start: now, bytesOut: line.count, envelope: envelope)
+                    finishMessage { $0(&command) }
+                    pending.append(command)
+                } else {
+                    if message == nil { message = MailCapture(computesMD5: computesMD5) }
+                    message?.append(line: line)
                 }
                 continue
             }
@@ -192,6 +219,8 @@ public struct SMTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
                 } else if content == .message {
                     possibleContent = nil
                     inDataBody = true
+                    message = MailCapture(computesMD5: computesMD5)
+                    message?.lose()
                     continue
                 } else {
                     _ = clientBuffer.removeLine()
@@ -220,16 +249,58 @@ public struct SMTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
                 envelope.mailFrom = nil
                 envelope.rcptTo.removeAll()
             case "BDAT":
-                chunkBytesRemaining = arg.split(separator: " ").first.flatMap { Int($0) }.map { max(0, $0) } ?? 0
+                let words = arg.split(separator: " ")
+                chunkBytesRemaining = words.first.flatMap { Int($0) }.map { max(0, $0) } ?? 0
+                isLastChunk = words.dropFirst().first?.uppercased() == "LAST"
+                if message == nil { message = MailCapture(computesMD5: computesMD5) }
             default:
                 break
             }
 
-            pending.append(
-                PendingCommand(
-                    verb: verb, argument: arg, start: now, bytesOut: consumed, envelope: envelope))
+            var command = PendingCommand(
+                verb: verb, argument: arg, start: now, bytesOut: consumed, envelope: envelope)
+            if verb == "MAIL" || verb == "RCPT", let end = arg.lastIndex(of: ">") {
+                command.details.add("parameter", arg[arg.index(after: end)...].split(separator: " ").lazy.map(String.init))
+            }
+            if verb == "BDAT", chunkBytesRemaining == 0, isLastChunk {
+                isLastChunk = false
+                finishMessage { $0(&command) }
+            }
+            pending.append(command)
         }
         return []
+    }
+
+    /// Whether the chunk that is arriving ends the message.
+    private var isLastChunk = false
+
+    /// Gives what the message says to the command that `apply` finds.
+    private mutating func finishMessage(_ apply: ((inout PendingCommand) -> Void) -> Void) {
+        guard let content = message?.finish(source: "SMTP", fromClient: true) else { return }
+        message = nil
+        apply {
+            $0.files = content.files
+            $0.details.add(content.details)
+        }
+    }
+
+    /// Notes the extensions that a server offers, and codes of more detail.
+    private mutating func note(_ code: Int, _ text: String) {
+        let command = pending.first
+        var details = ProtocolDetails()
+        if command?.verb == "EHLO", code == 250 { details.add("offer", text) }
+        let enhanced = text.prefix { $0 != " " }
+        if enhanced.count >= 5, enhanced.count <= 11, let first = enhanced.first, "245".contains(first),
+            enhanced.split(separator: ".", omittingEmptySubsequences: false).count == 3,
+            enhanced.allSatisfy({ $0.isNumber || $0 == "." })
+        {
+            details.add("enhancedCode", String(enhanced))
+        }
+        if code == 334 {
+            details.add("auth", "challenge")
+            details.add("code", "334")
+        }
+        if !details.isEmpty { pending.modifyFirst { $0.details.add(details) } }
     }
 
     private mutating func drainServer(at now: Duration) -> [Transaction] {
@@ -241,7 +312,9 @@ public struct SMTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
             }
             serverBuffer.removeFirst(msg.bytesConsumed)
             guard case let .reply(code, isMultiline, text, consumed) = msg else { continue }
+            note(code, text)
             if isMultiline { continue }
+            if pending.isEmpty { later.add("smtp.code", "\(code)") }
 
             if !greetingSeen && pending.isEmpty && code == 220 {
                 greetingSeen = true
@@ -309,7 +382,7 @@ public struct SMTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
             response: response,
             bytesOut: cmd.bytesOut,
             bytesIn: bytesIn,
-            buffers: buffers)
+            buffers: buffers, details: cmd.details, files: cmd.files)
     }
 
     private static func extractAddress(from arg: String) -> String? {
@@ -330,7 +403,7 @@ public struct SMTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
 }
 
 /// Per-connection IMAP4 analyzer (RFC 9051) with `STARTTLS` handoff to TLS.
-public struct IMAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
+public struct IMAPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
     public static let defaultPorts: [UInt16] = [143]
 
     public static func matchesContent(_ data: Data) -> Bool {
@@ -346,6 +419,36 @@ public struct IMAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
         /// The sender waits for permission before the bytes (`{n}`, not
         /// `{n+}`), and none have come yet.
         private var awaitsPermission = false
+        /// The message in the literal that is arriving, and whether that is all
+        /// of it.
+        private var message: MailCapture?
+        private var isWhole = false
+        private var isAppending = false
+        /// The messages, and the other parts of lines with literals, since the
+        /// last call of ``take()``.
+        private var finished: [(MailCapture, isWhole: Bool)] = []
+        private var lines: [Data] = []
+        let computesMD5: Bool
+
+        init(computesMD5: Bool) { self.computesMD5 = computesMD5 }
+
+        mutating func take() -> (messages: [(MailCapture, isWhole: Bool)], lines: [Data]) {
+            guard !finished.isEmpty || !lines.isEmpty else { return ([], []) }
+            defer {
+                finished = []
+                lines = []
+            }
+            return (finished, lines)
+        }
+
+        /// Whether the literal after `text` is a message, or the header of one.
+        private mutating func startMessage(after text: Data) {
+            let end = String(decoding: text.suffix(256), as: UTF8.self).uppercased()
+                .trimmingCharacters(in: CharacterSet(charactersIn: " ~(")) 
+            isWhole = end.hasSuffix("BODY[]") || end.hasSuffix(" RFC822") || end.hasSuffix("(RFC822") || isAppending
+            let isHeader = end.contains("BODY[HEADER") && end.hasSuffix("]") || end.hasSuffix("RFC822.HEADER")
+            message = isWhole || isHeader ? MailCapture(computesMD5: computesMD5) : nil
+        }
 
         /// The other side answered the command instead of asking for the
         /// bytes, so they will not come.
@@ -354,6 +457,7 @@ public struct IMAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
             awaitsPermission = false
             lineContinues = false
             bytesRemaining = 0
+            message = nil
         }
 
         /// Skips literal bytes and the rest of the line that held them.
@@ -362,11 +466,15 @@ public struct IMAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
             while lineContinues {
                 let skipped = min(bytesRemaining, buffer.count)
                 if !buffer.isEmpty { awaitsPermission = false }
+                message?.append(buffer.unread.prefix(skipped))
                 buffer.removeFirst(skipped)
                 bytesRemaining -= skipped
                 guard bytesRemaining == 0 else { return false }
                 let rest = buffer.unread
                 guard let lineFeed = rest.firstIndex(of: 0x0A) else { return false }
+                if let message { finished.append((message, isWhole)) }
+                message = nil
+                if lines.count < 64 { lines.append(Data(rest[..<lineFeed])) }
                 note(line: rest[..<lineFeed])
                 buffer.removeFirst(lineFeed - rest.startIndex + 1)
             }
@@ -374,7 +482,8 @@ public struct IMAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
         }
 
         /// Records whether `line` ends by announcing a literal.
-        mutating func note(line: Data) {
+        mutating func note(line: Data, isAppend: Bool? = nil) {
+            if let isAppend { isAppending = isAppend }
             var text = line
             if text.last == 0x0A { text.removeLast() }
             if text.last == 0x0D { text.removeLast() }
@@ -388,11 +497,13 @@ public struct IMAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
             else { return }
             bytesRemaining = length
             lineContinues = true
+            startMessage(after: text[..<open])
             awaitsPermission = !isNonSynchronizing
         }
 
         mutating func noteGap(_ length: Int) {
             bytesRemaining = max(0, bytesRemaining - length)
+            message?.lose()
             awaitsPermission = false
         }
     }
@@ -403,28 +514,43 @@ public struct IMAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
         let arguments: String
         let start: Duration
         let bytesOut: Int
+        var details = ProtocolDetails()
+        var files: [FileObject] = []
     }
 
     private let id: TCPConnectionID
     private let keyLog: SSLKeyLog?
     private var clientBuffer = ByteQueue()
     private var serverBuffer = ByteQueue()
-    private var clientLiteral = LiteralState()
-    private var serverLiteral = LiteralState()
+    private var clientLiteral: LiteralState
+    private var serverLiteral: LiteralState
     /// The command that last announced a literal.
     private var literalTag: String?
     private var pendingByTag: [String: PendingCommand] = [:]
     var upgradedTLS: TLSConnectionAnalyzer?
     private let maxBufferBytes = 65_536
+    /// What the server said without a command to answer.
+    private var later = ProtocolDetails()
 
-    public init(connection: TCPConnectionID) {
-        self.id = connection
-        self.keyLog = nil
-    }
+    public init(connection: TCPConnectionID) { self.init(connection: connection, keyLog: nil) }
 
     public init(connection: TCPConnectionID, keyLog: SSLKeyLog?) {
+        self.init(connection: connection, keyLog: keyLog, computesMD5: true)
+    }
+
+    init(connection: TCPConnectionID, computesMD5: Bool) {
+        self.init(connection: connection, keyLog: nil, computesMD5: computesMD5)
+    }
+
+    init(connection: TCPConnectionID, keyLog: SSLKeyLog?, computesMD5: Bool) {
         self.id = connection
         self.keyLog = keyLog
+        clientLiteral = LiteralState(computesMD5: computesMD5)
+        serverLiteral = LiteralState(computesMD5: computesMD5)
+    }
+
+    public var connectionDetails: ProtocolDetails {
+        later.adding(upgradedTLS?.connectionDetails ?? ProtocolDetails())
     }
 
     mutating func read(
@@ -449,19 +575,26 @@ public struct IMAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
                     if clientBuffer.removeLine() { continue }
                     break
                 }
-                clientLiteral.note(line: clientBuffer.unread.prefix(msg.bytesConsumed))
+                noteClientLiterals()
+                clientLiteral.note(
+                    line: clientBuffer.unread.prefix(msg.bytesConsumed), isAppend: msg.commandOrStatus == "APPEND")
                 clientBuffer.removeFirst(msg.bytesConsumed)
                 literalTag = msg.tag
                 guard !msg.isUntagged && !msg.isContinuation else { continue }
                 if pendingByTag.count < 256 {
-                    pendingByTag[msg.tag] = PendingCommand(
+                    var command = PendingCommand(
                         tag: msg.tag,
                         command: msg.commandOrStatus,
                         arguments: msg.arguments,
                         start: now,
                         bytesOut: msg.bytesConsumed)
+                    if msg.commandOrStatus == "AUTHENTICATE", msg.arguments.contains(" ") {
+                        command.details.add("auth", "initial-response")
+                    }
+                    pendingByTag[msg.tag] = command
                 }
             }
+            noteClientLiterals()
             return []
 
         case .data(.serverToClient, let data):
@@ -476,12 +609,16 @@ public struct IMAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
                     if serverBuffer.removeLine() { continue }
                     break
                 }
+                noteServerLiterals()
                 serverLiteral.note(line: serverBuffer.unread.prefix(msg.bytesConsumed))
                 serverBuffer.removeFirst(msg.bytesConsumed)
+                if msg.isUntagged { note(untagged: msg) }
                 if msg.isUntagged || msg.isContinuation { continue }
                 if msg.tag == literalTag { clientLiteral.cancelIfWaiting() }
                 guard let cmd = pendingByTag.removeValue(forKey: msg.tag) else { continue }
                 let ok = msg.commandOrStatus == "OK"
+                var details = cmd.details
+                details.add("code", bracketedCode(msg.arguments))
                 let query = redactedCommand(cmd.command, cmd.arguments)
                 let response =
                     msg.arguments.isEmpty
@@ -498,7 +635,9 @@ public struct IMAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
                         query: query,
                         response: response,
                         bytesOut: cmd.bytesOut,
-                        bytesIn: msg.bytesConsumed))
+                        bytesIn: msg.bytesConsumed,
+                        details: details,
+                        files: cmd.files))
                 if cmd.command == "STARTTLS" && ok {
                     upgradedTLS = .takingOver(
                         id, keyLog: keyLog, client: &clientBuffer, server: &serverBuffer,
@@ -506,6 +645,7 @@ public struct IMAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
                     return out
                 }
             }
+            noteServerLiterals()
             return out
 
         case .gap(.clientToServer, let length):
@@ -529,16 +669,75 @@ public struct IMAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
                     query: redactedCommand(cmd.command, cmd.arguments),
                     response: nil,
                     bytesOut: cmd.bytesOut,
-                    bytesIn: 0)
+                    bytesIn: 0,
+                    details: cmd.details,
+                    files: cmd.files)
             }
             pendingByTag.removeAll()
             return out
         }
     }
+
+    /// Adds facts to the command that the server works on, or to the
+    /// connection.
+    private mutating func note(_ details: ProtocolDetails, _ files: [FileObject] = [], to tag: String? = nil) {
+        guard let tag = tag ?? pendingByTag.values.min(by: { $0.start < $1.start })?.tag, pendingByTag[tag] != nil
+        else { return later.add(details.prefixed("imap.")) }
+        pendingByTag[tag]!.details.add(details)
+        if pendingByTag[tag]!.files.count < 256 { pendingByTag[tag]!.files += files }
+    }
+
+    private mutating func noteClientLiterals() {
+        for (message, _) in clientLiteral.take().messages {
+            let content = message.finish(source: "IMAP", fromClient: true)
+            note(content.details, content.files, to: literalTag)
+        }
+    }
+
+    private mutating func noteServerLiterals() {
+        let (messages, lines) = serverLiteral.take()
+        for (message, isWhole) in messages {
+            let content = message.finish(source: "IMAP", fromClient: false, isWhole: isWhole)
+            note(content.details, content.files)
+        }
+        var details = ProtocolDetails()
+        for line in lines { Self.addFetchItems(of: String(decoding: line, as: UTF8.self), to: &details) }
+        if !details.isEmpty { note(details) }
+    }
+
+    private static let fetchItems = [
+        ("FLAGS (", "flags"), ("ENVELOPE (", "envelope"), ("BODYSTRUCTURE (", "structure"), ("BODY (", "structure"),
+        ("BODY[HEADER", "headers"), ("RFC822.HEADER", "headers"), ("BODY[] ", "body"), ("RFC822 ", "body"),
+        ("]<", "partial"), ("BODY[TEXT] ", "text"), ("BINARY[", "binary"), ("MODSEQ (", "modseq"),
+    ]
+    private static func addFetchItems(of text: String, to details: inout ProtocolDetails) {
+        for (mark, name) in fetchItems where text.contains(mark) { details.add("fetch", name) }
+    }
+
+    private mutating func note(untagged message: IMAPMessage) {
+        var details = ProtocolDetails()
+        let words = message.arguments.split(separator: " ", maxSplits: 1)
+        // A number comes before its name, as in `3 EXISTS`.
+        let isCounted = Int(message.commandOrStatus) != nil
+        let name = isCounted ? words.first.map { $0.uppercased() } ?? "" : message.commandOrStatus
+        details.add("untagged", name)
+        switch name {
+        case "OK", "NO", "BAD", "BYE", "PREAUTH": details.add("code", bracketedCode(message.arguments))
+        case "FETCH": Self.addFetchItems(of: message.arguments, to: &details)
+        case "ENABLED": details.add("enabled", message.arguments.split(separator: " ").lazy.map(String.init))
+        case "LIST":
+            for use in ["All", "Archive", "Drafts", "Flagged", "Junk", "Sent", "Trash"]
+            where message.arguments.prefix(256).contains("\\\(use)") {
+                details.add("mailboxUse", use)
+            }
+        default: break
+        }
+        note(details)
+    }
 }
 
 /// Per-connection POP3 analyzer (RFC 1939) with `STLS` handoff to TLS.
-public struct POP3ConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
+public struct POP3ConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
     public static let defaultPorts: [UInt16] = [110]
 
     public static func matchesContent(_ data: Data) -> Bool {
@@ -551,13 +750,24 @@ public struct POP3ConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
         let start: Duration
         let bytesOut: Int
     }
+    /// A reply of several lines. It is reported once it is complete.
+    private struct LongReply: Sendable {
+        let command: PendingCommand
+        let text: String
+        let time: Duration
+        var bytes: Int
+        var details: ProtocolDetails
+        var message: MailCapture?
+    }
 
     private let id: TCPConnectionID
     private let keyLog: SSLKeyLog?
     private var clientBuffer = ByteQueue()
     private var serverBuffer = ByteQueue()
     private var greetingSeen = false
-    private var inMultilineResponse = false
+    private let computesMD5: Bool
+    private var longReply: LongReply?
+    private var inMultilineResponse: Bool { longReply != nil }
     /// Part of a multi-line response is missing, which may include its end.
     private var responseEndMayBeLost = false
     /// The server may have asked for credentials in bytes that were lost.
@@ -569,14 +779,20 @@ public struct POP3ConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
     var upgradedTLS: TLSConnectionAnalyzer?
     private let maxBufferBytes = 65_536
 
-    public init(connection: TCPConnectionID) {
-        self.id = connection
-        self.keyLog = nil
-    }
+    public init(connection: TCPConnectionID) { self.init(connection: connection, keyLog: nil) }
 
     public init(connection: TCPConnectionID, keyLog: SSLKeyLog?) {
+        self.init(connection: connection, keyLog: keyLog, computesMD5: true)
+    }
+
+    init(connection: TCPConnectionID, computesMD5: Bool) {
+        self.init(connection: connection, keyLog: nil, computesMD5: computesMD5)
+    }
+
+    init(connection: TCPConnectionID, keyLog: SSLKeyLog?, computesMD5: Bool) {
         self.id = connection
         self.keyLog = keyLog
+        self.computesMD5 = computesMD5
     }
 
     mutating func read(
@@ -591,6 +807,7 @@ public struct POP3ConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
                 clientBuffer.removeAll()
                 return []
             }
+            var out: [Transaction] = []
             // Whatever follows STLS is left for the TLS analyzer until the
             // server answers.
             while !clientBuffer.isEmpty, pending.last?.verb != "STLS" {
@@ -612,12 +829,12 @@ public struct POP3ConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
                 if responseEndMayBeLost {
                     // A client waits for the end before it goes on.
                     responseEndMayBeLost = false
-                    inMultilineResponse = false
+                    out += endLongReply(isWhole: false)
                 }
                 pending.append(
                     PendingCommand(verb: verb, argument: arg, start: now, bytesOut: consumed))
             }
-            return []
+            return out
 
         case .data(.serverToClient, let data):
             serverBuffer.append(data)
@@ -628,11 +845,16 @@ public struct POP3ConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
             var out: [Transaction] = []
             while !serverBuffer.isEmpty {
                 if inMultilineResponse {
-                    let endsResponse = SMTPConnectionAnalyzer.isLoneDot(serverBuffer.unread)
-                    guard serverBuffer.removeLine() else { break }
-                    if endsResponse {
-                        inMultilineResponse = false
+                    guard let line = serverBuffer.takeLine() else { break }
+                    longReply!.bytes += line.count
+                    if SMTPConnectionAnalyzer.isLoneDot(line) {
                         responseEndMayBeLost = false
+                        out += endLongReply(isWhole: true)
+                    } else if longReply!.message != nil {
+                        longReply!.message!.append(line: line)
+                    } else if longReply!.command.verb == "CAPA" || longReply!.command.verb == "AUTH" {
+                        let text = String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                        longReply!.details.add(longReply!.command.verb == "CAPA" ? "capability" : "mechanism", text)
                     }
                     continue
                 }
@@ -652,30 +874,24 @@ public struct POP3ConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
                 }
                 greetingSeen = true
                 guard let cmd = pending.removeFirst() else { continue }
-                if ok {
+                let isLong =
                     switch cmd.verb {
-                    case "RETR", "TOP", "CAPA": inMultilineResponse = true
-                    // With a message number, these answer on one line.
-                    case "LIST", "UIDL": inMultilineResponse = cmd.argument.isEmpty
-                    default: break
+                    case "RETR", "TOP", "CAPA": ok
+                    // With a message number or a mechanism, these answer on one line.
+                    case "LIST", "UIDL", "AUTH": ok && cmd.argument.isEmpty
+                    default: false
                     }
-                }
-                let query = redactedCommand(cmd.verb, cmd.argument)
                 let prefix = ok ? "+OK" : "-ERR"
-                let response = text.isEmpty ? prefix : "\(prefix) \(text)"
-                out.append(
-                    Transaction(
-                        type: "pop3",
-                        transport: .tcp,
-                        client: id.client,
-                        server: id.server,
-                        start: cmd.start,
-                        latency: now >= cmd.start ? now - cmd.start : .zero,
-                        status: ok ? .ok : .error,
-                        query: query,
-                        response: response,
-                        bytesOut: cmd.bytesOut,
-                        bytesIn: consumed))
+                var reply = LongReply(
+                    command: cmd, text: text.isEmpty ? prefix : "\(prefix) \(text)", time: now, bytes: consumed,
+                    details: ProtocolDetails())
+                reply.details.add("code", bracketedCode(text))
+                if isLong {
+                    if cmd.verb == "RETR" || cmd.verb == "TOP" { reply.message = MailCapture(computesMD5: computesMD5) }
+                    longReply = reply
+                } else {
+                    out.append(transaction(reply, ok ? .ok : .error))
+                }
                 if cmd.verb == "STLS" && ok {
                     upgradedTLS = .takingOver(
                         id, keyLog: keyLog, client: &clientBuffer, server: &serverBuffer,
@@ -692,11 +908,33 @@ public struct POP3ConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
             serverBuffer.removeAll()
             greetingSeen = true
             responseEndMayBeLost = inMultilineResponse
+            longReply?.message?.lose()
             if pending.last?.verb == "AUTH" { mayBeSendingCredentials = true }
             return unanswered()
         case .closed:
-            return unanswered()
+            return endLongReply(isWhole: false) + unanswered()
         }
+    }
+
+    private mutating func endLongReply(isWhole: Bool) -> [Transaction] {
+        guard var reply = longReply else { return [] }
+        longReply = nil
+        if !isWhole { reply.message?.lose() }
+        let content = reply.message?.finish(
+            source: "POP3", fromClient: false, isWhole: reply.command.verb == "RETR")
+        if let content { reply.details.add(content.details) }
+        return [transaction(reply, .ok, files: content?.files ?? [])]
+    }
+
+    private func transaction(
+        _ reply: LongReply, _ status: Transaction.Status, files: [FileObject] = []
+    ) -> Transaction {
+        let command = reply.command
+        return Transaction(
+            type: "pop3", transport: .tcp, client: id.client, server: id.server, start: command.start,
+            latency: max(.zero, reply.time - command.start), status: status,
+            query: redactedCommand(command.verb, command.argument), response: reply.text,
+            bytesOut: command.bytesOut, bytesIn: reply.bytes, details: reply.details, files: files)
     }
 
     private static let verbs: Set<String> = [
@@ -773,6 +1011,7 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
     private var clientBuffer = ByteQueue()
     private var serverBuffer = ByteQueue()
     private var greetingSeen = false
+    private var later = ProtocolDetails()
     private var currentUser: String?
     private var lastDataEndpoint: String?
     private var pending = ReplyQueue<PendingCommand>(capacity: 256)
@@ -792,6 +1031,10 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
     public init(connection: TCPConnectionID, keyLog: SSLKeyLog?) {
         self.id = connection
         self.keyLog = keyLog
+    }
+
+    public var connectionDetails: ProtocolDetails {
+        later.adding(upgradedTLS?.connectionDetails ?? ProtocolDetails())
     }
 
     mutating func read(
@@ -847,6 +1090,7 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
                     multilineCode = code
                     continue
                 }
+                if pending.isEmpty { later.add("ftp.code", "\(code)") }
                 if !greetingSeen && pending.isEmpty && code == 220 {
                     greetingSeen = true
                     continue
@@ -883,7 +1127,7 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
                 out.append(
                     makeTransaction(
                         cmd: cmd, code: code, text: text,
-                        dataEndpoint: ep, bytesIn: consumed + (first?.bytes ?? 0), at: now))
+                        dataEndpoint: ep, bytesIn: consumed + (first?.bytes ?? 0), first: first?.code, at: now))
 
                 if cmd.requestsTLS && code == 234 {
                     upgradedTLS = .takingOver(
@@ -918,7 +1162,7 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
             return makeTransaction(
                 cmd: cmd, code: first?.code, text: first?.text,
                 dataEndpoint: cmd.portEndpoint ?? (first == nil ? nil : lastDataEndpoint),
-                bytesIn: first?.bytes ?? 0, at: now)
+                bytesIn: first?.bytes ?? 0, first: nil, at: now)
         }
     }
 
@@ -935,7 +1179,7 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
 
     private func makeTransaction(
         cmd: PendingCommand, code: Int?, text: String?, dataEndpoint: String?,
-        bytesIn: Int, at now: Duration
+        bytesIn: Int, first: Int?, at now: Duration
     ) -> Transaction {
         var buffers: [TransactionField: [UInt8]] = [
             .ftpCommand: Array(cmd.verb.utf8)
@@ -947,6 +1191,8 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
         if let dataEndpoint {
             buffers[.ftpDataEndpoint] = Array(dataEndpoint.utf8)
         }
+        var details = ProtocolDetails()
+        details.add("preliminary", first.map(String.init))
         let query = redactedCommand(cmd.verb, cmd.argument)
         let response: String? = code.map { c in
             let t = text ?? ""
@@ -966,7 +1212,8 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
             response: response,
             bytesOut: cmd.bytesOut,
             bytesIn: bytesIn,
-            buffers: buffers)
+            buffers: buffers,
+            details: details)
     }
 }
 

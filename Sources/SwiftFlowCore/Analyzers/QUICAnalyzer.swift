@@ -156,6 +156,11 @@ extension DecodedSession {
     }
 }
 
+extension DecodedSession {
+    /// The kind of the QUIC packet with a long header, if there is one.
+    var quicPacketType: QUIC.PacketType? { hasOverflowLayers ? overflowLayer(QUIC.self)?.packetType : nil }
+}
+
 /// Bounded offset-indexed reassembler for TLS handshake messages carried inside
 /// QUIC `CRYPTO` frames across multiple UDP Initial datagrams.
 private struct QUICCryptoReassembler: Sendable {
@@ -199,6 +204,50 @@ private struct QUICCryptoReassembler: Sendable {
 
     mutating func release() {
         received.removeAll()
+    }
+}
+
+/// Reads the facts of a QUIC handshake that its Initial packets show.
+private struct QUICHandshakeOutline: Sendable {
+    private(set) var details = ProtocolDetails()
+    private var sides = [Side(), Side()]
+    private var clientHello: TLSHandshakeHello?
+
+    private struct Side: Sendable {
+        var buffer = QUICStreamBuffer(maximumGap: 1 << 16)
+        var reader = TLSHandshakeReader()
+        var messages = 0
+    }
+
+    mutating func receive(_ parts: [QUICCryptoSlice], fromServer: Bool) {
+        let side = fromServer ? 1 : 0
+        for part in parts where part.offset >= 0 && sides[side].messages < 4 {
+            let bytes = sides[side].buffer.add(part.data, at: UInt64(part.offset))
+            guard !bytes.isEmpty else { continue }
+            for message in sides[side].reader.receive(bytes) {
+                sides[side].messages += 1
+                switch message {
+                case .clientHello(let hello) where !fromServer:
+                    clientHello = hello
+                    details.add(client: hello)
+                    details.add("parameter", quicParametersOf: hello.extensions)
+                case .serverHello(let hello) where fromServer:
+                    details.add(server: hello, answers: clientHello)
+                default: break
+                }
+            }
+        }
+    }
+
+    mutating func release() { sides = [Side(), Side()] }
+}
+
+extension ProtocolDetails {
+    mutating func add(_ name: String, quicParametersOf extensions: [TLSExtension]) {
+        for item in extensions {
+            guard case .quicParameters(let parameters) = item.content else { continue }
+            add(name, parameters.parameterIDs.lazy.map { QUICTransportParameters.name(of: $0) ?? "0x" + String($0, radix: 16) })
+        }
     }
 }
 
@@ -353,6 +402,11 @@ public struct QUICConnectionTracker: Sendable {
         var serverCrypto: QUICCryptoReassembler
         var clientHello: ClientHandshake?
         var serverHello: ServerHandshake?
+        /// What both sides' Initial packets say of the handshake.
+        var outline = QUICHandshakeOutline()
+        /// Facts about the whole connection, and those the flow does not have yet.
+        var news = ProtocolDetails()
+        var kinds: UInt8 = 0
         /// The error with which the server refused the handshake.
         var refusal: String?
         /// When the server answered.
@@ -360,6 +414,20 @@ public struct QUICConnectionTracker: Sendable {
         /// What the key log shows of the rest.
         var contents: QUICContents?
         var emitted: Bool
+
+        mutating func note(_ kind: QUIC.PacketType) {
+            let (bit, name): (UInt8, String) =
+                switch kind {
+                case .initial: (1, "initial")
+                case .zeroRTT: (2, "0-rtt")
+                case .handshake: (4, "handshake")
+                case .retry: (8, "retry")
+                case .versionNegotiation: (16, "version-negotiation")
+                }
+            guard kinds & bit == 0 else { return }
+            kinds |= bit
+            news.add("quic.packet", name)
+        }
     }
 
     private let configuration: Configuration
@@ -438,6 +506,25 @@ public struct QUICConnectionTracker: Sendable {
         Self.absorbClientSample(sample, into: &state, at: now)
         flows.upsert(key, value: state)
         return emitted
+    }
+
+    /// Notes the kind of a packet that is not an Initial. Packets of some kinds
+    /// carry nothing else that can be read without a key log.
+    mutating func note(_ kind: QUIC.PacketType, of key: FlowKey) {
+        flows.update(key) { $0.note(kind) }
+    }
+
+    /// What is new about the whole connection since the last call, and the ID
+    /// of its flow.
+    mutating func takeDetails(of key: FlowKey) -> (details: ProtocolDetails, uid: String)? {
+        let news: (ProtocolDetails, String)?? = flows.update(key) { state in
+            var news = state.news
+            state.news = ProtocolDetails()
+            if let inside = state.contents?.takeNews() { news.add(inside) }
+            guard !news.isEmpty, let uid = state.uid else { return nil }
+            return (news, uid)
+        }
+        return news ?? nil
     }
 
     /// Whether packets after the handshake are of use; see ``Configuration``.
@@ -540,6 +627,8 @@ public struct QUICConnectionTracker: Sendable {
             state.version = msg.version
             state.versionName = msg.versionName
         }
+        state.note(.initial)
+        state.outline.receive(msg.cryptoFragments, fromServer: false)
         guard state.clientHello == nil else { return }
         if msg.serverName != nil || msg.ja4 != nil || msg.ja3 != nil {
             state.clientHello = ClientHandshake(
@@ -577,6 +666,9 @@ public struct QUICConnectionTracker: Sendable {
                 packet: raw, clientDCID: state.clientDCID, version: sample.message.version)
         else { return }
 
+        state.outline.receive(
+            decrypted.cryptoFragments.map { QUICCryptoSlice(offset: $0.offset, data: $0.data) },
+            fromServer: true)
         if let sh = decrypted.serverHello, !sh.isHelloRetryRequest {
             state.serverHello = ServerHandshake(
                 cipherName: sh.cipherSuiteName,
@@ -619,6 +711,7 @@ public struct QUICConnectionTracker: Sendable {
         state.emitted = true
         state.clientCrypto.release()
         state.serverCrypto.release()
+        state.outline.release()
         let latency = answered >= state.start ? (answered - state.start) : .zero
         return makeTransaction(state, latency: state.refusal == nil ? latency : nil)
     }
@@ -676,6 +769,9 @@ public struct QUICConnectionTracker: Sendable {
             uid: state.uid,
             buffers: buffers
         )
+        transaction.details = state.outline.details
+        transaction.details.add("version", state.versionName)
+        if let hidden = state.contents?.handshakeDetails { transaction.details.add(hidden) }
         transaction.noteCertificates(state.contents?.certificates ?? [])
         return transaction
     }
@@ -712,6 +808,7 @@ public struct QUICConnectionTracker: Sendable {
             state.emitted = true
             state.clientCrypto.release()
             state.serverCrypto.release()
+            state.outline.release()
             if let tx = Self.makeTransaction(state, latency: nil) { emitted.append(tx) }
         }
         for state in flows.removeAll(where: { now - $0.lastSeen > inactivity }) {

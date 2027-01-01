@@ -17,6 +17,8 @@ public struct DNSMessageView: Sendable {
     public let isError: Bool
     /// Structured answer records — responses only.
     public let answers: [DNSAnswer]
+    /// Flags, EDNS options and the types of the other records.
+    public var details = ProtocolDetails()
 
     public init(
         transactionID: UInt16,
@@ -66,7 +68,7 @@ extension DNSMessageView {
     /// Converts SwiftPacket's decoded `DNS` layer into SwiftFlow's neutral
     /// `DNSMessageView`, using `extendedResponseCode` so EDNS0 errors (like
     /// `BADVERS`, RCODE 16) are classified accurately.
-    init(dns: DNS) {
+    init(dns: DNS, transactionID: UInt16? = nil) {
         // The root has no labels, and is written as a dot.
         let queryName = dns.questions.first.map { $0.name.isEmpty ? "." : $0.name }
         let questionSummary = dns.questions.first.map { question in
@@ -88,7 +90,7 @@ extension DNSMessageView {
             }
         }
         self.init(
-            transactionID: dns.id,
+            transactionID: transactionID ?? dns.id,
             isResponse: dns.isResponse,
             questionSummary: questionSummary,
             queryName: queryName,
@@ -96,6 +98,59 @@ extension DNSMessageView {
             isError: isError,
             answers: answers
         )
+        details = ProtocolDetails(dns: dns)
+    }
+}
+
+extension ProtocolDetails {
+    init(dns: DNS) {
+        self.init()
+        if dns.opcode != 0 {
+            let name = DNSNames.operation(dns.opcode)
+            add("opcode", name)
+        }
+        // One text takes less space than a list.
+        var flags = ""
+        for (isSet, name) in [
+            (dns.isResponse && dns.authoritativeAnswer, "AA"), (dns.truncated, "TC"), (dns.recursionDesired, "RD"),
+            (dns.isResponse && dns.recursionAvailable, "RA"), (dns.authenticData, "AD"),
+            (dns.checkingDisabled, "CD"),
+        ] where isSet { flags += flags.isEmpty ? name : " " + name }
+        add("flags", flags)
+        if let question = dns.questions.first, question.recordClass != 1 {
+            switch question.recordClass & 0x7FFF {
+            case 1: add("class", "IN unicast")  // RFC 6762 §5.4
+            case 3: add("class", "CH")
+            case 4: add("class", "HS")
+            case 254: add("class", "NONE")
+            case 255: add("class", "ANY")
+            default: add("class", "CLASS\(question.recordClass)")
+            }
+        }
+        for record in dns.authorities.prefix(64) { add("authority", DNSNames.type(record.type)) }
+        for record in dns.additionals.prefix(64) where record.type != 41 {
+            add("additional", DNSNames.type(record.type))
+        }
+        guard !dns.additionals.isEmpty, let extensions = dns.edns0 else { return }
+        add("edns", "size \(extensions.udpPayloadSize)")
+        if extensions.dnssecOK { add("edns", "do") }
+        for option in extensions.options {
+            switch option {
+            case .nameServerIdentifier: add("edns", "nsid")
+            case let .clientSubnet(family, source, _, address):
+                var bytes = [UInt8](address.prefix(family == 1 ? 4 : 16))
+                bytes += Array(repeating: 0, count: (family == 1 ? 4 : 16) - bytes.count)
+                let text =
+                    family == 1
+                    ? IPv4Address(Data(bytes))?.description ?? "" : IPv6Address(bytes)?.description ?? ""
+                add("edns", "subnet \(text)/\(source)")
+            case .cookie: add("edns", "cookie")
+            case .keepalive: add("edns", "keepalive")
+            case .padding: add("edns", "padding")
+            case .extendedError(let code, let text): add("edns", text.isEmpty ? "error \(code)" : "error \(code) \(text)")
+            case .other(let code, _): add("edns", "option \(code)")
+            }
+        }
     }
 }
 
@@ -195,6 +250,7 @@ public struct DNSTransactionTracker: Sendable {
         let query: String?
         let queryName: String?
         let uid: String?
+        let details: ProtocolDetails
         var bytesOut: Int
         /// When the query was first sent or, once answered, the last answer.
         var requestTime: Duration
@@ -283,6 +339,7 @@ public struct DNSTransactionTracker: Sendable {
                 query: question,
                 queryName: sample.message.queryName,
                 uid: sample.uid,
+                details: sample.message.details,
                 bytesOut: sample.bytes,
                 requestTime: now),
             for: newKey)
@@ -399,7 +456,8 @@ public struct DNSTransactionTracker: Sendable {
             bytesOut: request.bytesOut,
             bytesIn: response.bytes,
             uid: request.uid,
-            buffers: queryBuffer(request.queryName)
+            buffers: queryBuffer(request.queryName),
+            details: request.details.adding(response.message.details)
         )
         event.dnsAnswers = response.message.answers
         return event
@@ -419,7 +477,8 @@ public struct DNSTransactionTracker: Sendable {
             bytesOut: request.bytesOut,
             bytesIn: 0,
             uid: request.uid,
-            buffers: queryBuffer(request.queryName)
+            buffers: queryBuffer(request.queryName),
+            details: request.details
         )
     }
 
@@ -445,7 +504,8 @@ public struct DNSTransactionTracker: Sendable {
             bytesOut: 0,
             bytesIn: response.bytes,
             uid: response.uid,
-            buffers: queryBuffer(response.message.queryName)
+            buffers: queryBuffer(response.message.queryName),
+            details: response.message.details
         )
         event.dnsAnswers = response.message.answers
         return event

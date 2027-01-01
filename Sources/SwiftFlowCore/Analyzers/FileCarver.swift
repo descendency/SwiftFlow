@@ -26,11 +26,14 @@ public struct FileObject: Codable, Sendable, Equatable {
     /// Empty when MD5 was turned off (``AnalyzerRegistry/computesMD5``).
     public var md5: String
     public var sha256: String
+    /// The name that the protocol gives, as for an attachment.
+    public var name: String?
 
     public init(
         fuid: String, source: String, fromClient: Bool, mimeType: String?,
-        totalBytes: Int, md5: String, sha256: String
+        totalBytes: Int, md5: String, sha256: String, name: String? = nil
     ) {
+        self.name = name
         self.fuid = fuid
         self.source = source
         self.fromClient = fromClient

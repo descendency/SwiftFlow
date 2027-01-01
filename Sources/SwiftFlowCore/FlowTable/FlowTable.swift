@@ -53,6 +53,7 @@ public struct FlowTable {
         let responder: FlowEndpoint
         let transport: TransportProtocol
         var service: String?
+        var details: ProtocolDetails?
         let firstSeen: Date
         var lastSeen: Date
 
@@ -175,6 +176,17 @@ public struct FlowTable {
             communityID = entry.communityID
         }
         return communityID
+    }
+
+    /// Adds facts about an open flow to its record. Returns whether it is open.
+    mutating func noteDetails(_ details: ProtocolDetails, for key: FlowKey, hash: UInt32, uid: String) -> Bool {
+        var isOpen = false
+        flows.modify(key, hash: hash) { entry in
+            guard entry.uid == uid else { return }
+            isOpen = true
+            entry.details = entry.details?.adding(details) ?? details
+        }
+        return isOpen
     }
 
     private static func communityID(of entry: Entry, seed: UInt16) -> String? {
@@ -543,7 +555,7 @@ public struct FlowTable {
         let isCounted = entry.origAccount.isUsed || entry.respAccount.isUsed
         let sent = isCounted ? entry.origAccount.totals : nil
         let received = isCounted ? entry.respAccount.totals : nil
-        return Flow(
+        var flow = Flow(
             start: entry.firstSeen,
             uid: entry.uid,
             originator: entry.initiator,
@@ -573,6 +585,8 @@ public struct FlowTable {
             responderStreamBytes: received?.sent,
             missedBytes: sent.flatMap { sent in received.map { sent.missing + $0.missing } }
         )
+        flow.details = entry.details
+        return flow
     }
 
     /// A first-cut, port-based service guess. Analyzer-derived service

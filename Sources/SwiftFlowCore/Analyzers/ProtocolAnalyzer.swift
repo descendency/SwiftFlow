@@ -42,9 +42,14 @@ public protocol ProtocolAnalyzer: Sendable {
         _ event: ConnectionStreamEvent,
         at now: Duration
     ) -> [Transaction]
+
+    /// What to add to the record of the flow when the connection closes: facts
+    /// that no transaction has. The default is nothing.
+    var connectionDetails: ProtocolDetails { get }
 }
 
 extension ProtocolAnalyzer {
+    public var connectionDetails: ProtocolDetails { ProtocolDetails() }
     public static func matchesContent(_ data: Data) -> Bool { false }
     public static func claims(_ data: Data) -> Bool { false }
 }
@@ -145,6 +150,7 @@ public struct AnalyzerRegistry: Sendable {
     /// with the secrets of `keyLog`. Use this in place of ``register(_:ports:)``
     /// for them.
     public mutating func registerUpgrades(keyLog: SSLKeyLog?) {
+        let computesMD5 = computesMD5
         func add<A: ProtocolAnalyzer>(
             _ type: A.Type, _ make: @escaping @Sendable (TCPConnectionID) -> A
         ) {
@@ -153,9 +159,9 @@ public struct AnalyzerRegistry: Sendable {
                 matches: { A.matchesContent($0) }, claims: { A.claims($0) }, make: make
             ))
         }
-        add(SMTPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
-        add(IMAPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
-        add(POP3ConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
+        add(SMTPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, computesMD5: computesMD5) }
+        add(IMAPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, computesMD5: computesMD5) }
+        add(POP3ConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, computesMD5: computesMD5) }
         add(FTPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
         add(LDAPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
         add(MySQLConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
@@ -201,8 +207,8 @@ public struct AnalyzerRegistry: Sendable {
             case "http/1.1", "http/1.0":
                 HTTPConnectionAnalyzer(connection: id, computesMD5: computesMD5)
             case "dot": DNSTCPConnectionAnalyzer(connection: id)
-            case "imap": IMAPConnectionAnalyzer(connection: id)
-            case "pop3": POP3ConnectionAnalyzer(connection: id)
+            case "imap": IMAPConnectionAnalyzer(connection: id, computesMD5: computesMD5)
+            case "pop3": POP3ConnectionAnalyzer(connection: id, computesMD5: computesMD5)
             case "ftp": FTPConnectionAnalyzer(connection: id)
             case "postgresql": PostgreSQLConnectionAnalyzer(connection: id)
             case "sip/2": SIPConnectionAnalyzer(connection: id)

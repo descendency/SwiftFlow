@@ -454,7 +454,9 @@ struct StreamAnalyzerTests {
         #expect(out.count == 1)  // reported at once, not when the tunnel closes
         out += analyzer.handle(.data(.clientToServer, Data(inner.utf8)), at: .seconds(2))
         out += analyzer.handle(.closed(.finished), at: .seconds(3))
-        #expect(out.count == 1)
+        // Bytes that are not frames leave a socket without an end.
+        #expect(out.map(\.type) == (connect ? ["http"] : ["http", "websocket"]))
+        #expect(out.last?.status == (connect ? .ok : .unanswered))
         #expect(out.first?.files.isEmpty == true)
     }
 

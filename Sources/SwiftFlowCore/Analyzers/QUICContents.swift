@@ -21,6 +21,14 @@ struct QUICContents: Sendable {
     /// The alert with which the client refused the handshake.
     private(set) var refusal: String?
 
+    /// What the encrypted part of the handshake says.
+    private(set) var handshakeDetails = ProtocolDetails()
+    /// Facts about the whole connection, and how many of them were taken.
+    private var facts = ProtocolDetails()
+    private var news = ProtocolDetails()
+    private var frameKinds: UInt64 = 0
+    private var serverIDs = Set<Data>()
+
     /// Streams of DNS questions to collect at once.
     private static let maxQuestions = 1024
 
@@ -41,7 +49,9 @@ struct QUICContents: Sendable {
     /// Reads the payload of one datagram.
     mutating func receive(_ datagram: Data, fromServer: Bool, at now: Duration) -> [Transaction] {
         var out: [Transaction] = []
-        for packet in connection.receive(datagram, fromServer: fromServer) where packet.isOpened {
+        for packet in connection.receive(datagram, fromServer: fromServer) {
+            note(packet, fromServer: fromServer)
+            guard packet.isOpened else { continue }
             for message in packet.handshakeMessages { note(message, fromServer: fromServer) }
             if packet.kind == .zeroRTT, earlyIsAccepted != true {
                 // The server has not said yet whether it takes early data.
@@ -57,13 +67,16 @@ struct QUICContents: Sendable {
             }
             for part in packet.streams { out += read(part, fromServer: fromServer, at: now) }
             for frame in packet.frames {
+                note(frame, fromServer: fromServer)
                 switch frame {
                 case .resetStream(let id, let error, _), .stopSending(let id, let error):
                     // With H3_NO_ERROR, a server only declines the rest of an
                     // upload that it has answered.
                     guard error != 0x100 else { continue }
                     let push = pushes[id].map(Self.pushed)
-                    out += exchanges.reset(push ?? id, at: now)
+                    out += exchanges.reset(
+                        push ?? id, HTTP3ErrorCode(rawValue: error).description, fromServer: fromServer,
+                        at: now)
                 case .connectionClose(let error, _, _):
                     if !fromServer, !clientFinished { refusal = error.alert?.descriptionName }
                     out += finish(at: now)
@@ -90,6 +103,16 @@ struct QUICContents: Sendable {
     }
 
     private mutating func note(_ message: TLSHandshakeMessage, fromServer: Bool) {
+        // The Initial packets have shown the rest.
+        switch message {
+        case .clientHello(let hello): if hello[42] != nil { handshakeDetails.add("handshake", "early-data") }
+        case .encryptedExtensions(let list):
+            handshakeDetails.add(hidden: message, fromClient: !fromServer)
+            handshakeDetails.add("serverParameter", quicParametersOf: list)
+        case .certificate, .compressedCertificate: handshakeDetails.add(hidden: message, fromClient: !fromServer)
+        case .newSessionTicket: fact("quic.ticket", "new")
+        default: break
+        }
         switch message {
         case .encryptedExtensions(let list) where fromServer:
             let isAccepted = list.contains { $0.type == 42 }
@@ -120,6 +143,7 @@ struct QUICContents: Sendable {
         // Counted with the first event.
         var bytes = part.bytes.count
         for event in events {
+            note(event)
             guard let stream = stream(of: event) else { continue }
             defer { bytes = 0 }
             switch event.content {
@@ -130,7 +154,8 @@ struct QUICContents: Sendable {
             case .frame(.pushPromise(let id, let section)):
                 out += exchanges.promise(section.headers, on: Self.pushed(id), at: now)
             case .frame(.cancelPush(let id)):
-                out += exchanges.reset(Self.pushed(id), at: now)
+                out += exchanges.reset(
+                    Self.pushed(id), "H3_REQUEST_CANCELLED", fromServer: event.fromServer, at: now)
             case .data(let data):
                 out += exchanges.data(
                     data, on: stream, fromServer: event.fromServer, ends: false, bytes: bytes, at: now)
@@ -176,16 +201,12 @@ struct QUICContents: Sendable {
         }
         if !fromServer { questions[part.streamID] = state }
         // All of them have the number zero, so the stream stands in for it.
-        let view = DNSMessageView(dns: message)
         return dns.observe(
             DNSSample(
                 flowKey: FlowKey(transport: .udp, between: client, and: server),
                 sourceEndpoint: fromServer ? server : client,
                 message: DNSMessageView(
-                    transactionID: UInt16(truncatingIfNeeded: part.streamID >> 2),
-                    isResponse: view.isResponse, questionSummary: view.questionSummary,
-                    queryName: view.queryName, responseSummary: view.responseSummary,
-                    isError: view.isError, answers: view.answers),
+                    dns: message, transactionID: UInt16(truncatingIfNeeded: part.streamID >> 2)),
                 bytes: size),
             at: now)
     }
@@ -194,4 +215,145 @@ struct QUICContents: Sendable {
     mutating func finish(at now: Duration) -> [Transaction] {
         exchanges.finish(at: now) + dns.flush(at: now)
     }
+
+    // MARK: - Facts about the connection
+
+    private mutating func fact(_ name: String, _ value: String) {
+        guard !facts.has(name, value) else { return }
+        facts.add(name, value)
+        news.add(name, value)
+    }
+
+    /// The facts since the last call.
+    mutating func takeNews() -> ProtocolDetails? {
+        guard !news.isEmpty else { return nil }
+        defer { news = ProtocolDetails() }
+        return news
+    }
+
+    private mutating func note(_ packet: QUICPacket, fromServer: Bool) {
+        switch packet.kind {
+        case .initial: break
+        case .zeroRTT: fact("quic.packet", "0-rtt")
+        case .handshake: fact("quic.packet", "handshake")
+        case .oneRTT:
+            if packet.keyPhase, connection.keyUpdateCounts.contains(where: { $0 > 0 }) {
+                fact("quic.keys", "updated")
+            }
+            if frameKinds >> 62 & 1 == 0 {
+                frameKinds |= 1 << 62
+                fact("quic.packet", "1-rtt")
+            }
+            if !fromServer, !serverIDs.isEmpty, serverIDs.contains(packet.destinationConnectionID) {
+                fact("quic.path", "new-id")
+            }
+        case .statelessReset:
+            fact("quic.packet", "stateless-reset")
+            fact("quic.close", "stateless-reset")
+        case .retry: fact("quic.packet", "retry")
+        case .versionNegotiation: fact("quic.packet", "version-negotiation")
+        }
+    }
+
+    private static func applicationError(_ code: UInt64, isWeb: Bool) -> String {
+        isWeb ? HTTP3ErrorCode(rawValue: code).description : "0x" + String(code, radix: 16)
+    }
+
+    private mutating func note(_ frame: QUICFrame, fromServer: Bool) {
+        let (number, name): (UInt64, String) =
+            switch frame {
+            case .padding: (0, "PADDING")
+            case .ping: (1, "PING")
+            case .acknowledgment(let item): item.congestion == nil ? (2, "ACK") : (3, "ACK_ECN")
+            case .resetStream: (4, "RESET_STREAM")
+            case .stopSending: (5, "STOP_SENDING")
+            case .crypto: (6, "CRYPTO")
+            case .newToken: (7, "NEW_TOKEN")
+            case .stream: (8, "STREAM")
+            case .maxData: (9, "MAX_DATA")
+            case .maxStreamData: (10, "MAX_STREAM_DATA")
+            case .maxStreams: (11, "MAX_STREAMS")
+            case .dataBlocked: (12, "DATA_BLOCKED")
+            case .streamDataBlocked: (13, "STREAM_DATA_BLOCKED")
+            case .streamsBlocked: (14, "STREAMS_BLOCKED")
+            case .newConnectionID: (15, "NEW_CONNECTION_ID")
+            case .retireConnectionID: (16, "RETIRE_CONNECTION_ID")
+            case .pathChallenge: (17, "PATH_CHALLENGE")
+            case .pathResponse: (18, "PATH_RESPONSE")
+            case .connectionClose, .applicationClose: (19, "CONNECTION_CLOSE")
+            case .handshakeDone: (20, "HANDSHAKE_DONE")
+            case .datagram: (21, "DATAGRAM")
+            }
+        if frameKinds >> number & 1 == 0 {
+            frameKinds |= 1 << number
+            fact("quic.frame", name)
+        }
+        let isWeb = connection.applicationProtocol?.hasPrefix("h3") == true
+        switch frame {
+        case .resetStream(_, let error, _), .stopSending(_, let error):
+            fact("quic.error", Self.applicationError(error, isWeb: isWeb))
+        case .newConnectionID(_, _, let id, _):
+            if fromServer, serverIDs.count < 64 { serverIDs.insert(id) }
+        case .connectionClose(let error, _, let reason):
+            fact("quic.close", error.description)
+            if let alert = error.alert { fact("quic.alert", alert.descriptionName) }
+            if !reason.isEmpty { fact("quic.reason", reason) }
+        case .applicationClose(let error, let reason):
+            let name = Self.applicationError(error, isWeb: isWeb)
+            fact("quic.close", name)
+            fact("quic.error", name)
+            if !reason.isEmpty { fact("quic.reason", reason) }
+        case .datagram(let bytes):
+            if let datagram = try? HTTP3Datagram.parse(bytes), tunnels.contains(datagram.streamID) {
+                fact("http3.tunnel", "udp")
+            }
+        default: break
+        }
+    }
+
+    private mutating func note(_ event: HTTP3Connection.Event) {
+        switch event.content {
+        case .opened(let kind):
+            switch kind {
+            case .control: fact("http3.stream", "control")
+            case .qpackEncoder: fact("http3.stream", "qpack-encoder")
+            case .qpackDecoder: fact("http3.stream", "qpack-decoder")
+            case .push: fact("http3.stream", "push")
+            case .other: fact("http3.stream", "unknown")
+            case .request: break
+            }
+        case .data: noteWebFrame(0, "DATA")
+        case .frame(let frame):
+            switch frame {
+            case .headers(let section):
+                noteWebFrame(1, "HEADERS")
+                if !event.fromServer, tunnels.count < 64, section[":protocol"] == "connect-udp" {
+                    tunnels.insert(event.streamID)
+                }
+            case .pushPromise: noteWebFrame(2, "PUSH_PROMISE")
+            case .cancelPush: noteWebFrame(3, "CANCEL_PUSH")
+            case .settings(let list):
+                noteWebFrame(4, "SETTINGS")
+                for setting in list {
+                    let name = setting.name ?? "unknown 0x" + String(setting.identifier, radix: 16)
+                    fact("http3.setting", "\(name) \(setting.value)")
+                }
+            case .goAway:
+                noteWebFrame(5, "GOAWAY")
+                fact("http3.connection", "shutdown")
+            case .maxPushID: noteWebFrame(6, "MAX_PUSH_ID")
+            case .priorityUpdate: noteWebFrame(7, "PRIORITY_UPDATE")
+            case .other: noteWebFrame(8, "unknown")
+            }
+        default: break
+        }
+    }
+    private var webFrameKinds: UInt16 = 0
+    private mutating func noteWebFrame(_ number: UInt16, _ name: String) {
+        guard webFrameKinds >> number & 1 == 0 else { return }
+        webFrameKinds |= 1 << number
+        fact("http3.frame", name)
+    }
+    /// Requests for the relay of UDP (RFC 9298).
+    private var tunnels = Set<UInt64>()
 }

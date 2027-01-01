@@ -21,16 +21,25 @@ struct WebExchanges: Sendable {
         var bytesIn = 0
         var clientEnded = false
         var serverEnded = false
+        var details = ProtocolDetails()
+        var isPushed = false
+        /// The messages inside the two bodies.
+        var calls: [GRPCSide]?
+        var socket: WebSocketRecord?
 
         /// Applies the header fields of a request, from the client or promised
         /// by the server. A block can name one large table entry hundreds of
         /// times, so what is kept of it has a limit.
         mutating func apply(requestHeaders headers: [HTTPHeader]) {
             let keepsBlock = requestHeaderBlock.isEmpty
+            details.add(requestHeaders: headers)
             for header in headers {
                 // HTTP/2 field names are lowercase (RFC 9113 §8.2.1).
                 switch header.name {
                 case ":method": method = header.value
+                case ":protocol": details.add("upgrade", header.value)
+                case "content-type" where header.value.hasPrefix("application/grpc"):
+                    calls = calls ?? [GRPCSide(), GRPCSide()]
                 case ":path": path = header.value
                 case ":authority": authority = header.value
                 case "host": if authority == nil { authority = header.value }
@@ -131,7 +140,7 @@ struct WebExchanges: Sendable {
             let oldest = streams.min(by: { $0.value.start < $1.value.start })
         {
             streams.removeValue(forKey: oldest.key)
-            if let transaction = cutShort(oldest.value, at: now) { transactions.append(transaction) }
+            transactions += cutShort(oldest.value, at: now)
         }
         return Exchange(start: now)
     }
@@ -151,7 +160,7 @@ struct WebExchanges: Sendable {
     ) {
         if state.serverEnded {
             noteFinished(stream)
-            transactions.append(makeTransaction(state, statusOverride: nil, at: now))
+            transactions += report(state, statusOverride: nil, at: now)
         } else {
             streams[stream] = state
         }
@@ -177,11 +186,21 @@ struct WebExchanges: Sendable {
         var out: [Transaction] = []
         guard var state = takeOrOpen(stream, at: now, into: &out) else { return out }
         state.bytesIn += bytes
-        if let text = headers.first(where: { $0.name == ":status" })?.value, let code = Int(text),
-            // Ignore interim 1xx status codes (e.g. 103 Early Hints).
-            !(100..<200).contains(code)
-        {
-            state.statusCode = code
+        if let text = headers.first(where: { $0.name == ":status" })?.value, let code = Int(text) {
+            if (100..<200).contains(code) {
+                state.details.add("interim", text)
+            } else {
+                state.statusCode = code
+                state.details.add(responseHeaders: headers)
+                if code == 200, state.details.has("upgrade", "websocket") {
+                    state.socket = WebSocketRecord(opening: makeTransaction(state, statusOverride: nil, at: now), at: now)
+                }
+            }
+        } else {
+            state.details.add("trailer", headers.lazy.map(\.name))
+        }
+        if state.calls != nil, let text = headers.first(where: { $0.name == "grpc-status" })?.value {
+            state.details.add("grpcStatus", Int(text).flatMap(GRPCMessage.statusName) ?? text)
         }
         if ends { state.serverEnded = true }
         putBack(state, for: stream, at: now, into: &out)
@@ -196,10 +215,14 @@ struct WebExchanges: Sendable {
         guard var state = streams.removeValue(forKey: stream) else { return [] }
         if fromServer {
             state.bytesIn += bytes
+            state.calls?[1].receive(payload)
+            state.socket?.receive(payload, fromServer: true)
             state.response.append(payload, computesMD5: computesMD5)
             if ends { state.serverEnded = true }
         } else {
             state.bytesOut += bytes
+            state.calls?[0].receive(payload)
+            state.socket?.receive(payload, fromServer: false)
             state.request.append(payload, computesMD5: computesMD5)
             if ends { state.clientEnded = true }
         }
@@ -216,30 +239,47 @@ struct WebExchanges: Sendable {
         guard var state = takeOrOpen(stream, at: now, into: &out) else { return out }
         state.apply(requestHeaders: headers)
         state.clientEnded = true
+        state.isPushed = true
+        state.details.add("stream", "push")
         streams[stream] = state
         return out
     }
 
     /// One side gave up the stream.
-    mutating func reset(_ stream: UInt64, at now: Duration) -> [Transaction] {
-        guard let state = streams.removeValue(forKey: stream) else { return [] }
+    mutating func reset(
+        _ stream: UInt64, _ error: String, fromServer: Bool, at now: Duration
+    ) -> [Transaction] {
+        guard var state = streams.removeValue(forKey: stream) else { return [] }
         noteFinished(stream)
-        return [makeTransaction(state, statusOverride: .error, at: now)]
+        state.details.add("error", error)
+        if state.isPushed {
+            state.details.add("stream", "push-refused")
+        } else if fromServer, error == "REFUSED_STREAM" || error == "H3_REQUEST_REJECTED" {
+            state.details.add("stream", "refused")
+        } else if !fromServer, error == "CANCEL" || error == "H3_REQUEST_CANCELLED" {
+            state.details.add("stream", "cancelled")
+        }
+        return report(state, statusOverride: .error, at: now)
     }
 
-    /// The transaction of a stream that will not be followed to its end.
-    private func cutShort(_ state: Exchange, at now: Duration) -> Transaction? {
-        if state.statusCode != nil { return makeTransaction(state, statusOverride: nil, at: now) }
-        if state.method != nil {
-            return makeTransaction(state, statusOverride: .unanswered, at: now)
-        }
-        return nil
+    /// The transactions of a stream that will not be followed to its end.
+    private func cutShort(_ state: Exchange, at now: Duration) -> [Transaction] {
+        if state.statusCode != nil { return report(state, statusOverride: nil, at: now) }
+        return state.method == nil ? [] : report(state, statusOverride: .unanswered, at: now)
     }
 
     mutating func finish(at now: Duration) -> [Transaction] {
         let remaining = streams.values.sorted { $0.start < $1.start }
         streams.removeAll()
-        return remaining.compactMap { cutShort($0, at: now) }
+        return remaining.flatMap { cutShort($0, at: now) }
+    }
+
+    /// The transaction of a stream, and that of a WebSocket on it.
+    private func report(
+        _ state: Exchange, statusOverride: Transaction.Status?, at now: Duration
+    ) -> [Transaction] {
+        let transaction = makeTransaction(state, statusOverride: statusOverride, at: now)
+        return [transaction] + (state.socket.map { [$0.transaction(at: now)] } ?? [])
     }
 
     private func makeTransaction(
@@ -280,6 +320,15 @@ struct WebExchanges: Sendable {
             ? (now >= state.start ? now - state.start : .zero)
             : nil
 
+        var details = state.details
+        if let calls = state.calls {
+            details.add("grpc", calls.allSatisfy { $0.messages < 2 } ? "unary" : "stream")
+            details.add("grpcMessages", "\(calls[0].messages) sent, \(calls[1].messages) received")
+        }
+        if state.serverEnded, !state.clientEnded, state.socket == nil {
+            details.add("stream", "early-answer")
+        }
+
         var tx = Transaction(
             type: type,
             transport: transport,
@@ -292,7 +341,8 @@ struct WebExchanges: Sendable {
             response: response,
             bytesOut: state.bytesOut,
             bytesIn: state.bytesIn,
-            buffers: buffers)
+            buffers: buffers,
+            details: details)
 
         // A body that did not reach its end has no meaningful hash.
         tx.files = [

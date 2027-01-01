@@ -3,6 +3,13 @@
 enum DNSNames {
     static func type(_ number: UInt16) -> String { types[number] ?? "TYPE\(number)" }
 
+    static func operation(_ number: UInt8) -> String {
+        operations[number] ?? "OPCODE-\(number)"
+    }
+    private static let operations: [UInt8: String] = [
+        0: "QUERY", 1: "IQUERY", 2: "STATUS", 4: "NOTIFY", 5: "UPDATE", 6: "DSO",
+    ]
+
     /// The 12-bit code that includes the EDNS bits.
     static func responseCode(_ number: UInt16) -> String {
         responseCodes[number] ?? "RCODE-\(number)"

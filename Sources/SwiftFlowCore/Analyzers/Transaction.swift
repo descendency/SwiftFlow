@@ -203,6 +203,9 @@ public struct Transaction: Codable, Sendable {
     /// analyzers that expose buffers, empty otherwise.
     public var buffers: [TransactionField: [UInt8]] = [:]
 
+    /// More facts, by name. Excluded from Codable like `buffers`.
+    public var details = ProtocolDetails()
+
     /// The server's certificate chain, leaf first. TLS 1.3 and QUIC
     /// encrypt it, so they need a key log. Excluded from Codable like `buffers`.
     public var certificates: [CertificateInfo] = []
@@ -234,8 +237,11 @@ public struct Transaction: Codable, Sendable {
         bytesOut: Int,
         bytesIn: Int,
         uid: String? = nil,
-        buffers: [TransactionField: [UInt8]] = [:]
+        buffers: [TransactionField: [UInt8]] = [:],
+        details: ProtocolDetails = ProtocolDetails(),
+        files: [FileObject] = []
     ) {
+        self.files = files
         self.type = type
         self.transport = transport
         self.client = client
@@ -249,6 +255,7 @@ public struct Transaction: Codable, Sendable {
         self.bytesIn = bytesIn
         self.uid = uid
         self.buffers = buffers
+        self.details = details
     }
 
     /// A buffer decoded as UTF-8 text (for logging), or nil if the analyzer

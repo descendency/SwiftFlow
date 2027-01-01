@@ -186,6 +186,13 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     /// certificates.
     private var serverMovedOn = false
     private var clientVerdict = TLSClientVerdict()
+    private var outline = TLSHandshakeOutline()
+    /// What the encrypted part of the handshake adds to ``outline``.
+    private var hiddenDetails = ProtocolDetails()
+    /// What happened after the handshake, for the record of the flow.
+    private var laterDetails = ProtocolDetails()
+    /// What the record of the handshake says.
+    private var reported = ProtocolDetails()
     /// When the server's part was complete.
     private var settledAt: Duration?
     private var alerted = false
@@ -271,7 +278,10 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
                     clientParser.release()
                 }
             }
-            if !emitted { clientVerdict.consume(data) }
+            if !emitted {
+                clientVerdict.consume(data)
+            }
+            outline.consume(data, fromServer: false)
             if keyLog != nil {
                 if !decryptionInitialized {
                     Self.hold(data, in: &pendingClientRaw, broken: &clientRawBroken)
@@ -284,6 +294,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
 
         case .data(.serverToClient, let data):
             var out: [Transaction] = []
+            outline.consume(data, fromServer: true)
             if !serverSettled, !emitted {
                 serverBytes += data.count
                 lastServerTime = now
@@ -309,12 +320,14 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
 
         case .gap(.clientToServer, let length):
             if clientHello == nil { clientParser.release() }
+            outline.stop()
             clientOpener?.fail()
             if !decryptionInitialized { clientRawBroken = true }
             clientVerdict.finish()
             return complete(at: now) + handleInside(.gap(.clientToServer, length), at: now)
 
         case .gap(.serverToClient, let length):
+            outline.stop()
             var out: [Transaction] = []
             if !serverSettled, !emitted { out += settle(at: now) }
             serverOpener?.fail()
@@ -429,10 +442,34 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
                 for message in messages { out += note(message, fromClient: isClient) }
             case .alert(let level, let code):
                 // Fatal alerts end a handshake. A client can also cancel it.
-                if !clientFinished, level == 2 || code == 90 { hiddenRefusal = true }
+                if !clientFinished, level == 2 || code == 90 {
+                    hiddenRefusal = true
+                    hiddenDetails.addAlert(level: level, code: code)
+                } else if code != 0 {
+                    laterDetails.add("tls.alert", TLSAlert.text(level: level, code: code))
+                }
             }
         }
         return out
+    }
+
+    /// Notes what happens after the handshake.
+    private mutating func noteLater(_ message: TLSHandshakeMessage, fromClient: Bool) {
+        switch message {
+        case .keyUpdate: laterDetails.add("tls.handshake", "key-update")
+        case .newSessionTicket: laterDetails.add("tls.handshake", "new-session-ticket")
+        case .certificateRequest where serverFinished && serverHello?.negotiatedVersion ?? 0 >= 0x0304:
+            laterDetails.add("tls.handshake", "post-handshake-auth")
+        case .helloRequest: laterDetails.add("tls.handshake", "hello-request")
+        case .clientHello: laterDetails.add("tls.handshake", "renegotiation")
+        case .certificate(_, let entries) where fromClient:
+            laterDetails.add("tls.certificate", entries.isEmpty ? "client-empty" : "client")
+        default: break
+        }
+    }
+
+    public var connectionDetails: ProtocolDetails {
+        outline.details.subtracting(reported).prefixed("tls.").adding(laterDetails).adding(inner?.analyzer?.connectionDetails ?? ProtocolDetails())
     }
 
     private mutating func deliverEarlyData() -> [Transaction] {
@@ -444,6 +481,11 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
 
     /// Reads an encrypted handshake message.
     private mutating func note(_ message: TLSHandshakeMessage, fromClient: Bool) -> [Transaction] {
+        if !emitted {
+            if hiddenDetails.isEmpty { hiddenDetails = outline.details }
+            hiddenDetails.add(hidden: message, fromClient: fromClient)
+        }
+        noteLater(message, fromClient: fromClient)
         switch message {
         case .encryptedExtensions(let list) where !fromClient:
             var isAccepted = false
@@ -586,7 +628,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         return []
     }
 
-    private func handshakeEvent(
+    private mutating func handshakeEvent(
         client: TLSClientHello,
         server: TLSServerHello?,
         status: Transaction.Status,
@@ -629,8 +671,16 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             bytesIn: serverBytes,
             buffers: buffers
         )
+        event.details = details
+        reported = event.details
         event.noteCertificates(certificates)
         return event
+    }
+
+    private var details: ProtocolDetails {
+        var all = outline.details
+        all.add(hiddenDetails)
+        return all
     }
 
     private func unansweredEvent() -> Transaction {
@@ -659,7 +709,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             response: nil,
             bytesOut: clientBytes,
             bytesIn: serverBytes,
-            buffers: buffers
+            buffers: buffers, details: details
         )
     }
 }
@@ -669,6 +719,12 @@ extension Transaction {
     mutating func noteCertificates(_ certificates: [X509Certificate]) {
         self.certificates = certificates.map(CertificateInfo.init(certificate:))
         guard let leaf = self.certificates.first else { return }
+        for name in certificates[0].subjectAlternativeNames {
+            switch name {
+            case .ipv4, .ipv6: details.add("address", name.value)
+            default: break
+            }
+        }
         buffers[.tlsCertSubject] = Array(leaf.subject.utf8)
         buffers[.tlsCertIssuer] = Array(leaf.issuer.utf8)
         buffers[.tlsCertSerial] = Array(leaf.serial.utf8)
@@ -709,13 +765,7 @@ func tlsVersionName(_ version: UInt16) -> String {
 }
 
 /// The name of a TLS alert. SwiftPacket names those of the records it parses.
-func tlsAlertName(_ code: UInt8) -> String {
-    var parser = TLSDirectionParser()
-    guard case .parsed(let tls) = parser.consume(Data([21, 3, 3, 0, 2, 2, code])),
-        let alert = tls.alerts.first
-    else { return "alert-\(code)" }
-    return alert.descriptionName
-}
+func tlsAlertName(_ code: UInt8) -> String { TLSAlert(level: 2, descriptionCode: code).descriptionName }
 
 /// Human-readable IANA TLS cipher-suite name (delegates to SwiftPacket 0.4).
 func tlsCipherName(_ suite: UInt16) -> String {
@@ -762,4 +812,5 @@ extension UpgradableAnalyzer {
         for event in upgradedTLS!.takeContents() { out += read(event, at: now) }
         return out
     }
+    public var connectionDetails: ProtocolDetails { upgradedTLS?.connectionDetails ?? ProtocolDetails() }
 }

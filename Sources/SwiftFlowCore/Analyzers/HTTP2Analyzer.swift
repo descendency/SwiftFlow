@@ -31,6 +31,10 @@ struct HTTP2DirectionParser: Sendable {
     private var pendingHeaders: PendingHeaderBlock?
     private let maxBufferBytes = 4 * 1024 * 1024
     private let maxHeaderBlockBytes = 256 * 1024
+    /// The types of frames so far, as bits.
+    private(set) var frameKinds: UInt32 = 0
+    private var settingsCount = 0
+    private(set) var details = ProtocolDetails()
     /// Set once frame alignment or header-compression state is lost. Neither
     /// can be recovered within a connection, and guessing would misreport
     /// every later request.
@@ -112,31 +116,25 @@ struct HTTP2DirectionParser: Sendable {
         _ frame: HTTP2Frame, wireBytes: Int, into events: inout [Event]
     ) {
         let header = frame.header
+        frameKinds |= 1 << UInt32(min(header.type.rawValue, 31))
         switch header.type {
         case .settings:
-            // RFC 9113 §6.5: each setting is 6 bytes (id: UInt16, value: UInt32).
-            if !header.flags.contains(.ack) {
-                let p = frame.payload
-                var off = 0
-                let base = p.startIndex
-                var headerTableSize: Int?
-                var frameSize: Int?
-                while off + 6 <= p.count {
-                    let id = UInt16(p[base + off]) << 8 | UInt16(p[base + off + 1])
-                    let val =
-                        UInt32(p[base + off + 2]) << 24 | UInt32(p[base + off + 3]) << 16
-                        | UInt32(p[base + off + 4]) << 8 | UInt32(p[base + off + 5])
-                    off += 6
-                    if id == 0x0001 {  // SETTINGS_HEADER_TABLE_SIZE
-                        headerTableSize = Int(min(val, 262_144))
-                    } else if id == 0x0005, val >= 16_384, val <= 16_777_215 {  // SETTINGS_MAX_FRAME_SIZE
-                        frameSize = Int(val)
-                    }
+            guard case .settings(let list)? = try? frame.contents() else { return }
+            if settingsCount > 0 { details.add("http2.settings", "changed") }
+            settingsCount += 1
+            var headerTableSize: Int?
+            var frameSize: Int?
+            for setting in list {
+                let name = setting.name ?? "0x" + String(setting.identifier, radix: 16)
+                details.add("http2.setting", "\(name) \(setting.value)")
+                switch setting.identifier {
+                case 1: headerTableSize = Int(min(setting.value, 262_144))
+                case 5 where (16_384...16_777_215).contains(setting.value): frameSize = Int(setting.value)
+                default: break
                 }
-                if headerTableSize != nil || frameSize != nil {
-                    events.append(
-                        .settings(headerTableSize: headerTableSize, maxFrameSize: frameSize))
-                }
+            }
+            if headerTableSize != nil || frameSize != nil {
+                events.append(.settings(headerTableSize: headerTableSize, maxFrameSize: frameSize))
             }
 
         case .headers, .pushPromise:
@@ -183,12 +181,15 @@ struct HTTP2DirectionParser: Sendable {
 
         case .rstStream:
             guard header.streamID != 0, frame.payload.count >= 4 else { return }
-            let p = frame.payload
-            let b = p.startIndex
-            let code =
-                UInt32(p[b]) << 24 | UInt32(p[b + 1]) << 16
-                | UInt32(p[b + 2]) << 8 | UInt32(p[b + 3])
+            let code = frame.payload.prefix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+            details.add("http2.error", HTTP2ErrorCode(rawValue: code).description)
             events.append(.rstStream(streamID: header.streamID, errorCode: code))
+
+        case .goAway:
+            guard case .goAway(_, let error, let text)? = try? frame.contents() else { return }
+            details.add("http2.error", error.description)
+            details.add("http2.connection", error.rawValue == 0 ? "shutdown" : "error")
+            details.add("http2.reason", String(decoding: text.prefix(256), as: UTF8.self))
 
         default:
             break
@@ -263,6 +264,22 @@ public struct HTTP2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         }
     }
 
+    private static let frameNames = [
+        "DATA", "HEADERS", "PRIORITY", "RST_STREAM", "SETTINGS", "PUSH_PROMISE", "PING", "GOAWAY",
+        "WINDOW_UPDATE", "CONTINUATION", "ALTSVC", "", "ORIGIN", "", "", "", "PRIORITY_UPDATE",
+    ]
+
+    public var connectionDetails: ProtocolDetails {
+        var all = clientParser.details
+        all.add(serverParser.details)
+        let kinds = clientParser.frameKinds | serverParser.frameKinds
+        for kind in 0..<32 where kinds >> kind & 1 == 1 {
+            let name = kind < Self.frameNames.count ? Self.frameNames[kind] : ""
+            all.add("http2.frame", name.isEmpty ? "unknown" : name)
+        }
+        return all
+    }
+
     private mutating func applyClient(
         _ event: HTTP2DirectionParser.Event, at now: Duration,
         into transactions: inout [Transaction]
@@ -275,8 +292,9 @@ public struct HTTP2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             transactions += exchanges.data(
                 payload, on: UInt64(streamID), fromServer: false, ends: endStream, bytes: wireBytes,
                 at: now)
-        case let .rstStream(streamID, _):
-            transactions += exchanges.reset(UInt64(streamID), at: now)
+        case let .rstStream(streamID, error):
+            transactions += exchanges.reset(
+                UInt64(streamID), HTTP2ErrorCode(rawValue: error).description, fromServer: false, at: now)
         case .pushPromise:
             break  // clients cannot push
         case let .settings(headerTableSize, maxFrameSize):
@@ -297,8 +315,9 @@ public struct HTTP2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             transactions += exchanges.data(
                 payload, on: UInt64(streamID), fromServer: true, ends: endStream, bytes: wireBytes,
                 at: now)
-        case let .rstStream(streamID, _):
-            transactions += exchanges.reset(UInt64(streamID), at: now)
+        case let .rstStream(streamID, error):
+            transactions += exchanges.reset(
+                UInt64(streamID), HTTP2ErrorCode(rawValue: error).description, fromServer: true, at: now)
         case let .pushPromise(streamID, headers):
             guard streamID % 2 == 0 else { return }
             transactions += exchanges.promise(headers, on: UInt64(streamID), at: now)

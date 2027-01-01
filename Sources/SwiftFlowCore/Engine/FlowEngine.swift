@@ -99,20 +99,26 @@ public struct FlowEngine: Sendable {
 
         /// Returns the flow's Community ID, `nil` when it is not here.
         mutating func noteService(_ service: String, uid: String) -> String? {
-            guard !flows.isEmpty else { return nil }
-            let index: Int?
-            if flows.count <= 8 {
-                index = flows.firstIndex { $0.uid == uid }
-            } else {
-                if indexByUID == nil {
-                    indexByUID = Dictionary(
-                        flows.enumerated().map { ($1.uid, $0) }, uniquingKeysWith: { first, _ in first })
-                }
-                index = indexByUID?[uid]
-            }
-            guard let index else { return nil }
+            guard let index = index(of: uid) else { return nil }
             flows[index] = flows[index].withService(service)
             return flows[index].communityID
+        }
+
+        /// Returns whether the flow is here.
+        mutating func noteDetails(_ details: ProtocolDetails, uid: String) -> Bool {
+            guard let index = index(of: uid) else { return false }
+            flows[index].details = flows[index].details?.adding(details) ?? details
+            return true
+        }
+
+        private mutating func index(of uid: String) -> Int? {
+            guard !flows.isEmpty else { return nil }
+            if flows.count <= 8 { return flows.firstIndex { $0.uid == uid } }
+            if indexByUID == nil {
+                indexByUID = Dictionary(
+                    flows.enumerated().map { ($1.uid, $0) }, uniquingKeysWith: { first, _ in first })
+            }
+            return indexByUID?[uid]
         }
     }
 
@@ -238,6 +244,15 @@ public struct FlowEngine: Sendable {
                     publishTransaction(transaction, at: time, pendingClosedFlows: &closedFlows)
                 }
             }
+            let quicPacket = session.quicPacketType
+            if let identity, quicTracker.opensContents || quicPacket != nil {
+                if let quicPacket { quicTracker.note(quicPacket, of: identity.key) }
+                if let (details, uid) = quicTracker.takeDetails(of: identity.key),
+                    !closedFlows.noteDetails(details, uid: uid)
+                {
+                    _ = flows.noteDetails(details, for: identity.key, hash: hash, uid: uid)
+                }
+            }
 
             // DTLS 1.0/1.2/1.3 handshakes (multi-datagram handshake reassembly,
             // d12/d13 JA4/JA4S, certificates, and alerts).
@@ -356,7 +371,15 @@ public struct FlowEngine: Sendable {
                     transaction, of: connections[slot].flow, at: time,
                     pendingClosedFlows: &pendingClosedFlows)
             }
-            if case .closed = streamEvent { connections[slot] = Connection() }
+            if case .closed = streamEvent {
+                if let flow = connections[slot].flow, let uid = flow.uid,
+                    let details = connections[slot].analysis.analyzer?.connectionDetails, !details.isEmpty,
+                    !pendingClosedFlows.noteDetails(details, uid: uid)
+                {
+                    _ = flows.noteDetails(details, for: flow.key, hash: flow.hash, uid: uid)
+                }
+                connections[slot] = Connection()
+            }
         }
 
         /// - Parameter flow: the owning flow when the caller knows it;

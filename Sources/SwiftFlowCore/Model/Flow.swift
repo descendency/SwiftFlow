@@ -119,6 +119,11 @@ public struct Flow: Sendable, Equatable, Codable {
     /// Outer tunnel header provenance, if the flow was encapsulated.
     public let tunnel: TunnelInfo?
 
+    /// What analyzers learned about the whole connection, such as the error
+    /// that closed it. The names start with the protocol, as in `quic.close`.
+    /// `nil` if there is nothing.
+    public var details: ProtocolDetails?
+
     /// The most recent JA4SSH window fingerprint, if any.
     public var latestJA4SSH: String? { ja4ssh.last }
 
@@ -135,7 +140,7 @@ public struct Flow: Sendable, Equatable, Codable {
     }
 
     func withService(_ newService: String) -> Flow {
-        Flow(
+        var flow = Flow(
             start: start,
             uid: uid,
             originator: originator,
@@ -165,10 +170,12 @@ public struct Flow: Sendable, Equatable, Codable {
             responderStreamBytes: responderStreamBytes,
             missedBytes: missedBytes
         )
+        flow.details = details
+        return flow
     }
 
     func withJA4SSH(_ fingerprints: [String]) -> Flow {
-        Flow(
+        var flow = Flow(
             start: start,
             uid: uid,
             originator: originator,
@@ -198,6 +205,8 @@ public struct Flow: Sendable, Equatable, Codable {
             responderStreamBytes: responderStreamBytes,
             missedBytes: missedBytes
         )
+        flow.details = details
+        return flow
     }
 
     public init(

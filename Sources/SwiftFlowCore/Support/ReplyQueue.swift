@@ -28,6 +28,13 @@ struct ReplyQueue<Request: Sendable>: Sendable {
         }
     }
 
+    mutating func modifyFirst(_ change: (inout Request) -> Void) {
+        if head < requests.count { change(&requests[head]) }
+    }
+    mutating func modifyLast(_ change: (inout Request) -> Void) {
+        if untracked == 0, head < requests.count { change(&requests[requests.count - 1]) }
+    }
+
     /// Takes the request that a reply answers, `nil` if there is none or it
     /// was not kept.
     mutating func removeFirst() -> Request? {
