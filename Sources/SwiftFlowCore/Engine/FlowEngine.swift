@@ -2,7 +2,8 @@ import Foundation
 import SwiftPacketCore
 
 /// The one-pass analysis loop: a single decode of each packet drives flow
-/// tracking, packet inspection, anomaly detection, DNS/QUIC/DTLS correlation,
+/// tracking, packet inspection, anomaly detection, correlation of DNS, QUIC,
+/// DTLS and other UDP protocols,
 /// and app-layer TCP stream analysis, publishing typed ``FlowEvent``s to a bus.
 ///
 /// Every transaction is stamped with its flow UID and feeds its
@@ -21,6 +22,8 @@ public struct FlowEngine: Sendable {
         public var quic: QUICConnectionTracker.Configuration
         public var dtls: DTLSConnectionTracker.Configuration
         public var kerberos: KerberosUDPTracker.Configuration
+        /// SIP, DHCP, NTP, CoAP and syslog over UDP.
+        public var datagrams: DatagramTracker.Configuration
         /// The decoder registry backing the shared session.
         public var decoders: DecoderRegistry
         /// Publish a `.packet` event for every decoded IP packet. On by
@@ -51,6 +54,7 @@ public struct FlowEngine: Sendable {
             quic: QUICConnectionTracker.Configuration = .init(),
             dtls: DTLSConnectionTracker.Configuration = .init(),
             kerberos: KerberosUDPTracker.Configuration = .init(),
+            datagrams: DatagramTracker.Configuration = .init(),
             decoders: DecoderRegistry = .standard,
             packetEvents: Bool = true,
             weirdDetection: Bool = false,
@@ -63,6 +67,7 @@ public struct FlowEngine: Sendable {
             self.quic = quic
             self.dtls = dtls
             self.kerberos = kerberos
+            self.datagrams = datagrams
             self.decoders = decoders
             self.packetEvents = packetEvents
             self.weirdDetection = weirdDetection
@@ -127,6 +132,7 @@ public struct FlowEngine: Sendable {
         var quicTracker: QUICConnectionTracker
         var dtlsTracker: DTLSConnectionTracker
         var kerberosTracker: KerberosUDPTracker
+        var datagramTracker: DatagramTracker
         var analyzers: AnalyzerRegistry
         var summary = Summary()
         /// What is known about each open TCP connection, by the slot that the
@@ -165,6 +171,7 @@ public struct FlowEngine: Sendable {
             self.quicTracker = QUICConnectionTracker(configuration: configuration.quic)
             self.dtlsTracker = DTLSConnectionTracker(configuration: configuration.dtls)
             self.kerberosTracker = KerberosUDPTracker(configuration: configuration.kerberos)
+            self.datagramTracker = DatagramTracker(configuration: configuration.datagrams)
             self.analyzers = analyzers
             self.configuration = configuration
             self.bus = bus
@@ -241,6 +248,14 @@ public struct FlowEngine: Sendable {
                 }
             }
 
+            if var sample = session.datagramSample(for: identity) {
+                sample.uid = flows.uid(for: sample.flowKey, hash: hash, identifiedAs: sample.type)
+                for transaction in datagramTracker.observe(sample, at: time.offset) {
+                    publishTransaction(
+                        transaction, at: time, pendingClosedFlows: &closedFlows)
+                }
+            }
+
             if let identity, let segment = session.tcpSegment(for: identity) {
                 reassembler.observe(segment, hash: hash, at: time.wallClock)
                 let events = reassembler.takeEvents()
@@ -277,6 +292,9 @@ public struct FlowEngine: Sendable {
                 publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
             }
             for transaction in kerberosTracker.flush(at: end.offset) {
+                publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
+            }
+            for transaction in datagramTracker.flush(at: end.offset) {
                 publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
             }
             for flow in flows.flush() {

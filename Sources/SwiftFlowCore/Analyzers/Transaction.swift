@@ -39,6 +39,18 @@ public enum TransactionField: String, Sendable, Hashable, Codable {
     case ldapBindDN, ldapBaseDN, ldapOperation, ldapResultCode
     /// Database & cache protocol metadata (PostgreSQL, MySQL, Redis RESP).
     case dbUser, dbName, dbServerVersion, dbQuery, dbError
+    /// Calls and registrations. Passwords in addresses are left out. `sipUser`
+    /// is the name in the credentials of a request.
+    case sipCallID, sipFrom, sipTo, sipUserAgent, sipServer, sipUser
+    /// Address leases, clocks and log messages.
+    case dhcpClientHardware, dhcpHostName, dhcpVendorClass, dhcpAddress, dhcpServer, dhcpLeaseSeconds
+    case ntpStratum, ntpReference
+    case syslogFacility, syslogSeverity, syslogHost, syslogProgram, syslogMessage
+    /// Routers and devices.
+    case bgpAS, bgpPeerAS, bgpReason
+    case modbusFunction, modbusUnit
+    case coapHost, coapContentFormat
+    case tacacsUser, tacacsPort, tacacsRemoteAddress, tacacsCommand, tacacsMessage
 
     // An enum with a raw value hashes and compares by it unless told otherwise.
     // Here that would mean a string for each of a transaction's buffers.
