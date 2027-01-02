@@ -29,6 +29,8 @@ public struct FileObject: Codable, Sendable, Equatable {
     /// Empty when MD5 was turned off (``AnalyzerRegistry/computesMD5``), and
     /// for the same reasons as ``sha256``.
     public var md5: String
+    /// Empty whenever ``md5`` is.
+    public var sha1: String
     /// Empty when the hash is not known: a part is missing, or the parts came
     /// so far out of order that they would have needed too much memory.
     public var sha256: String
@@ -37,8 +39,10 @@ public struct FileObject: Codable, Sendable, Equatable {
 
     public init(
         fuid: String, source: String, fromClient: Bool, mimeType: String?,
-        totalBytes: Int, md5: String, sha256: String, name: String? = nil, missingBytes: Int? = nil
+        totalBytes: Int, md5: String, sha256: String, name: String? = nil, missingBytes: Int? = nil,
+        sha1: String = ""
     ) {
+        self.sha1 = sha1
         self.name = name
         self.missingBytes = missingBytes
         self.fuid = fuid
@@ -52,12 +56,12 @@ public struct FileObject: Codable, Sendable, Equatable {
 }
 
 /// An analyzer that carves files, so ``AnalyzerRegistry`` can tell it whether
-/// to compute their MD5.
+/// to compute their MD5 and SHA-1.
 protocol FileCarvingAnalyzer: ProtocolAnalyzer {
     init(connection: TCPConnectionID, computesMD5: Bool)
 }
 
-/// Streams a message body through SHA-256 and optionally MD5, tracks its size,
+/// Streams a message body through SHA-256 and optionally MD5 and SHA-1, tracks its size,
 /// and keeps a short prefix for MIME sniffing — so a file is hashed **in full
 /// without ever buffering the whole thing**. This
 /// hash-past-the-inspect-cap property is the carver's key correctness
@@ -71,12 +75,14 @@ struct FileHasher: @unchecked Sendable {
     private var sha256 = SHA256()
     /// `nil` when MD5 is turned off.
     private var md5: Insecure.MD5?
+    private var sha1: Insecure.SHA1?
     private(set) var totalBytes = 0
     private(set) var prefix: [UInt8] = []
     private let prefixLimit = 512
 
     init(computesMD5: Bool) {
         md5 = computesMD5 ? Insecure.MD5() : nil
+        sha1 = computesMD5 ? Insecure.SHA1() : nil
     }
 
     /// Feeds `bytes` (a body chunk) into the running hashes.
@@ -93,6 +99,7 @@ struct FileHasher: @unchecked Sendable {
         guard !raw.isEmpty else { return }
         sha256.update(bufferPointer: raw)
         md5?.update(bufferPointer: raw)
+        sha1?.update(bufferPointer: raw)
         totalBytes += raw.count
         if prefix.count < prefixLimit {
             prefix.append(contentsOf: raw.prefix(prefixLimit - prefix.count))
@@ -109,7 +116,8 @@ struct FileHasher: @unchecked Sendable {
             mimeType: MIMESniffer.sniff(prefix),
             totalBytes: totalBytes,
             md5: md5.map { Self.hex($0.finalize()) } ?? "",
-            sha256: Self.hex(sha256.finalize())
+            sha256: Self.hex(sha256.finalize()),
+            sha1: sha1.map { Self.hex($0.finalize()) } ?? ""
         )
     }
 
@@ -231,7 +239,7 @@ struct FileAssembler: Sendable {
             totalBytes: Int(clamping: total), md5: "", sha256: "",
             missingBytes: missing > 0 ? Int(clamping: missing) : nil)
         if isKnown, let whole = hasher.finalize(source: source, fromClient: fromClient) {
-            (file.md5, file.sha256) = (whole.md5, whole.sha256)
+            (file.md5, file.sha1, file.sha256) = (whole.md5, whole.sha1, whole.sha256)
         }
         return file
     }

@@ -89,8 +89,9 @@ struct FilesTests {
         let body = "hello world"
         let both = try #require(download(body, computesMD5: true, port: port))
         #expect(both.md5 == "5eb63bbbe01eeed093cb22bb8f5acdc3")
+        #expect(both.sha1 == "2aae6c35c94fcfb415dbe95f408b9ce91ee846ed")
         let shaOnly = try #require(download(body, computesMD5: false, port: port))
-        #expect(shaOnly.md5.isEmpty)
+        #expect(shaOnly.md5.isEmpty && shaOnly.sha1.isEmpty)
         #expect(shaOnly.sha256 == both.sha256)
         #expect(shaOnly.mimeType == both.mimeType)
         #expect(shaOnly.totalBytes == both.totalBytes)

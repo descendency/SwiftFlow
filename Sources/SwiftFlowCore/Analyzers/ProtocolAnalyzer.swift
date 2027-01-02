@@ -74,10 +74,10 @@ public struct AnalyzerRegistry: Sendable {
     /// dynamic protocol detection on an unregistered port.
     public let maxDPDBytes: Int
 
-    /// Whether carved files get an MD5 as well as a SHA-256. MD5 is the
-    /// larger part of the cost of hashing a file, so turn it off when nothing
-    /// needs it. ``FileObject/md5`` is then empty, and the Zeek and EVE
-    /// renderers leave the field unset.
+    /// Whether carved files get an MD5 and a SHA-1 as well as a SHA-256. MD5
+    /// is the larger part of the cost of hashing a file, so turn them off when
+    /// nothing needs them. ``FileObject/md5`` and ``FileObject/sha1`` are then
+    /// empty, and the Zeek and EVE renderers leave the fields unset.
     ///
     /// Applies to analyzers registered by type or with
     /// ``registerTLS(keyLog:ports:)``. A custom factory passes its own choice

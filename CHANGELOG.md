@@ -24,6 +24,7 @@ before 1.0, a minor version can change the API.
   `DNSAnswer.bytes` has the content of records that `rdata` only has the size of.
 - `CertificateInfo.extras`: names as in RFC 2253, kind of key, exponent, curve, other alternative
   names and path length.
+- `FileObject.sha1`. `AnalyzerRegistry.computesMD5` turns it off together with MD5.
 - The fields `tlsHistory`, `httpVersion`, `quicInitialID`, `quicClientID` and `quicServerID`.
 
 ### Fixed
