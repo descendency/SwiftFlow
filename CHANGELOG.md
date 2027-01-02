@@ -3,6 +3,44 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## 0.23.0
+
+### Added
+- `DCERPCConnectionAnalyzer` (port 135, and every port by content) reports the calls of DCE-RPC as `dcerpc`, with the
+  names of interface and operation, and each bind with what the server accepts or refuses. Fragments are joined. The
+  calls in named pipes of SMB are reported too, by writes and reads and by transactions.
+- The commands of SMB 1, on ports 445 and 139: logins (old ones, NTLM and Kerberos), shares, files with their contents,
+  transactions and pipes. `TransactionField.smbVersion` tells `SMB1` from `SMB2`. SMB 2 and 3 have `SMB2`.
+- Logins with NTLM inside DCE-RPC, SMTP, IMAP and POP3 are `ntlm` transactions. The login command of mail has the
+  detail `auth` with `ntlm`.
+- `RADIUSConnectionAnalyzer` (TCP 1812, 1813 and 3799) and `SNMPConnectionAnalyzer` (TCP 161 and 162).
+- `SOCKSConnectionAnalyzer` (port 1080, and every port by content) reports the handshake of SOCKS 4, 4a and 5 as
+  `socks`: the command, the target, the user, the result and the address that the proxy uses. It never reports a password.
+- After a SOCKS handshake or an HTTP `CONNECT` worked, `AnalyzerRegistry` reads the rest as a new connection. The port
+  of the target and the first bytes choose its analyzer, and the flow names both services. Proxies behind proxies are
+  followed up to `AnalyzerRegistry.maxProxies`, which is 4.
+- Tunnels: a UDP connection that is a tunnel (VXLAN, Geneve, GTP, Teredo, L2TP) is a flow with its own UID and service,
+  and `Flow.tunnelParents` lists the UIDs of the tunnels that a flow was directly in. Two hosts that talk GRE, EtherIP or
+  IP in IP are one tunnel with a UID and no flow. `FlowEvent.tunnel` reports when a tunnel is found, closed or expired,
+  also for the clients of SOCKS and HTTP proxies. `Configuration.maxTunnelDepth` (4), `maxTunnels` (50,000) and
+  `tunnelTimeout` (1 hour) limit it, and a packet in too many tunnels is the anomaly `exceeded_tunnel_max_depth`.
+- `openFileSource(path:filter:skipping:)` and `openLiveSource(interface:filter:skipping:)` leave out a fixed number of bytes
+  before the first header of each packet. Filters apply to what follows.
+
+### Changed
+- An SMB connection that negotiates version 1 and stays there has commands such as `SESSION_SETUP_ANDX`. Before, only the
+  negotiation was reported.
+- A connection of SMB can have `dcerpc` beside `smb` among its services.
+- **Breaking:** `FlowEvent` has the new case `tunnel`.
+- Captures with tunnels over UDP have more flows than before: the tunnels. `TunnelInfo.encapsulation` names the outermost
+  tunnel, to which its addresses belong. It named VXLAN before any other.
+- An IPv6 header without content makes no flow.
+- **Breaking:** `TransactionField` has new cases for SOCKS, DCE-RPC and the version of SMB.
+
+### Fixed
+- What a client sends behind a `CONNECT` before its answer is not read as a further request if the tunnel opens.
+- ONC RPC, NetBIOS and BitTorrent over UDP are read inside tunnels too, and behind extension headers of IPv6.
+
 ## 0.22.0
 
 ### Added

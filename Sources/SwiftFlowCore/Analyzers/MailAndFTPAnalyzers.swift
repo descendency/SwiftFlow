@@ -96,6 +96,7 @@ public struct SMTPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
     /// The server asked for more credentials (`334`), so the client's next
     /// line is an answer, not a command.
     private var expectingAuthResponse = false
+    private var logins: NTLMLogins
     private var envelope = Envelope()
     private var pending = ReplyQueue<PendingCommand>(capacity: 256)
     static let service = "smtp"
@@ -116,6 +117,7 @@ public struct SMTPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
         self.id = connection
         self.keyLog = keyLog
         self.fileOptions = fileOptions
+        logins = NTLMLogins(carrier: "smtp", client: connection.client, server: connection.server)
     }
 
     public var connectionDetails: ProtocolDetails {
@@ -169,10 +171,11 @@ public struct SMTPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
     private mutating func unanswered(at now: Duration) -> [Transaction] {
         pending.removeAll().map { cmd in
             makeTransaction(cmd: cmd, code: nil, replyText: nil, bytesIn: 0, at: now)
-        }
+        } + [logins.finish()].compactMap { $0 }
     }
 
     private mutating func drainClient(at now: Duration) -> [Transaction] {
+        var out: [Transaction] = []
         // Whatever follows STARTTLS is left for the TLS analyzer until the
         // server answers.
         while !clientBuffer.isEmpty, pending.last?.verb != "STARTTLS" {
@@ -194,6 +197,8 @@ public struct SMTPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
                 expectingAuthResponse = false
                 if line.first == UInt8(ascii: "*"), line.count <= 3 {
                     pending.modifyFirst { $0.details.add("auth", "cancelled") }
+                } else if let unfinished = logins.ask(line: String(decoding: line, as: UTF8.self), at: now) {
+                    out.append(unfinished)
                 }
                 continue
             }
@@ -248,6 +253,8 @@ public struct SMTPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
                 if let addr = Self.extractAddress(from: arg), envelope.rcptTo.count < 1000 {
                     envelope.rcptTo.append(addr)
                 }
+            case "AUTH":
+                if let unfinished = logins.ask(line: arg, at: now) { out.append(unfinished) }
             case "RSET":
                 envelope.mailFrom = nil
                 envelope.rcptTo.removeAll()
@@ -271,7 +278,7 @@ public struct SMTPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
             }
             pending.append(command)
         }
-        return []
+        return out
     }
 
     /// Whether the chunk that is arriving ends the message.
@@ -333,9 +340,13 @@ public struct SMTPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
             }
             if code == 334, pending.first?.verb == "AUTH" {
                 expectingAuthResponse = true
+                logins.challenge(line: text, at: now)
                 continue  // the exchange ends with a later reply
             }
-            guard let cmd = pending.removeFirst() else { continue }
+            guard var cmd = pending.removeFirst() else { continue }
+            let login = cmd.verb == "AUTH" ? logins.end(isOK: code < 400, code: "\(code)", at: now) : nil
+            if login != nil { cmd.details.add("auth", "ntlm") }
+            defer { if let login { out.append(login) } }
             if cmd.verb == "DATA" && code == 354 {
                 inDataBody = true
                 out.append(makeTransaction(cmd: cmd, code: code, replyText: text, bytesIn: consumed, at: now))
@@ -539,6 +550,9 @@ public struct IMAPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
     private let maxBufferBytes = 65_536
     /// What the server said without a command to answer.
     private var later = ProtocolDetails()
+    private var logins: NTLMLogins
+    /// The command whose login goes on, once the server asked for more.
+    private var loginTag: String?
 
     public init(connection: TCPConnectionID) { self.init(connection: connection, keyLog: nil) }
 
@@ -555,6 +569,7 @@ public struct IMAPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
         self.keyLog = keyLog
         clientLiteral = LiteralState(fileOptions: fileOptions)
         serverLiteral = LiteralState(fileOptions: fileOptions)
+        logins = NTLMLogins(carrier: "imap", client: connection.client, server: connection.server)
     }
 
     public var connectionDetails: ProtocolDetails {
@@ -573,12 +588,20 @@ public struct IMAPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
                 clientBuffer.removeAll()
                 return []
             }
+            var unfinished: [Transaction] = []
             // Whatever follows STARTTLS is left for the TLS analyzer until the
             // server answers.
             while !clientBuffer.isEmpty,
                 !pendingByTag.values.contains(where: { $0.command == "STARTTLS" }),
                 clientLiteral.skip(in: &clientBuffer)
             {
+                if loginTag != nil {
+                    // The next step of a login is a line of its own.
+                    guard let line = clientBuffer.takeLine() else { break }
+                    loginTag = nil
+                    if let login = logins.ask(line: String(decoding: line, as: UTF8.self), at: now) { unfinished.append(login) }
+                    continue
+                }
                 guard let msg = IMAPFramer.parse(clientBuffer.unread) else {
                     if clientBuffer.removeLine() { continue }
                     break
@@ -600,12 +623,13 @@ public struct IMAPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
                         bytesOut: msg.bytesConsumed)
                     if msg.commandOrStatus == "AUTHENTICATE", msg.arguments.contains(" ") {
                         command.details.add("auth", "initial-response")
+                        if let login = logins.ask(line: msg.arguments, at: now) { unfinished.append(login) }
                     }
                     pendingByTag[msg.tag] = command
                 }
             }
             noteClientLiterals()
-            return []
+            return unfinished
 
         case .data(.serverToClient, let data):
             serverBuffer.append(data)
@@ -620,6 +644,13 @@ public struct IMAPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
                     break
                 }
                 noteServerLiterals()
+                if msg.isContinuation, let command = pendingByTag.values.first(where: { $0.command == "AUTHENTICATE" }) {
+                    loginTag = command.tag
+                    if logins.isOpen {
+                        logins.challenge(
+                            line: String(decoding: serverBuffer.unread.prefix(msg.bytesConsumed), as: UTF8.self), at: now)
+                    }
+                }
                 serverLiteral.note(line: serverBuffer.unread.prefix(msg.bytesConsumed))
                 serverBuffer.removeFirst(msg.bytesConsumed)
                 if msg.isUntagged { note(untagged: msg) }
@@ -629,6 +660,13 @@ public struct IMAPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
                 let ok = msg.commandOrStatus == "OK"
                 var details = cmd.details
                 details.add("code", bracketedCode(msg.arguments))
+                var login: Transaction?
+                if cmd.command == "AUTHENTICATE" {
+                    loginTag = nil
+                    login = logins.end(isOK: ok, code: msg.commandOrStatus, at: now)
+                    if login != nil { details.add("auth", "ntlm") }
+                }
+                defer { if let login { out.append(login) } }
                 let query = redactedCommand(cmd.command, cmd.arguments)
                 let response =
                     msg.arguments.isEmpty
@@ -660,6 +698,7 @@ public struct IMAPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
 
         case .gap(.clientToServer, let length):
             clientBuffer.removeAll()
+            loginTag = nil
             clientLiteral.noteGap(length)
             return []
         case .gap(.serverToClient, let length):
@@ -684,7 +723,7 @@ public struct IMAPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
                     files: cmd.files)
             }
             pendingByTag.removeAll()
-            return out
+            return out + [logins.finish()].compactMap { $0 }
         }
     }
 
@@ -785,6 +824,7 @@ public struct POP3ConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
     /// The server asked for more credentials (`+ `), so the client's next
     /// line is an answer, not a command.
     private var expectingAuthResponse = false
+    private var logins: NTLMLogins
     private var pending = ReplyQueue<PendingCommand>(capacity: 256)
     static let service = "pop3"
     var upgradedTLS: TLSConnectionAnalyzer?
@@ -804,6 +844,7 @@ public struct POP3ConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
         self.id = connection
         self.keyLog = keyLog
         self.fileOptions = fileOptions
+        logins = NTLMLogins(carrier: "pop3", client: connection.client, server: connection.server)
     }
 
     mutating func read(
@@ -823,8 +864,9 @@ public struct POP3ConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
             // server answers.
             while !clientBuffer.isEmpty, pending.last?.verb != "STLS" {
                 if expectingAuthResponse {
-                    guard clientBuffer.removeLine() else { break }
+                    guard let line = clientBuffer.takeLine() else { break }
                     expectingAuthResponse = false
+                    if let login = logins.ask(line: String(decoding: line, as: UTF8.self), at: now) { out.append(login) }
                     continue
                 }
                 guard let msg = Self.parseCommand(clientBuffer.unread) else {
@@ -842,6 +884,7 @@ public struct POP3ConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
                     responseEndMayBeLost = false
                     out += endLongReply(isWhole: false)
                 }
+                if verb == "AUTH", let login = logins.ask(line: arg, at: now) { out.append(login) }
                 pending.append(
                     PendingCommand(verb: verb, argument: arg, start: now, bytesOut: consumed))
             }
@@ -873,8 +916,11 @@ public struct POP3ConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
                     let isContinuation =
                         serverBuffer.unread.first == UInt8(ascii: "+")
                         && pending.first?.verb == "AUTH"
-                    guard serverBuffer.removeLine() else { break }
-                    if isContinuation { expectingAuthResponse = true }
+                    guard let line = serverBuffer.takeLine() else { break }
+                    if isContinuation {
+                        expectingAuthResponse = true
+                        logins.challenge(line: String(decoding: line, as: UTF8.self), at: now)
+                    }
                     continue
                 }
                 serverBuffer.removeFirst(msg.bytesConsumed)
@@ -897,6 +943,9 @@ public struct POP3ConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
                     command: cmd, text: text.isEmpty ? prefix : "\(prefix) \(text)", time: now, bytes: consumed,
                     details: ProtocolDetails())
                 reply.details.add("code", bracketedCode(text))
+                let login = cmd.verb == "AUTH" ? logins.end(isOK: ok, code: prefix, at: now) : nil
+                if login != nil { reply.details.add("auth", "ntlm") }
+                defer { if let login { out.append(login) } }
                 if isLong {
                     if cmd.verb == "RETR" || cmd.verb == "TOP" { reply.message = MailCapture(fileOptions: fileOptions) }
                     longReply = reply
@@ -923,7 +972,7 @@ public struct POP3ConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
             if pending.last?.verb == "AUTH" { mayBeSendingCredentials = true }
             return unanswered()
         case .closed:
-            return endLongReply(isWhole: false) + unanswered()
+            return endLongReply(isWhole: false) + unanswered() + [logins.finish()].compactMap { $0 }
         }
     }
 

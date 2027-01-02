@@ -84,11 +84,15 @@ private actor FlowWorker {
         state = .init(analyzers: engine.analyzers, configuration: configuration, bus: bus)
     }
 
-    func process(_ packets: [CapturedPacket], indices: [Int], origin: Int64) -> [Delivery] {
+    func process(
+        _ packets: [CapturedPacket], indices: [Int], tunnels: [Int: RoutedTunnel], origin: Int64
+    ) -> [Delivery] {
+        state.isRouted = true
         if state.clock.origin == nil { _ = state.clock.note(nanoseconds: origin) }
         for index in indices {
             buffer.index = index
             let packet = packets[index]
+            state.routed = tunnels.isEmpty ? nil : tunnels[index]
             state.session.decode(packet)
             state.processDecodedPacket(timestampNanoseconds: packet.info.timestampNanoseconds)
         }
@@ -113,6 +117,7 @@ private final class ParallelRun {
     let router: StackDecoder
     var routingStack = DecodedStack()
     var directRoutes = DirectTransferRoutes()
+    var tunnels: TunnelRouter
 
     init(engine: FlowEngine, bus: FlowEventBus, count: Int, size: Int) throws {
         let c = engine.configuration
@@ -123,7 +128,9 @@ private final class ParallelRun {
         else { throw FlowEngine.ParallelError.invalidConfiguration }
         guard c.activeFlowInterval == nil else { throw FlowEngine.ParallelError.activeSnapshotsUnsupported }
         self.bus = bus
-        router = StackDecoder(registry: c.decoders.selectingApplications(.none))
+        router = StackDecoder(
+            registry: c.decoders.selectingApplications(.none), tunnelLimit: c.maxTunnelDepth)
+        tunnels = TunnelRouter(configuration: c)
         workers = (0..<count).map { id in
             func share(_ n: Int) -> Int { n / count + (id < n % count ? 1 : 0) }
             var local = c
@@ -142,11 +149,18 @@ private final class ParallelRun {
         guard !packets.isEmpty else { return }
         var lanes = [[Int]](repeating: [], count: workers.count)
         var owners: [Int] = []
+        var routed: [Int: RoutedTunnel] = [:]
+        var outside: [Int: [FlowEvent]] = [:]
         let listening = bus.subscriberCount > 0
         if listening { owners.reserveCapacity(packets.count) }
         for (i, packet) in packets.enumerated() {
-            _ = clock.note(nanoseconds: packet.info.timestampNanoseconds)
-            let key = directRoutes.route(packet, MonitorRoute.hash(packet, scratch: &routingStack, fallback: router))
+            let time = clock.note(nanoseconds: packet.info.timestampNanoseconds)
+            var isTunnel = false
+            let hash = MonitorRoute.hash(packet, scratch: &routingStack, fallback: router, isTunnel: &isTunnel)
+            let key = directRoutes.route(packet, hash)
+            if isTunnel { routed[i] = tunnels.follow(packet, at: time) }
+            let found = tunnels.takeEvents(at: time)
+            if listening, !found.isEmpty { outside[i] = found }
             let lane = Int(key.multipliedFullWidth(by: UInt64(workers.count)).high)
             lanes[lane].append(i)
             if listening { owners.append(lane) }
@@ -155,7 +169,9 @@ private final class ParallelRun {
         let events = await withTaskGroup(of: (Int, [Delivery]).self) { group in
             for (id, indices) in lanes.enumerated() where !indices.isEmpty {
                 let worker = workers[id]
-                group.addTask { (id, await worker.process(packets, indices: indices, origin: origin)) }
+                group.addTask { [routed] in
+                    (id, await worker.process(packets, indices: indices, tunnels: routed, origin: origin))
+                }
             }
             var output = [[Delivery]](repeating: [], count: workers.count)
             for await (id, part) in group { output[id] = part }
@@ -166,6 +182,7 @@ private final class ParallelRun {
         // to merge in linear time without sorting or copying large FlowEvents.
         var next = [Int](repeating: 0, count: workers.count)
         for (index, id) in owners.enumerated() {
+            if !outside.isEmpty { for event in outside[index] ?? [] { bus.publish(event) } }
             let lane = events[id]
             while next[id] < lane.count, lane[next[id]].index == index {
                 bus.publish(lane[next[id]].event)
@@ -188,6 +205,8 @@ private final class ParallelRun {
             result.exportedCounters += summary.exportedCounters
             result.unread.add(summary.unread)
         }
+        for event in tunnels.flush(at: clock.end) { bus.publish(event) }
+        result.flows += tunnels.flowsCreated
         return result
     }
 }
