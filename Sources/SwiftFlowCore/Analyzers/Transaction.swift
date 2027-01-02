@@ -89,6 +89,10 @@ public enum TransactionField: String, Sendable, Hashable, Codable {
     case gnutellaAgent, gnutellaQuery
     /// The number of a function of NetWare, and the user that logs in.
     case ncpFunction, ncpUser
+    /// `SMB1` or `SMB2`. The latter is version 3 as well, as the dialect tells.
+    case smbVersion
+    /// DCE-RPC: the interface and the operation by name, and the pipe or the port that the server gives.
+    case dcerpcInterface, dcerpcOperation, dcerpcPipe
 
     // An enum with a raw value hashes and compares by it unless told otherwise.
     // Here that would mean a string for each of a transaction's buffers.

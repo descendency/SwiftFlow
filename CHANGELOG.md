@@ -3,6 +3,23 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## Unreleased
+
+### Added
+- `DCERPCConnectionAnalyzer` (port 135, and every port by content) reports the calls of DCE-RPC as `dcerpc`, with the
+  names of interface and operation, and each bind with what the server accepts or refuses. Fragments are joined. The
+  calls in named pipes of SMB are reported too, by writes and reads and by transactions.
+- The commands of SMB 1, on ports 445 and 139: logins (old ones, NTLM and Kerberos), shares, files with their contents,
+  transactions and pipes. `TransactionField.smbVersion` tells `SMB1` from `SMB2`. SMB 2 and 3 have `SMB2`.
+- Logins with NTLM inside DCE-RPC, SMTP, IMAP and POP3 are `ntlm` transactions. The login command of mail has the
+  detail `auth` with `ntlm`.
+- `RADIUSConnectionAnalyzer` (TCP 1812, 1813 and 3799) and `SNMPConnectionAnalyzer` (TCP 161 and 162).
+
+### Changed
+- An SMB connection that negotiates version 1 and stays there has commands such as `SESSION_SETUP_ANDX`. Before, only the
+  negotiation was reported.
+- A connection of SMB can have `dcerpc` beside `smb` among its services.
+
 ## 0.22.0
 
 ### Added

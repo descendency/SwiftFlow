@@ -104,7 +104,7 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
   CoAP, RADIUS, SNMP, Modbus, DNP3, RDP, BGP, TACACS+, MQTT, RFB (VNC), IRC with its
   file transfers, XMPP, Telnet, rlogin, rsh, ONC RPC with
   the port mapper, MOUNT and NFS, NetBIOS, Ident, Finger, BitTorrent with its
-  trackers, Gnutella, NCP, and the NTLM logins in SMB, HTTP and LDAP — all emitting the
+  trackers, Gnutella, NCP, DCE-RPC over TCP and SMB, and the NTLM logins in SMB, HTTP, LDAP, DCE-RPC and mail — all emitting the
   shared neutral `Transaction` schema with named detection buffers.
 - **Contents of encrypted connections** — `SessionSecrets` reads an
   `SSLKEYLOGFILE` key log with extra lines for SSH, SMB and LDAP, and a keytab
