@@ -210,6 +210,7 @@ public struct AnalyzerRegistry: Sendable {
         add(SIPConnectionAnalyzer.self, 5061)
         add(SyslogConnectionAnalyzer.self, 6514)
         add(ModbusConnectionAnalyzer.self, 802)
+        add(DNP3ConnectionAnalyzer.self, 19999)
         add(RESPConnectionAnalyzer.self)
         add(MySQLConnectionAnalyzer.self)
         add(PostgreSQLConnectionAnalyzer.self)

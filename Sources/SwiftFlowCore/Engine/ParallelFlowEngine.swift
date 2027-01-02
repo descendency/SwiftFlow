@@ -132,6 +132,7 @@ private final class ParallelRun {
             local.quic.maxActiveConnections = share(c.quic.maxActiveConnections)
             local.dtls.maxActiveConnections = share(c.dtls.maxActiveConnections)
             local.datagrams.maxPending = max(1, share(c.datagrams.maxPending))
+            local.dnp3.maxActiveFlows = max(1, share(c.dnp3.maxActiveFlows))
             return FlowWorker(engine: engine, configuration: local, listening: bus.subscriberCount > 0)
         }
     }
