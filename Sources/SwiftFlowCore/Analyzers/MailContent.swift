@@ -1,37 +1,30 @@
 import Foundation
 import SwiftPacketCore
 
-/// Collects a mail message while it passes, then reads its header and its
-/// parts.
+/// Hashes a mail message and its attachments while it passes, and reads its
+/// header.
 struct MailCapture: Sendable {
-    /// Larger messages are hashed but not read.
-    static let maxBytes = 4 << 20
-
+    /// What has not been read. Single lines are slow to hash.
     private var bytes = Data()
-    /// How many of `bytes` the hasher has seen. It is slow with single lines.
-    private var hashed = 0
     private var hasher: FileHasher
-    private var isTooLong = false
+    private var reader: MailReader
     private var isIncomplete = false
-    private let computesMD5: Bool
 
     init(computesMD5: Bool) {
-        self.computesMD5 = computesMD5
         hasher = FileHasher(computesMD5: computesMD5)
+        reader = MailReader(computesMD5: computesMD5)
     }
 
     mutating func append(_ data: Data) {
         guard !isIncomplete else { return }
-        if bytes.count + data.count > Self.maxBytes { isTooLong = true }
-        if !isTooLong { bytes.append(data) }
-        if isTooLong || bytes.count - hashed >= 16_384 { hashRest() }
-        if isTooLong { hasher.update(data) }
+        bytes.append(data)
+        if bytes.count >= 16_384 { readBytes() }
     }
 
-    private mutating func hashRest() {
-        guard hashed < bytes.count else { return }
-        hasher.update(bytes[(bytes.startIndex + hashed)...])
-        hashed = bytes.count
+    private mutating func readBytes() {
+        hasher.update(bytes)
+        reader.append(bytes)
+        bytes.removeAll(keepingCapacity: true)
     }
 
     /// A line of a message that ends with a lone dot. Lines that start with a
@@ -48,15 +41,16 @@ struct MailCapture: Sendable {
     func finish(source: String, fromClient: Bool, isWhole: Bool = true) -> (files: [FileObject], details: ProtocolDetails) {
         var files: [FileObject] = []
         var details = ProtocolDetails()
-        var whole = self
-        whole.hashRest()
-        if isWhole, !isIncomplete, var file = whole.hasher.finalize(source: source, fromClient: fromClient) {
+        var capture = self
+        capture.readBytes()
+        capture.reader.finish()
+        guard capture.hasher.totalBytes > 0, let message = capture.reader.message else { return (files, details) }
+        let isComplete = isWhole && !isIncomplete
+        if isComplete, var file = capture.hasher.finalize(source: source, fromClient: fromClient) {
             file.mimeType = "message/rfc822"
             files.append(file)
         }
         // Without all of it, the header still has its meaning.
-        guard !bytes.isEmpty else { return (files, details) }
-        let message = MIMEEntity(bytes)
         details.add("subject", message.subject)
         details.add("messageID", message.messageID)
         for name in ["From", "To", "Cc", "Reply-To"] {
@@ -66,18 +60,13 @@ struct MailCapture: Sendable {
         for field in message.values(of: "DKIM-Signature").prefix(8) {
             details.add("dkim", DKIMSignature(field)?.domain)
         }
-        for part in message.allParts.prefix(256) {
-            details.add("content", part.contentType.value)
+        for part in capture.reader.parts {
+            details.add("content", part.type)
             details.add("transferEncoding", part.transferEncoding == "7bit" ? nil : part.transferEncoding)
-            guard isWhole, !isIncomplete, !isTooLong, part.parts.isEmpty,
-                part.isAttachment || part.fileName != nil
-            else { continue }
-            var hasher = FileHasher(computesMD5: computesMD5)
-            hasher.update(part.body)
-            guard var file = hasher.finalize(source: source, fromClient: fromClient) else { continue }
-            file.name = part.fileName
-            file.mimeType = file.mimeType ?? part.contentType.value
-            details.add("attachment", part.fileName)
+            guard isComplete, var file = part.content?.finalize(source: source, fromClient: fromClient) else { continue }
+            file.name = part.name
+            file.mimeType = file.mimeType ?? part.type
+            details.add("attachment", part.name)
             files.append(file)
         }
         return (files, details)
