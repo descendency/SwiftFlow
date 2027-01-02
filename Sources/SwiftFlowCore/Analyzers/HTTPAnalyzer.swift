@@ -465,6 +465,8 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         let requestTime: Duration
         let bytes: Int
         var details: ProtocolDetails
+        /// Nil for most requests.
+        var tokens: HTTPLogins.Tokens?
         /// Whether a gap in the server's bytes may have swallowed the response.
         var mayHaveLostResponse = false
     }
@@ -497,6 +499,9 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     private var interim: [String] = []
     /// Whether that request already got its final response.
     private var requestInProgressIsAnswered = false
+    /// The NTLM logins of this connection, once there is one.
+    private var logins: HTTPLogins?
+    private var endedLogins: [Transaction] = []
 
     public init(connection: TCPConnectionID) {
         self.init(connection: connection, fileOptions: true)
@@ -676,6 +681,7 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         var host: String?
         var userAgent: String?
         var cookie: String?
+        var tokens: HTTPLogins.Tokens?
         for header in head.headers {
             switch header.name.utf8.count {
             case 4 where host == nil && header.isNamed("host"): host = header.value
@@ -683,6 +689,10 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
                 cookie = cookie.map { "\($0); \(header.value)" } ?? header.value
             case 10 where userAgent == nil && header.isNamed("user-agent"):
                 userAgent = header.value
+            case 13 where header.isNamed("authorization"):
+                if let token = HTTPLogins.token(header.value) { tokens = .init(server: token, proxy: tokens?.proxy) }
+            case 19 where header.isNamed("proxy-authorization"):
+                if let token = HTTPLogins.token(header.value) { tokens = .init(server: tokens?.server, proxy: token) }
             default: break
             }
         }
@@ -702,7 +712,20 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             file: file,
             requestTime: time,
             bytes: bytes,
-            details: details)
+            details: details,
+            tokens: tokens)
+    }
+
+    /// Follows the NTLM logins in a request and its answer.
+    private mutating func noteLogin(_ request: PendingRequest, _ status: Int?, _ answer: [HTTPHeader], at now: Duration) {
+        guard let tokens = request.tokens else { return }
+        if logins == nil { logins = HTTPLogins(id) }
+        endedLogins += logins!.note(tokens, sentAt: request.requestTime, status: status, answer: answer, at: now)
+    }
+
+    private mutating func takeEndedLogins() -> [Transaction] {
+        defer { if !endedLogins.isEmpty { endedLogins = [] } }
+        return endedLogins
     }
 
     /// The request whose body is still arriving, as far as it got.
@@ -732,6 +755,7 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             let opensTunnel = message.head.opensTunnel(forRequestMethod: methodAwaitingResponse)
             let event = pairResponse(message, at: now)
             if let event { events.append(event) }
+            if !endedLogins.isEmpty { events += takeEndedLogins() }
             if opensTunnel {
                 tunneled = true
                 if message.head.header("Upgrade")?.lowercased() == "websocket", let event {
@@ -760,9 +784,15 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         }
         // Most connections end with nothing open, and a request is large to copy.
         if pendingHeadIndex < pending.count { events += pending[pendingHeadIndex...].map(unanswered) }
+        for request in pending.dropFirst(pendingHeadIndex) where request.tokens != nil { noteLogin(request, nil, [], at: now) }
         if requestInProgressSince != nil, var request = requestInProgress() {
             request.file = requestParser.finishAtClose()?.file
             events.append(unanswered(request))
+        }
+        if let logins {
+            var logins = logins
+            events += takeEndedLogins() + logins.finish()
+            self.logins = nil
         }
         pending.removeAll()
         pendingHeadIndex = 0
@@ -861,6 +891,7 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             answered?.details.add("stream", "early-answer")
             interim = []
         }
+        if let answered { noteLogin(answered, status, message.head.headers, at: now) }
         var details = answered?.details ?? ProtocolDetails()
         details.add(responseHeaders: message.head.headers)
         guard let request = answered else {

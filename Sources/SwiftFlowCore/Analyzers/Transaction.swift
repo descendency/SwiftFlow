@@ -59,6 +59,13 @@ public enum TransactionField: String, Sendable, Hashable, Codable {
     case modbusFunction, modbusUnit
     case coapHost, coapContentFormat
     case tacacsUser, tacacsPort, tacacsRemoteAddress, tacacsCommand, tacacsMessage
+    /// The DNS or NetBIOS name of the server of an NTLM login.
+    case ntlmServer
+    /// Access to networks. `radiusStation` is the MAC address or the number of the client, and
+    /// `radiusNAS` the device that asks for it.
+    case radiusUser, radiusStation, radiusAddress, radiusTunnel, radiusConnectInfo, radiusMessage, radiusNAS, radiusSession
+    /// The management of devices. A community is `<hidden>` unless it is `public` or `private`.
+    case snmpVersion, snmpCommunity, snmpUser, snmpOperation, snmpObject, snmpDescription
 
     // An enum with a raw value hashes and compares by it unless told otherwise.
     // Here that would mean a string for each of a transaction's buffers.

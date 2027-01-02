@@ -555,7 +555,7 @@ struct AnalyzerRobustnessTests {
                 // Asynchronous: no tree ID, just part of another field.
                 .server(smb(14, 5, status: 0x8000_0006, response: true, session: 1, tree: 9, flags: 2)),
             ])
-        #expect(transactions.map { $0.bufferText(.ntlmUser) } == ["ann", "bob", "ann", "bob", "ann"])
+        #expect(transactions.filter { $0.type == "smb" }.map { $0.bufferText(.ntlmUser) } == ["ann", "bob", "ann", "bob", "ann"])
         #expect(transactions.last?.bufferText(.smbShare) == "\\\\s\\a")
         #expect(transactions.last?.status == .ok)  // "no more files" is not an error
     }
