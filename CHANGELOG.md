@@ -3,6 +3,19 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## Unreleased
+
+### Added
+- `TelnetConnectionAnalyzer` (port 23) and `RloginConnectionAnalyzer` (513) report each login with its
+  result, and never a password. Telnet connections without a login are one `SESSION`. Their details
+  have the options of both sides. Kerberos and NTLM proofs in options are read, and with a key log
+  the TLS behind the option for it. `RSHConnectionAnalyzer` (514) reports the command of rsh with the
+  answer, and the syslog messages on the same port.
+- `RPCConnectionAnalyzer` (ports 111 and 2049, and every port by content) and `FlowEngine` for UDP
+  report the calls of ONC RPC: `portmapper` (versions 2 to 4), `mount` (1 to 3), `nfs` (2 to 4) and
+  `rpc` for other programs. NFS 3 is read in full, and a handle keeps the name of its file. Of NFS 4
+  the operations, names and the result of each call are read, and of NFS 2 the names and results.
+
 ## 0.21.0
 
 ### Changed

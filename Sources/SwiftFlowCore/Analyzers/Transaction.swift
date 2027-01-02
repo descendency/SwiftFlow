@@ -59,6 +59,11 @@ public enum TransactionField: String, Sendable, Hashable, Codable {
     case modbusFunction, modbusUnit
     case coapHost, coapContentFormat
     case tacacsUser, tacacsPort, tacacsRemoteAddress, tacacsCommand, tacacsMessage
+    /// Telnet, rlogin and rsh: the user on the server, the user on the client, the terminal, and the command of rsh.
+    case loginUser, loginClientUser, loginTerminal, loginCommand
+    /// ONC RPC: the version of the program, the number of the user and the name of the host in the credential,
+    /// the file or directory, and the program that the port mapper is asked for.
+    case rpcVersion, rpcUser, rpcHost, rpcPath, rpcProgram
 
     // An enum with a raw value hashes and compares by it unless told otherwise.
     // Here that would mean a string for each of a transaction's buffers.
