@@ -427,7 +427,8 @@ struct ConnectionAnalysis: Sendable {
     var probe: Probe?
     /// Only the port chose the analyzer, and no byte has arrived yet.
     var isUnproven = false
-    /// The proxies around it, and whether there were more than are followed.
+    /// The proxies around it, and whether there are more than are followed. The
+    /// engine clears that once it has reported it.
     var proxies: UInt8 = 0
     var isTooDeep = false
 }

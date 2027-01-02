@@ -97,6 +97,26 @@ public func openFileSource(path: String, filter: String? = nil) throws -> FileSo
     return FileSource(source: reader, userspaceFilter: program)
 }
 
+/// Opens a capture file whose packets have `skipping` bytes before the first
+/// header, such as those of a device that copies traffic. The filter applies to
+/// what follows these bytes.
+public func openFileSource(path: String, filter: String? = nil, skipping count: Int) throws -> FileSource {
+    guard count > 0 else { return try openFileSource(path: path, filter: filter) }
+    let url = URL(fileURLWithPath: path)
+    let base: any PacketSource =
+        try CaptureFile.detectFormat(contentsOf: url) == .pcap ? PcapFileReader(path: path) : CaptureFileReader(contentsOf: url)
+    return try FileSource(skipping: count, of: base, filter: filter)
+}
+
+extension FileSource {
+    fileprivate init(skipping count: Int, of base: any PacketSource, filter: String?) throws {
+        // A filter of libpcap would look at the packets with the leading bytes.
+        self.init(
+            source: LeadingBytesSource(base, skipping: count),
+            userspaceFilter: try filter.map { try MultiLinkBPFProgram($0, initialLinkType: base.linkType) })
+    }
+}
+
 extension CapturedPacket {
     /// On-wire byte count of the packet, which exceeds `data.count` when a
     /// snapshot length truncated it.
@@ -116,6 +136,28 @@ public func openLiveSource(interface: String, filter: String? = nil) throws -> L
         try capture.setFilter(filter)
     }
     return capture
+}
+
+/// A live capture whose packets lose a fixed number of bytes before the first header.
+public struct LiveSource: Sendable {
+    public let capture: LiveCapture
+    private let source: FileSource
+
+    fileprivate init(capture: LiveCapture, source: FileSource) { (self.capture, self.source) = (capture, source) }
+
+    public func packets() -> FileSource.FilteredPackets { source.packets() }
+}
+
+/// Opens a live capture whose packets have `skipping` bytes before the first
+/// header. The filter applies to what follows these bytes, so the kernel then
+/// delivers every packet.
+public func openLiveSource(interface: String, filter: String? = nil, skipping count: Int) throws -> LiveSource {
+    guard count > 0 else {
+        let capture = try openLiveSource(interface: interface, filter: filter)
+        return LiveSource(capture: capture, source: FileSource(source: capture, userspaceFilter: nil))
+    }
+    let capture = try LiveCapture(interface: interface)
+    return LiveSource(capture: capture, source: try FileSource(skipping: count, of: capture, filter: filter))
 }
 
 /// End-of-capture kernel counters for a live capture. `dropped` is the

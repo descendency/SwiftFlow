@@ -11,12 +11,24 @@ before 1.0, a minor version can change the API.
 - After a SOCKS handshake or an HTTP `CONNECT` worked, `AnalyzerRegistry` reads the rest as a new connection. The port
   of the target and the first bytes choose its analyzer, and the flow names both services. Proxies behind proxies are
   followed up to `AnalyzerRegistry.maxProxies`, which is 4.
+- Tunnels: a UDP connection that is a tunnel (VXLAN, Geneve, GTP, Teredo, L2TP) is a flow with its own UID and service,
+  and `Flow.tunnelParents` lists the UIDs of the tunnels that a flow was directly in. Two hosts that talk GRE, EtherIP or
+  IP in IP are one tunnel with a UID and no flow. `FlowEvent.tunnel` reports when a tunnel is found, closed or expired,
+  also for the clients of SOCKS and HTTP proxies. `Configuration.maxTunnelDepth` (4), `maxTunnels` (50,000) and
+  `tunnelTimeout` (1 hour) limit it, and a packet in too many tunnels is the anomaly `exceeded_tunnel_max_depth`.
+- `openFileSource(path:filter:skipping:)` and `openLiveSource(interface:filter:skipping:)` leave out a fixed number of bytes
+  before the first header of each packet. Filters apply to what follows.
 
 ### Changed
+- **Breaking:** `FlowEvent` has the new case `tunnel`.
+- Captures with tunnels over UDP have more flows than before: the tunnels. `TunnelInfo.encapsulation` names the outermost
+  tunnel, to which its addresses belong. It named VXLAN before any other.
+- An IPv6 header without content makes no flow.
 - **Breaking:** `TransactionField` has eight new cases for SOCKS.
 
 ### Fixed
 - What a client sends behind a `CONNECT` before its answer is not read as a further request if the tunnel opens.
+- ONC RPC, NetBIOS and BitTorrent over UDP are read inside tunnels too, and behind extension headers of IPv6.
 
 ## 0.22.0
 

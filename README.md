@@ -134,7 +134,7 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
   (`run(source:bus:batchSize:)`): a single decode of each packet drives flow
   tracking, packet summaries, anomaly detection, correlation of DNS, QUIC, DTLS
   and other UDP protocols, and stream analysis, publishing typed `FlowEvent`s (`packet` / `flow` /
-  `transaction` / `file` / `weird` / `exportedFlow` / `exportedCounters`) to a bus. Every transaction is stamped with
+  `transaction` / `file` / `weird` / `exportedFlow` / `exportedCounters` / `tunnel`) to a bus. Every transaction is stamped with
   its flow UID and feeds its service back to the flow table, so all logs share
   one connection identity.
 - **Capture pipeline** — `CaptureClock` makes the two clocks (wall time +

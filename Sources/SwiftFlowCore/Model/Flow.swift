@@ -34,7 +34,7 @@ public enum ConnState: String, Sendable, Codable, Hashable, CaseIterable {
 }
 
 /// Outer-header provenance for a tunneled flow (VXLAN, GRE, Geneve, GTPv1,
-/// L2TP, EtherIP, ERSPAN, 6in4, 4in6, IP-in-IP). Neutral value type with no
+/// L2TP, Teredo, EtherIP, ERSPAN, 6in4, 4in6, IP-in-IP). Neutral value type with no
 /// SwiftPacket dependency.
 public struct TunnelInfo: Sendable, Equatable, Codable, Hashable {
     /// Encapsulation protocol name (e.g. `"VXLAN"`, `"GRE"`, `"6in4"`, `"IP-in-IP"`).
@@ -134,6 +134,12 @@ public struct Flow: Sendable, Equatable, Codable {
     /// `nil` if there is nothing.
     public var details: ProtocolDetails?
 
+    /// The UIDs of the tunnels that the flow's packets were directly in, in the
+    /// order in which they were seen. Zeek's `tunnel_parents`. `nil` if there
+    /// was none. Each is that of another flow, or of a ``TunnelEvent`` for a
+    /// tunnel between two hosts without ports.
+    public var tunnelParents: [String]?
+
     /// The most recent JA4SSH window fingerprint, if any.
     public var latestJA4SSH: String? { ja4ssh.last }
 
@@ -189,7 +195,7 @@ public struct Flow: Sendable, Equatable, Codable {
             responderStreamBytes: responderStreamBytes,
             missedBytes: missedBytes
         )
-        flow.details = details
+        (flow.details, flow.tunnelParents) = (details, tunnelParents)
         return flow
     }
 
@@ -224,7 +230,7 @@ public struct Flow: Sendable, Equatable, Codable {
             responderStreamBytes: responderStreamBytes,
             missedBytes: missedBytes
         )
-        flow.details = details
+        (flow.details, flow.tunnelParents) = (details, tunnelParents)
         return flow
     }
 

@@ -73,8 +73,10 @@ public struct DecodedSession {
     private var isBorrowed = false
 
     /// Creates a reusable session. Decode packets into it with ``decode(_:)``.
-    public init(registry: DecoderRegistry = .standard) {
-        self.decoder = StackDecoder(registry: registry)
+    ///
+    /// - Parameter tunnelLimit: How many tunnels inside each other are opened.
+    public init(registry: DecoderRegistry = .standard, tunnelLimit: Int = .max) {
+        self.decoder = StackDecoder(registry: registry, tunnelLimit: tunnelLimit)
     }
 
     /// Creates a session and decodes `captured` immediately — the one-shot
@@ -213,6 +215,11 @@ public struct DecodedSession {
     public var isTunneled: Bool {
         stack.outerIPv4 != nil || stack.outerIPv6 != nil
     }
+    /// The outer headers of the tunnels that the packet came through, outermost
+    /// first.
+    public var tunnels: [TunnelHeader] { stack.tunnels }
+    /// The tunnel protocol of a packet that has no IP packet inside.
+    public var tunnelCarrier: LayerType? { stack.tunnelCarrier }
     public var tcp: TCP? { stack.tcp }
     public var udp: UDP? { stack.udp }
     public var icmpv4: ICMPv4? { stack.icmpv4 }
@@ -243,6 +250,13 @@ public struct DecodedSession {
     /// Whether the packet has any layer without a slot. Most have none, and
     /// need not look for one.
     var hasOverflowLayers: Bool { !stack.overflow.isEmpty }
+    /// Whether nothing decoded what is in the UDP datagram. In a tunnel, the
+    /// headers around the datagram are overflow layers as well.
+    var hasUnknownDatagram: Bool {
+        guard hasOverflowLayers else { return true }
+        let last = stack.topLayerType
+        return last == .udp || last == .payload
+    }
 
     /// The layers without a slot, from the outside in.
     var overflowLayers: [any Layer] { stack.overflow }
@@ -311,7 +325,9 @@ public struct DecodedSession {
         else { return nil }
 
         let encapsulation: String
-        if stack.layerTypes.contains(.vxlan) {
+        if let outermost = stack.tunnels.first?.layerType {
+            encapsulation = outermost.name
+        } else if stack.layerTypes.contains(.vxlan) {
             encapsulation = "VXLAN"
         } else if stack.layerTypes.contains(.gre) {
             encapsulation = "GRE"
@@ -483,8 +499,17 @@ public struct DecodedSession {
     /// traffic (ARP and friends, which flow accounting ignores).
     public var flowPacket: FlowPacket? { identity.flatMap(flowPacket(for:)) }
 
+    var vlanIDs: [UInt16] { stack.vlan == nil ? [] : vlans.map(\.vlanID) }
+
+    /// Whether the packet is an IPv6 header with nothing behind it, as in a
+    /// bubble of Teredo. That is no conversation.
+    var isEmptyPacket: Bool { identity.map(Self.isEmpty) ?? false }
+    private static func isEmpty(_ identity: Identity) -> Bool {
+        identity.transport.rawValue == IPProtocol.noNextHeader.rawValue
+    }
+
     func flowPacket(for identity: Identity) -> FlowPacket? {
-        guard let timestamp else { return nil }
+        guard let timestamp, !Self.isEmpty(identity) else { return nil }
         let flags = tcpFlags ?? []
         let icmp = stack.icmpv4.map { (type: $0.type, code: $0.code) }
             ?? stack.icmpv6.map { (type: $0.type, code: $0.code) }
@@ -504,7 +529,7 @@ public struct DecodedSession {
             icmpCode: icmp?.code,
             ja4t: ja4t,
             ja4ts: ja4ts,
-            vlanIDs: stack.vlan == nil ? [] : vlans.map(\.vlanID),
+            vlanIDs: vlanIDs,
             tunnel: isTunneled ? tunnelInfo : nil,
             sequence: stack.tcp?.sequenceNumber,
             datagramBytes: datagramByteCount,
@@ -561,16 +586,13 @@ public struct DecodedSession {
     /// checksums. Empty for a clean packet. Computed from the already-decoded
     /// stack — no second decode.
     public var weirds: [Weird] {
-        let timestamp = self.timestamp ?? Date(timeIntervalSince1970: 0)
-        let source = sourceEndpoint
-        let destination = destinationEndpoint
         var weirds: [Weird] = []
 
         func note(_ name: String, _ detail: String? = nil) {
             weirds.append(
                 Weird(
-                    timestamp: timestamp, name: name, detail: detail,
-                    source: source, destination: destination))
+                    timestamp: timestamp ?? Date(timeIntervalSince1970: 0), name: name, detail: detail,
+                    source: sourceEndpoint, destination: destinationEndpoint))
         }
 
         // A layer the decoder gave up on — malformed or truncated bytes.
@@ -583,6 +605,8 @@ public struct DecodedSession {
             }
             note(Weird.Name.decodeFailure, detail)
         }
+
+        if stack.exceedsTunnelLimit { note(Weird.Name.tunnelDepth) }
 
         if let outer = stack.outerIPv4, !outer.isChecksumValid {
             note(Weird.Name.badIPChecksum, String(format: "outer 0x%04x", outer.headerChecksum))

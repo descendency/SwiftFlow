@@ -25,6 +25,9 @@ public struct Weird: Sendable, Equatable, Codable {
         /// Flow records came before the template that explains them.
         public static let flowExportWithoutTemplate = "flow_export_without_template"
         public static let malformedFlowExport = "malformed_flow_export"
+        /// A packet was in more tunnels than are opened, or a connection went
+        /// through more proxies.
+        public static let tunnelDepth = "exceeded_tunnel_max_depth"
     }
 
     public var timestamp: Date
