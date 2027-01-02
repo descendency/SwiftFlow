@@ -5,6 +5,8 @@ import SwiftPacketCore
 /// have as fields: extensions, the key exchange and how the session resumed.
 struct TLSHandshakeOutline: Sendable {
     private(set) var details = ProtocolDetails()
+    /// The messages in order, by their letters in ``TransactionField/tlsHistory``.
+    private(set) var history = ""
     private var sides = [Side(), Side()]
     private var clientHello: TLSHandshakeHello?
     private var hasServerHello = false
@@ -28,15 +30,33 @@ struct TLSHandshakeOutline: Sendable {
             sides[side].bytes.removeFirst(record.wireLength)
             switch record.contentType {
             case 22: read(record.fragment, side)
-            case 21 where record.fragment.count == 2: note(level: record.fragment.first!, code: record.fragment.last!)
+            case 21 where record.fragment.count == 2:
+                add("L", side)
+                note(level: record.fragment.first!, code: record.fragment.last!)
             // After a HelloRetryRequest, one of these may mean nothing.
-            case 20 where hasServerHello && !hasModernVersion, 23: sides[side].isDone = true
+            case 20:
+                add("I", side)
+                if hasServerHello, !hasModernVersion { sides[side].isDone = true }
+            case 23: sides[side].isDone = true
             default: break
             }
         }
         if sides[side].bytes.count > Self.maxBytes { sides[side].isDone = true }
         if sides[side].isDone { release(side) }
     }
+
+    /// Whether nothing more of the handshake will be read.
+    var isDone: Bool { sides[0].isDone && sides[1].isDone }
+
+    private mutating func add(_ letter: Character, _ side: Int) {
+        guard history.utf8.count < 64 else { return }
+        history += side == 0 ? String(letter) : letter.lowercased()
+    }
+    /// By the number of the message.
+    private static let letters: [UInt8: Character] = [
+        0: "H", 1: "C", 2: "S", 3: "V", 4: "T", 11: "X", 12: "K", 13: "R", 14: "N", 15: "Y", 16: "G", 20: "F",
+        21: "W", 22: "U", 23: "A",
+    ]
 
     private var hasModernVersion: Bool { version >= 0x0304 }
     private var version: UInt16 = 0
@@ -72,6 +92,7 @@ struct TLSHandshakeOutline: Sendable {
     }
 
     private mutating func note(_ type: UInt8, _ message: Data, _ side: Int) {
+        if type != 2, let letter = Self.letters[type] { add(letter, side) }
         switch type {
         case 0: details.add("handshake", "hello-request")
         case 1, 2:
@@ -99,10 +120,12 @@ struct TLSHandshakeOutline: Sendable {
             details.add(client: hello)
         case .serverHello(let hello):
             details.add(server: hello, answers: clientHello)
+            add(hello.isRetryRequest ? "J" : "S", 1)
             if hello.isRetryRequest { return }
             hasServerHello = true
             version = hello.chosenVersion
-            if hasModernVersion { stop() }
+            // Only with a session ID do both sides pretend to change keys (RFC 8446 §D.4).
+            if hasModernVersion, hello.sessionID.isEmpty { stop() }
         default: break
         }
     }

@@ -338,6 +338,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
 
         case .closed(let reason):
             var out: [Transaction] = []
+            outline.stop()
             clientVerdict.finish()
             clientOpener?.fail()
             serverOpener?.fail()
@@ -632,7 +633,8 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             // its answer.
             let awaitsClient =
                 !certificates.isEmpty && !serverMovedOn && server.negotiatedVersion < 0x0304
-            guard !awaitsSecrets, !awaitsClient || clientVerdict.isDecided else { return [] }
+            guard !awaitsSecrets, !awaitsClient || clientVerdict.isDecided, outline.isDone || clientVerdict.isRejection
+            else { return [] }
             emitted = true
             clientParser.release()
             serverParser.release()
@@ -686,6 +688,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             bytesIn: serverBytes,
             buffers: buffers
         )
+        event.buffers[.tlsHistory] = Array(outline.history.utf8)
         event.details = details
         reported = event.details
         event.noteCertificates(certificates)
@@ -712,6 +715,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         if let ja4 = clientHello?.ja4 {
             buffers[.tlsJa4] = Array(ja4.utf8)
         }
+        buffers[.tlsHistory] = Array(outline.history.utf8)
         return Transaction(
             type: "tls",
             transport: .tcp,
@@ -771,6 +775,7 @@ extension CertificateInfo {
             isSelfIssued: certificate.isSelfIssued,
             ja4x: certificate.ja4x
         )
+        extras = Extras(certificate)
     }
 }
 

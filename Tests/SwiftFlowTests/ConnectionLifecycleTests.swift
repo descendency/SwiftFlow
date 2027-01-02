@@ -249,7 +249,8 @@ struct ConnectionLifecycleTests {
             Step(time: 1.5, fromClient: true, seq: 700_001, flags: .init(ack: true), payload: "yy"),
         ])
         #expect(sink.flows.count == 2)
-        #expect(sink.flows.map(\.originatorBytes) == [1, 2])
+        // The repeated bytes came before the last acknowledgment.
+        #expect(sink.flows.map(\.originatorStreamBytes) == [1, 2])
         #expect(sink.flows.map(\.state) == [.established, .finished])
         #expect(Set(sink.flows.map(\.uid)).count == 2)
     }

@@ -8,6 +8,8 @@ public enum TransactionField: String, Sendable, Hashable, Codable {
     case httpRequestBody, httpResponseBody, httpStatus, httpCookie
     /// FoxIO JA4H HTTP client fingerprint.
     case httpJa4h
+    /// The version in the answer, such as `HTTP/1.0`.
+    case httpVersion
     /// Comma-separated RFC 9112 HTTP framing anomalies (e.g. CL.TE smuggling
     /// indicators, conflicting Content-Length, bare LF, obsolete line folding).
     case httpAnomalies
@@ -21,6 +23,10 @@ public enum TransactionField: String, Sendable, Hashable, Codable {
     /// negotiated version and cipher names, and the ALPN protocol the server
     /// selected.
     case tlsVersion, tlsCipher, tlsAlpn
+    /// The messages of a TLS handshake in order, a letter for each in Zeek's
+    /// way: `C` for a ClientHello, `I` for a change of keys. Those of the
+    /// server are lowercase.
+    case tlsHistory
     /// Leaf-certificate facts (TLS 1.3 and QUIC need a key log). The fingerprint is the
     /// SHA-1, colon-separated as Suricata renders it; `tlsCertJa4x` is FoxIO JA4X.
     case tlsCertSubject, tlsCertIssuer, tlsCertSerial, tlsCertFingerprint, tlsCertJa4x
@@ -29,6 +35,8 @@ public enum TransactionField: String, Sendable, Hashable, Codable {
     case sshHostKeyAlgorithm, sshHostKeyFingerprint, sshJa4ssh
     /// QUIC CYU client fingerprint (derived from version + transport parameters).
     case quicCyu
+    /// Connection IDs as hex: the one that the client first sent to, its own, and that of the server.
+    case quicInitialID, quicClientID, quicServerID
     /// Mail & FTP metadata (`STARTTLS`, credentials/identities, passive data endpoints).
     case mailFrom, mailTo, mailHelo
     case ftpUser, ftpCommand, ftpFilename, ftpDataEndpoint, ftpControlUID
@@ -59,12 +67,42 @@ public enum TransactionField: String, Sendable, Hashable, Codable {
     private var ordinal: UInt8 { unsafeBitCast(self, to: UInt8.self) }
 }
 
+/// The header and question of a DNS exchange as numbers, from the query and
+/// its response.
+public struct DNSHeader: Codable, Sendable, Equatable {
+    public var id: UInt16
+    public var opcode: UInt8
+    /// Those of the first question. `nil` without one.
+    public var queryType: UInt16?, queryClass: UInt16?
+    /// `nil` without a response.
+    public var responseCode: UInt16?
+    public var isAuthoritative = false, isTruncated = false
+    public var isRecursionDesired = false, isRecursionAvailable = false
+    /// The three bits after those, the last two of which are AD and CD.
+    public var reserved: UInt8 = 0
+    /// The records in all sections of the response.
+    public var recordCount = 0
+
+    public init(
+        id: UInt16, opcode: UInt8 = 0, queryType: UInt16? = nil, queryClass: UInt16? = nil,
+        responseCode: UInt16? = nil, isAuthoritative: Bool = false, isTruncated: Bool = false,
+        isRecursionDesired: Bool = false, isRecursionAvailable: Bool = false, reserved: UInt8 = 0, recordCount: Int = 0
+    ) {
+        (self.id, self.opcode, self.queryType, self.queryClass) = (id, opcode, queryType, queryClass)
+        (self.responseCode, self.isAuthoritative, self.isTruncated) = (responseCode, isAuthoritative, isTruncated)
+        (self.isRecursionDesired, self.isRecursionAvailable) = (isRecursionDesired, isRecursionAvailable)
+        (self.reserved, self.recordCount) = (reserved, recordCount)
+    }
+}
+
 /// One structured DNS answer record, carried on a `dns` transaction.
 public struct DNSAnswer: Codable, Sendable, Equatable {
     public let name: String
     public let typeName: String
     public let rdata: String
     public let ttl: UInt32
+    /// The content as sent, for types that `rdata` has only the size of.
+    public var bytes: [UInt8] = []
 
     public init(name: String, typeName: String, rdata: String, ttl: UInt32) {
         self.name = name
@@ -101,6 +139,22 @@ public struct CertificateInfo: Codable, Sendable, Equatable {
     public let isCA: Bool?
     /// Issuer == subject — self-signed or a root.
     public let isSelfIssued: Bool
+    /// What else the certificate says, if it was read from one.
+    public var extras: Extras?
+
+    /// Facts that only some logs have.
+    public struct Extras: Codable, Sendable, Equatable {
+        /// The names as RFC 2253 writes them: last part first, without spaces.
+        public var subject = "", issuer = ""
+        /// `rsa`, `dsa`, `ecdsa` or another name of a kind of key.
+        public var keyType: String?
+        /// The public exponent of an RSA key, and the curve of an elliptic key.
+        public var exponent: String?, curve: String?
+        public var uris: [String] = [], emails: [String] = [], addresses: [String] = []
+        public var pathLength: Int?
+
+        public init() {}
+    }
 
     public init(
         subject: String,
@@ -213,6 +267,9 @@ public struct Transaction: Codable, Sendable {
     /// Structured DNS answers, for `dns` events with a response. Excluded
     /// from Codable like the fields above.
     public var dnsAnswers: [DNSAnswer] = []
+
+    /// The numbers of a `dns` event. Excluded from Codable too.
+    public var dnsHeader: DNSHeader?
 
     /// Files carried by this transaction (HTTP request/response bodies),
     /// hashed and type-sniffed by the file carver. Excluded from Codable.

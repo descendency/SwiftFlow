@@ -97,7 +97,7 @@ struct TrackingRobustnessTests {
         #expect(stream(sink) == [">0123456789", ">more"])
         #expect(sink.flows.count == 1)
         #expect(sink.flows.first?.originatorBytes == 14)
-        #expect(sink.flows.first?.state == .established)
+        #expect(sink.flows.first?.state == .closedByResponder)
     }
 
     @Test("Traffic after a forged RST keeps its originator")

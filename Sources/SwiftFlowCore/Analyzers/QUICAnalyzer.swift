@@ -395,6 +395,9 @@ public struct QUICConnectionTracker: Sendable {
         /// The connection ID the Initial keys derive from. A Retry makes the
         /// client start over with one chosen by the server.
         var clientDCID: Data
+        /// The first of those, and what each side called itself at first.
+        let firstID: Data, clientID: Data
+        var serverID: Data?
         var start: Duration
         /// When the server's `handshakeTimeout` began: at `start`, and again
         /// after a Retry or a part of its handshake, such as a
@@ -494,6 +497,7 @@ public struct QUICConnectionTracker: Sendable {
                 Self.absorbClientSample(sample, into: &state, at: now)
             } else if sample.sourceEndpoint == state.server {
                 state.bytesIn += sample.bytes
+                if state.serverID == nil { state.serverID = sample.message.sourceConnectionIDBytes }
                 Self.absorbServerSample(sample, into: &state, at: now)
             }
             return Self.completeIfReady(&state, at: now)
@@ -663,6 +667,8 @@ public struct QUICConnectionTracker: Sendable {
             version: msg.version,
             versionName: msg.versionName,
             clientDCID: msg.destinationConnectionIDBytes,
+            firstID: msg.destinationConnectionIDBytes,
+            clientID: msg.sourceConnectionIDBytes,
             start: now,
             waitingSince: now,
             lastSeen: now,
@@ -815,11 +821,17 @@ public struct QUICConnectionTracker: Sendable {
         return makeTransaction(state)
     }
 
+    private static func hex(_ id: Data) -> [UInt8] {
+        id.flatMap { byte in [byte >> 4, byte & 15].map { $0 < 10 ? 0x30 + $0 : 0x57 + $0 } }
+    }
+
     private static func makeTransaction(_ state: FlowState) -> Transaction? {
         guard let client = state.clientHello else { return nil }
         var buffers: [TransactionField: [UInt8]] = [
-            .tlsVersion: Array(state.versionName.utf8)
+            .tlsVersion: Array(state.versionName.utf8), .quicInitialID: hex(state.firstID),
+            .quicClientID: hex(state.clientID),
         ]
+        if let id = state.serverID { buffers[.quicServerID] = hex(id) }
         if let sni = client.serverName {
             buffers[.tlsSni] = Array(sni.utf8)
         }

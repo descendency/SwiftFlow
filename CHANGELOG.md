@@ -11,6 +11,24 @@ before 1.0, a minor version can change the API.
   an FTP transfer, were cut into two flows, and lost the records in between.
   `FlowTable.Configuration.establishedTimeout` and `TCPReassembler.Configuration.establishedTimeout`
   set it.
+- **Breaking:** `ConnState` has four more cases, with Zeek's meaning: `S2` and `S3` for a connection
+  that only one side closed, which was `S1`, and `SHR` and `RSTRH` for one of which only the
+  responder's packets were captured.
+- The history of a connection starts with `^` if its first packet was a SYN-ACK, and a UDP packet
+  without content is `D` too, as in Zeek.
+- A TLS handshake is reported once both sides have changed keys, not when the server has sent its
+  certificate. Its time and latency are as before.
+
+### Added
+- `Transaction.dnsHeader` with the numbers of a DNS exchange: ID, flags, operation, class and codes.
+  `DNSAnswer.bytes` has the content of records that `rdata` only has the size of.
+- `CertificateInfo.extras`: names as in RFC 2253, kind of key, exponent, curve, other alternative
+  names and path length.
+- The fields `tlsHistory`, `httpVersion`, `quicInitialID`, `quicClientID` and `quicServerID`.
+
+### Fixed
+- The acknowledgment of the last FIN is part of the connection. Packet and byte counts left it out,
+  so most closed connections had one packet too few. The duration still ends with the last FIN.
 
 ## 0.20.0
 

@@ -20,7 +20,7 @@ struct TLSAnalyzerTests {
     }
 
     @Test("A ClientHello/ServerHello handshake yields one ok event with SNI")
-    func handshake() {
+    func handshake() throws {
         let events = run([
             (.data(.clientToServer, Data(TLSFixture.clientHello(serverName: "example.com"))), 0),
             (
@@ -30,7 +30,7 @@ struct TLSAnalyzerTests {
                 0.03
             ),
         ])
-        #expect(events.count == 1)
+        try #require(events.count == 1)
         let event = events[0]
         #expect(event.type == "tls")
         #expect(event.status == .ok)
@@ -41,7 +41,7 @@ struct TLSAnalyzerTests {
     }
 
     @Test("The negotiated cipher and version are read from the ServerHello")
-    func cipherAndVersion() {
+    func cipherAndVersion() throws {
         // TLS 1.2: the analyzer waits past the ServerHello for a certificate
         // message; the ChangeCipherSpec says none is coming.
         let events = run([
@@ -54,8 +54,9 @@ struct TLSAnalyzerTests {
                             + TLSFixture.changeCipherSpecRecord())),
                 0.01
             ),
+            (.data(.clientToServer, Data(TLSFixture.changeCipherSpecRecord())), 0.02),
         ])
-        #expect(events.count == 1)
+        try #require(events.count == 1)
         #expect(events[0].response == "TLS 1.2, TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256")
     }
 
@@ -68,9 +69,11 @@ struct TLSAnalyzerTests {
             (.data(.clientToServer, Data(TLSFixture.clientHello(serverName: "test.swiftpacket.example"))), 0),
             (.data(.serverToClient, Data(serverFlight)), 0.01),
             (.data(.clientToServer, Data(TLSFixture.changeCipherSpecRecord())), 0.05),
+            (.data(.serverToClient, Data(TLSFixture.changeCipherSpecRecord())), 0.06),
         ])
-        #expect(events.count == 1)
+        try #require(events.count == 1)
         #expect(events[0].status == .ok)
+        #expect(events[0].bufferText(.tlsHistory) == "CsxIi")
         #expect(events[0].latency == .milliseconds(10))
         let leaf = try #require(events[0].certificates.first)
         #expect(leaf.subject.contains("test.swiftpacket.example"))
@@ -84,7 +87,7 @@ struct TLSAnalyzerTests {
     }
 
     @Test("A certificate that the client rejects makes the handshake fail")
-    func rejectedCertificate() {
+    func rejectedCertificate() throws {
         let hello = Data(TLSFixture.clientHello(serverName: "a.example"))
         let flight = Data(
             TLSFixture.serverHello(cipher: 0xC02F, negotiatedVersion: 0x0303)
@@ -138,13 +141,13 @@ struct TLSAnalyzerTests {
         events += analyzer.handle(.data(.serverToClient, flight), at: .zero)
         events += analyzer.handle(.closed(.finished), at: .zero)
         let transaction = try #require(events.first)
-        #expect(events.count == 1)
+        try #require(events.count == 1)
         #expect(transaction.bufferText(.tlsSni) == "example.com")
         #expect(transaction.certificates.isEmpty)
     }
 
     @Test("A TLS 1.2 handshake with only a ServerHello settles at close")
-    func settlesAtClose() {
+    func settlesAtClose() throws {
         let events = run([
             (.data(.clientToServer, Data(TLSFixture.clientHello(serverName: "late.example"))), 0),
             (
@@ -155,13 +158,13 @@ struct TLSAnalyzerTests {
             ),
             (.closed(.finished), 1),
         ])
-        #expect(events.count == 1)
+        try #require(events.count == 1)
         #expect(events[0].status == .ok)
         #expect(events[0].query == "late.example")
     }
 
     @Test("The handshake event carries JA3, JA3S, and version fields")
-    func fingerprintFields() {
+    func fingerprintFields() throws {
         let events = run([
             (.data(.clientToServer, Data(TLSFixture.clientHello(serverName: "example.com"))), 0),
             (
@@ -171,7 +174,7 @@ struct TLSAnalyzerTests {
                 0.03
             ),
         ])
-        #expect(events.count == 1)
+        try #require(events.count == 1)
         let event = events[0]
         // JA3/JA3S are 32-hex-digit MD5s; exact values depend on the
         // fixture's offered lists, so shape-check them.
@@ -189,23 +192,23 @@ struct TLSAnalyzerTests {
     }
 
     @Test("A fatal alert is reported as an error")
-    func alert() {
+    func alert() throws {
         let events = run([
             (.data(.clientToServer, Data(TLSFixture.clientHello(serverName: "example.com"))), 0),
             (.data(.serverToClient, Data(TLSFixture.alertRecord())), 0.01),
         ])
-        #expect(events.count == 1)
+        try #require(events.count == 1)
         #expect(events[0].status == .error)
         #expect(events[0].query == "example.com")
     }
 
     @Test("A ClientHello with no ServerHello is unanswered at close")
-    func incompleteHandshake() {
+    func incompleteHandshake() throws {
         let events = run([
             (.data(.clientToServer, Data(TLSFixture.clientHello(serverName: "example.com"))), 0),
             (.closed(.timedOut), 5),
         ])
-        #expect(events.count == 1)
+        try #require(events.count == 1)
         #expect(events[0].status == .unanswered)
         #expect(events[0].query == "example.com")
         #expect(events[0].bufferText(.tlsSni) == "example.com")
@@ -213,7 +216,7 @@ struct TLSAnalyzerTests {
     }
 
     @Test("A ClientHello split across two data events still parses")
-    func splitClientHello() {
+    func splitClientHello() throws {
         let hello = TLSFixture.clientHello(serverName: "split.example")
         let mid = hello.count / 2
         let events = run([
@@ -221,7 +224,7 @@ struct TLSAnalyzerTests {
             (.data(.clientToServer, Data(hello[mid...])), 0),
             (.data(.serverToClient, Data(TLSFixture.serverHello())), 0.02),
         ])
-        #expect(events.count == 1)
+        try #require(events.count == 1)
         #expect(events[0].query == "split.example")
     }
 

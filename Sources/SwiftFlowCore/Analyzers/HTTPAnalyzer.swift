@@ -827,7 +827,7 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         _ message: CompletedHTTPMessage,
         at now: Duration
     ) -> Transaction? {
-        guard case let .response(_, status, reason) = message.head.kind else { return nil }
+        guard case let .response(version, status, reason) = message.head.kind else { return nil }
         // Interim 1xx responses (100 Continue, 102 Processing, 103 Early
         // Hints) precede the final response for the same request; do not pop
         // the pending request queue. (101 Switching Protocols terminates the
@@ -857,7 +857,7 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         details.add(responseHeaders: message.head.headers)
         guard let request = answered else {
             var buffers: [TransactionField: [UInt8]] = [
-                .httpStatus: Array("\(status)".utf8)
+                .httpStatus: Array("\(status)".utf8), .httpVersion: Array(version.utf8),
             ]
             if !responseAnomalies.isEmpty {
                 buffers[.httpAnomalies] = Array(responseAnomalies.joined(separator: ",").utf8)
@@ -884,6 +884,7 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
 
         var buffers = buffers(for: request)
         buffers[.httpStatus] = Array("\(status)".utf8)
+        buffers[.httpVersion] = Array(version.utf8)
         if !responseAnomalies.isEmpty {
             var merged = request.anomalies
             for label in responseAnomalies where !merged.contains(label) {
