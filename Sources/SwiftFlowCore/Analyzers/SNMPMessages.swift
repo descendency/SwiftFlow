@@ -41,20 +41,18 @@ extension ProtocolMessage {
         guard let pdu else {
             role = snmp.security?.isReportable == true ? .request : toTrapPort ? .report : .reply
             text = "encrypted"
-            set(.snmpOperation, "encrypted")
+            if role != .reply { set(.snmpOperation, "encrypted") }
             facts.add("kind", "encrypted")
             return
         }
 
         let names = pdu.bindings.map(\.name)
-        set(.snmpOperation, pdu.kind.name)
-        set(.snmpObject, names.first)
         details.add("object", names)
         for binding in pdu.bindings {
             switch (binding.name, binding.value) {
             case (Self.description, .octets(let bytes)):
                 let text = String(decoding: bytes, as: UTF8.self)
-                set(.snmpDescription, text)
+                if pdu.kind == .response, pdu.errorStatus == 0 { set(.snmpDescription, text) }
                 facts.add("description", text)
             case (Self.uptime, .ticks(let ticks)): facts.add("uptime", number: ticks)
             case (_, .noSuchObject): details.add("exception", "noSuchObject")
@@ -92,6 +90,10 @@ extension ProtocolMessage {
             // These two are how a client learns the engine and its clock.
             isError = counter != "usmStatsUnknownEngineIDs" && counter != "usmStatsNotInTimeWindows"
         }
+        // What was asked says more than what answered.
+        guard role != .reply else { return }
+        set(.snmpOperation, pdu.kind.name)
+        set(.snmpObject, names.first)
     }
 
     /// The name of what happened, after noting it.

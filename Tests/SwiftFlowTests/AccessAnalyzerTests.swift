@@ -285,7 +285,9 @@ struct AccessAnalyzerTests {
                 "GetNextRequest 1.3.6.1.2.1.1.3.0 = - (unanswered)",
             ])
         #expect(all.map { $0.bufferText(.snmpCommunity) } == ["<hidden>", "public", "public", "public"])
-        #expect(all[0].bufferText(.snmpDescription) == "Router")
+        #expect(all[0].bufferText(.snmpDescription) == "Router" && all[1].bufferText(.snmpDescription) == nil)
+        #expect(all.map { $0.bufferText(.snmpOperation) } == ["GetRequest", "SetRequest", "SNMPv2-Trap", "GetNextRequest"])
+        #expect(all[0].bufferText(.snmpObject) == "1.3.6.1.2.1.1.1.0")
         let facts = all[0].facts
         #expect(facts.map { $0["community"] } == ["s3cret", "s3cret"])
         #expect(facts.map { $0["uptime"] } == [nil, "256"])
