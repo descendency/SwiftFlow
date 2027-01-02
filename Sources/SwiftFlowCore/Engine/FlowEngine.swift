@@ -168,6 +168,8 @@ public struct FlowEngine: Sendable {
         var kerberosTracker: KerberosUDPTracker
         var datagramTracker: DatagramTracker
         var ftpTracker: FTPDataChannelTracker?
+        /// The files that IRC clients send to each other.
+        var ircTracker: IRCDataTracker
         var exportReader: FlowExportReader?
         var analyzers: AnalyzerRegistry
         var summary = Summary()
@@ -181,6 +183,7 @@ public struct FlowEngine: Sendable {
             var analysis = ConnectionAnalysis()
             var flow: FlowReference?
             var isFTPData = false
+            var isIRCData = false
             /// The connection goes to a collector of flow records.
             var exports: FlowExportStream?
         }
@@ -220,6 +223,7 @@ public struct FlowEngine: Sendable {
                 ftp.fileOptions = analyzers.fileOptions
                 return FTPDataChannelTracker(configuration: ftp)
             }
+            self.ircTracker = IRCDataTracker(fileOptions: analyzers.fileOptions)
             self.exportReader = configuration.flowExports.map { FlowExportReader(configuration: $0) }
             self.analyzers = analyzers
             self.configuration = configuration
@@ -436,6 +440,10 @@ public struct FlowEngine: Sendable {
                 if connection.isFTPData {
                     uid = flows.uid(for: key, hash: hash, identifiedAs: "ftp-data")
                     connection.analysis = ConnectionAnalysis(analyzer: FTPDataAnalyzer(tls: analyzers.tlsAnalyzer(of: id)))
+                } else if ircTracker.isWaiting, ircTracker.open(id, uid: flows.uid(for: key, hash: hash), at: time.offset) {
+                    connection.isIRCData = true
+                    uid = flows.uid(for: key, hash: hash, identifiedAs: IRCDataTracker.service)
+                    connection.analysis = ConnectionAnalysis(analyzer: IRCDataAnalyzer(connection: id))
                 } else {
                     uid = flows.uid(for: key, hash: hash)
                     connection.analysis = analyzers.analysis(of: id)
@@ -474,6 +482,12 @@ public struct FlowEngine: Sendable {
             }
             if connections[slot].isFTPData {
                 followTransfer(slot, event, at: time, pendingClosedFlows: &pendingClosedFlows)
+            }
+            if connections[slot].isIRCData {
+                for transaction in ircTracker.observe(event, at: time.offset) {
+                    publishTransaction(
+                        transaction, of: connections[slot].flow, at: time, pendingClosedFlows: &pendingClosedFlows)
+                }
             }
             if connections[slot].exports != nil {
                 followExports(slot, id, streamEvent, at: time, pendingClosedFlows: &pendingClosedFlows)
@@ -578,6 +592,7 @@ public struct FlowEngine: Sendable {
                 transaction, of: flow, pendingClosedFlows: &pendingClosedFlows)
             summary.transactions += 1
             bus.publish(.transaction(stamped, time))
+            if stamped.type == "irc" { ircTracker.note(stamped, at: time.offset) }
             // The data connection may have closed before its command was answered.
             if stamped.type == "ftp", ftpTracker != nil {
                 for transfer in ftpTracker!.noteControlTransaction(stamped, at: time.offset) {

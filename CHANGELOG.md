@@ -3,6 +3,15 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## Unreleased
+
+### Added
+- MQTT 3.1, 3.1.1 and 5 (`mqtt`): each message is a transaction with the whole flow of its quality of service.
+- RFB (`rfb`): a session of VNC from its versions to its desktop, or to the refusal. The pixels are not read.
+- IRC (`irc`) and XMPP (`xmpp`), with STARTTLS. `AnalyzerRegistry.registerUpgrades(keyLog:)` has them too.
+- The files that IRC clients send to each other (DCC) are `irc-dcc-data` transactions with a file. With several
+  workers, `FlowEngine.runParallel` finds the offers on the ports 6665 to 6669.
+
 ## 0.21.0
 
 ### Changed
