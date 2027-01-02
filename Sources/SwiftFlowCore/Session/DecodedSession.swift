@@ -550,7 +550,8 @@ public struct DecodedSession {
             rst: tcp.rst,
             payload: ownedData(tcp.payload),
             truncatedBytes: truncatedPayloadBytes,
-            bytes: byteCount)
+            bytes: byteCount,
+            acknowledgment: tcp.acknowledgmentNumber)
     }
 
     // MARK: - Anomalies

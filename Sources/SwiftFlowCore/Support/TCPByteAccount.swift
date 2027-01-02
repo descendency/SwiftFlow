@@ -77,6 +77,13 @@ struct TCPByteAccount: Sendable {
         }
     }
 
+    /// Whether the other side acknowledged the FIN, or never acknowledges
+    /// anything that this can see.
+    var isFinishSettled: Bool {
+        guard let finish, let acknowledged else { return true }
+        return TCPSeq.gt(acknowledged, finish)
+    }
+
     /// Whether any segment with a sequence number arrived.
     var isUsed: Bool { start != nil }
 

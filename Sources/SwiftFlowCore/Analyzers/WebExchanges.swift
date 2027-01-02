@@ -70,19 +70,22 @@ struct WebExchanges: Sendable {
         /// Created with the first byte, since most requests have no body.
         private var hasher: FileHasher?
 
-        mutating func append(_ payload: Data, computesMD5: Bool) {
+        mutating func append(_ payload: Data, fileOptions: FileOptions) {
             guard !payload.isEmpty else { return }
             if inspected.count < WebExchanges.bodyInspectLimit {
                 inspected.append(
                     contentsOf: payload.prefix(
                         WebExchanges.bodyInspectLimit - inspected.count))
             }
-            if hasher == nil { hasher = FileHasher(computesMD5: computesMD5) }
+            if hasher == nil { hasher = FileHasher(fileOptions: fileOptions) }
             hasher?.update(payload)
         }
 
-        func file(from source: String, fromClient: Bool) -> FileObject? {
-            hasher?.finalize(source: source, fromClient: fromClient)
+        func file(from source: String, fromClient: Bool, isWhole: Bool) -> FileObject? {
+            guard !isWhole else { return hasher?.finalize(source: source, fromClient: fromClient) }
+            var hasher = hasher
+            hasher?.lose(0)
+            return hasher?.finalize(source: source, fromClient: fromClient)
         }
     }
 
@@ -94,7 +97,7 @@ struct WebExchanges: Sendable {
     private let transport: TransportProtocol
     private let client: FlowEndpoint
     private let server: FlowEndpoint
-    private let computesMD5: Bool
+    private let fileOptions: FileOptions
     private let maxConcurrentStreams = 1024
     private var streams: [UInt64: Exchange] = [:]
     /// The highest stream each side has opened, for HTTP/2. Its IDs only grow,
@@ -109,13 +112,13 @@ struct WebExchanges: Sendable {
 
     init(
         type: String, transport: TransportProtocol, client: FlowEndpoint, server: FlowEndpoint,
-        computesMD5: Bool
+        fileOptions: FileOptions
     ) {
         self.type = type
         self.transport = transport
         self.client = client
         self.server = server
-        self.computesMD5 = computesMD5
+        self.fileOptions = fileOptions
         isOrdered = transport == .tcp
     }
 
@@ -193,7 +196,8 @@ struct WebExchanges: Sendable {
                 state.statusCode = code
                 state.details.add(responseHeaders: headers)
                 if code == 200, state.details.has("upgrade", "websocket") {
-                    state.socket = WebSocketRecord(opening: makeTransaction(state, statusOverride: nil, at: now), at: now)
+                    state.socket = WebSocketRecord(
+                        opening: makeTransaction(state, statusOverride: nil, at: now), answer: headers, at: now)
                 }
             }
         } else {
@@ -217,13 +221,13 @@ struct WebExchanges: Sendable {
             state.bytesIn += bytes
             state.calls?[1].receive(payload)
             state.socket?.receive(payload, fromServer: true)
-            state.response.append(payload, computesMD5: computesMD5)
+            state.response.append(payload, fileOptions: fileOptions)
             if ends { state.serverEnded = true }
         } else {
             state.bytesOut += bytes
             state.calls?[0].receive(payload)
             state.socket?.receive(payload, fromServer: false)
-            state.request.append(payload, computesMD5: computesMD5)
+            state.request.append(payload, fileOptions: fileOptions)
             if ends { state.clientEnded = true }
         }
         var out: [Transaction] = []
@@ -346,8 +350,8 @@ struct WebExchanges: Sendable {
 
         // A body that did not reach its end has no meaningful hash.
         tx.files = [
-            state.clientEnded ? state.request.file(from: type.uppercased(), fromClient: true) : nil,
-            state.serverEnded ? state.response.file(from: type.uppercased(), fromClient: false) : nil,
+            state.request.file(from: type.uppercased(), fromClient: true, isWhole: state.clientEnded),
+            state.response.file(from: type.uppercased(), fromClient: false, isWhole: state.serverEnded),
         ].compactMap { $0 }
         return tx
     }

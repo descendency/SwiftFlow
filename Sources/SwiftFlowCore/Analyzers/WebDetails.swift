@@ -155,9 +155,31 @@ struct WebSocketRecord: Sendable {
     private var client = WebSocketSide(), server = WebSocketSide()
     private var bytesOut = 0, bytesIn = 0
 
-    init(opening: Transaction, at now: Duration) {
+    /// What the request and its `answer` say about the frames.
+    private var facts = ProtocolFacts()
+
+    init(opening: Transaction, answer: [HTTPHeader], at now: Duration) {
         self.opening = opening
         start = now
+        facts.add("host", opening.bufferText(.httpHost))
+        facts.add("uri", opening.bufferText(.httpUri))
+        facts.add("userAgent", opening.bufferText(.httpUserAgent))
+        func add(_ header: some StringProtocol, _ value: String, _ protocols: String, _ extensions: String) {
+            switch header.lowercased() {
+            case "sec-websocket-protocol": facts.add(protocols, Self.items(value))
+            case "sec-websocket-extensions": facts.add(extensions, Self.items(value))
+            default: break
+            }
+        }
+        for line in (opening.bufferText(.httpHeader) ?? "").split(whereSeparator: \.isNewline) {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            add(
+                line[..<colon], String(line[line.index(after: colon)...]), "clientProtocol", "clientExtension")
+        }
+        for header in answer { add(header.name, header.value, "protocol", "serverExtension") }
+    }
+    private static func items(_ list: String) -> [String] {
+        list.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
     }
 
     mutating func receive(_ bytes: Data, fromServer: Bool) {
@@ -196,6 +218,7 @@ struct WebSocketRecord: Sendable {
         return Transaction(
             type: "websocket", transport: opening.transport, client: opening.client, server: opening.server,
             start: start, latency: code == nil ? nil : max(.zero, now - start), status: status, query: path,
-            response: response, bytesOut: bytesOut, bytesIn: bytesIn, buffers: buffers, details: details)
+            response: response, bytesOut: bytesOut, bytesIn: bytesIn, buffers: buffers, details: details,
+            facts: [facts])
     }
 }

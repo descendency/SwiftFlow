@@ -68,21 +68,20 @@ extension ProtocolAnalyzer {
 /// ``TCPStreamEvent``s directly, so a pipeline only has to chain
 /// reassembler → registry.
 public struct AnalyzerRegistry: Sendable {
-    typealias Factory = @Sendable (TCPConnectionID) -> any ProtocolAnalyzer
+    typealias Factory = @Sendable (TCPConnectionID, FileOptions) -> any ProtocolAnalyzer
 
     /// Maximum bytes buffered per direction while attempting content-based
     /// dynamic protocol detection on an unregistered port.
     public let maxDPDBytes: Int
 
-    /// Whether carved files get an MD5 as well as a SHA-256. MD5 is the
-    /// larger part of the cost of hashing a file, so turn it off when nothing
-    /// needs it. ``FileObject/md5`` is then empty, and the Zeek and EVE
-    /// renderers leave the field unset.
+    /// What to do with the files that the analyzers find. MD5 is the larger
+    /// part of the cost of hashing a file, so turn it off when nothing needs
+    /// it. ``FileObject/md5`` and ``FileObject/sha1`` are then empty.
     ///
-    /// Applies to analyzers registered by type or with
-    /// ``registerTLS(keyLog:ports:)``. A custom factory passes its own choice
-    /// to the analyzers it creates.
-    public let computesMD5: Bool
+    /// The factories of ``register(ports:matches:factory:)`` make their own choice.
+    public var fileOptions: FileOptions
+    /// Whether files get an MD5 and a SHA-1 as well as a SHA-256.
+    public var computesMD5: Bool { fileOptions.computesMD5 }
 
     private var factories: [UInt16: Factory] = [:]
     /// Content detectors for dynamic protocol detection, in registration
@@ -115,8 +114,19 @@ public struct AnalyzerRegistry: Sendable {
     public private(set) var pendingConnectionCount = 0
 
     public init(maxDPDBytes: Int = 256, computesMD5: Bool = true) {
+        self.init(maxDPDBytes: maxDPDBytes, fileOptions: FileOptions(computesMD5: computesMD5))
+    }
+
+    public init(maxDPDBytes: Int = 256, fileOptions: FileOptions) {
         self.maxDPDBytes = max(16, maxDPDBytes)
-        self.computesMD5 = computesMD5
+        self.fileOptions = fileOptions
+    }
+
+    /// The same analyzers with other options for files.
+    func with(_ options: FileOptions) -> AnalyzerRegistry {
+        var copy = self
+        copy.fileOptions = options
+        return copy
     }
 
     /// Registers `type` for its default ports, or for `ports` if given.
@@ -128,10 +138,10 @@ public struct AnalyzerRegistry: Sendable {
         ports: [UInt16]? = nil
     ) {
         let make: Factory
-        if !computesMD5, let carver = A.self as? any FileCarvingAnalyzer.Type {
-            make = { carver.init(connection: $0, computesMD5: false) }
+        if let carver = A.self as? any FileCarvingAnalyzer.Type {
+            make = { carver.init(connection: $0, fileOptions: $1) }
         } else {
-            make = { A(connection: $0) }
+            make = { id, _ in A(connection: id) }
         }
         for port in ports ?? A.defaultPorts {
             factories[port] = make
@@ -147,10 +157,8 @@ public struct AnalyzerRegistry: Sendable {
         ports: [UInt16]? = nil,
         contents: AnalyzerRegistry? = nil
     ) {
-        let computesMD5 = computesMD5
         let make: Factory = {
-            TLSConnectionAnalyzer(
-                connection: $0, keyLog: keyLog, computesMD5: computesMD5, contents: contents)
+            TLSConnectionAnalyzer(connection: $0, keyLog: keyLog, fileOptions: $1, contents: contents?.with($1))
         }
         for port in ports ?? TLSConnectionAnalyzer.defaultPorts {
             factories[port] = make
@@ -166,19 +174,18 @@ public struct AnalyzerRegistry: Sendable {
     }
 
     mutating func registerUpgrades(keyLog: SSLKeyLog?, serviceKeys: ServiceKeys) {
-        let computesMD5 = computesMD5
-        add(SMTPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, computesMD5: computesMD5) }
-        add(IMAPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, computesMD5: computesMD5) }
-        add(POP3ConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, computesMD5: computesMD5) }
-        add(FTPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
-        add(LDAPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, serviceKeys: serviceKeys) }
-        add(MySQLConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, computesMD5: computesMD5) }
-        add(PostgreSQLConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
+        add(SMTPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, fileOptions: $1) }
+        add(IMAPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, fileOptions: $1) }
+        add(POP3ConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, fileOptions: $1) }
+        add(FTPConnectionAnalyzer.self) { id, _ in .init(connection: id, keyLog: keyLog) }
+        add(LDAPConnectionAnalyzer.self) { id, _ in .init(connection: id, keyLog: keyLog, serviceKeys: serviceKeys) }
+        add(MySQLConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, fileOptions: $1) }
+        add(PostgreSQLConnectionAnalyzer.self) { id, _ in .init(connection: id, keyLog: keyLog) }
     }
 
     /// Registers a protocol whose analyzers `make` creates.
     mutating func add<A: ProtocolAnalyzer>(
-        _ type: A.Type, _ make: @escaping @Sendable (TCPConnectionID) -> A
+        _ type: A.Type, _ make: @escaping @Sendable (TCPConnectionID, FileOptions) -> A
     ) {
         for port in A.defaultPorts { factories[port] = make }
         detect(A.self, make)
@@ -186,11 +193,8 @@ public struct AnalyzerRegistry: Sendable {
 
     /// Every analyzer of a protocol that can be inside TLS, on its own ports
     /// and on those that it has for TLS.
-    static let everything = inside(computesMD5: true)
-    static let everythingWithoutMD5 = inside(computesMD5: false)
-
-    private static func inside(computesMD5: Bool) -> AnalyzerRegistry {
-        var registry = AnalyzerRegistry(computesMD5: computesMD5)
+    static let everything: AnalyzerRegistry = {
+        var registry = AnalyzerRegistry()
         func add<A: ProtocolAnalyzer>(_ type: A.Type, _ ports: UInt16...) {
             registry.register(type, ports: A.defaultPorts + ports)
         }
@@ -212,19 +216,19 @@ public struct AnalyzerRegistry: Sendable {
         add(SSHConnectionAnalyzer.self)
         add(KerberosConnectionAnalyzer.self)
         return registry
-    }
+    }()
 
     /// The analysis of the content of a TLS connection. `negotiated` is its
     /// ALPN protocol.
     func analysis(of id: TCPConnectionID, negotiated: String?) -> ConnectionAnalysis {
         let analyzer: (any ProtocolAnalyzer)? =
             switch negotiated {
-            case "h2": HTTP2ConnectionAnalyzer(connection: id, computesMD5: computesMD5)
+            case "h2": HTTP2ConnectionAnalyzer(connection: id, fileOptions: fileOptions)
             case "http/1.1", "http/1.0":
-                HTTPConnectionAnalyzer(connection: id, computesMD5: computesMD5)
+                HTTPConnectionAnalyzer(connection: id, fileOptions: fileOptions)
             case "dot": DNSTCPConnectionAnalyzer(connection: id)
-            case "imap": IMAPConnectionAnalyzer(connection: id, computesMD5: computesMD5)
-            case "pop3": POP3ConnectionAnalyzer(connection: id, computesMD5: computesMD5)
+            case "imap": IMAPConnectionAnalyzer(connection: id, fileOptions: fileOptions)
+            case "pop3": POP3ConnectionAnalyzer(connection: id, fileOptions: fileOptions)
             case "ftp": FTPConnectionAnalyzer(connection: id)
             case "postgresql": PostgreSQLConnectionAnalyzer(connection: id)
             case "sip/2": SIPConnectionAnalyzer(connection: id)
@@ -241,9 +245,9 @@ public struct AnalyzerRegistry: Sendable {
         factory: @escaping @Sendable (TCPConnectionID) -> any ProtocolAnalyzer
     ) {
         for port in ports {
-            factories[port] = factory
+            factories[port] = { id, _ in factory(id) }
         }
-        detectors.append(Detector(type: nil, matches: matches, claims: { _ in false }, make: factory))
+        detectors.append(Detector(type: nil, matches: matches, claims: { _ in false }, make: { id, _ in factory(id) }))
     }
 
     /// The set of ports currently claimed by some analyzer.
@@ -288,7 +292,7 @@ public struct AnalyzerRegistry: Sendable {
     /// The analysis of a connection that just opened.
     func analysis(of id: TCPConnectionID) -> ConnectionAnalysis {
         if let factory = factories[id.server.port] {
-            return ConnectionAnalysis(analyzer: factory(id), isUnproven: true)
+            return ConnectionAnalysis(analyzer: factory(id, fileOptions), isUnproven: true)
         }
         // Decide by content across the opening bytes.
         return ConnectionAnalysis(probe: detectors.isEmpty ? nil : .init())
@@ -297,7 +301,7 @@ public struct AnalyzerRegistry: Sendable {
     /// The registered TLS analyzer, with its key log.
     func tlsAnalyzer(of id: TCPConnectionID) -> TLSConnectionAnalyzer? {
         let hello = Data([0x16, 3, 1, 0, 1, 1])
-        return detectors.lazy.filter { $0.claims(hello) }.compactMap { $0.make(id) as? TLSConnectionAnalyzer }.first
+        return detectors.lazy.filter { $0.claims(hello) }.compactMap { $0.make(id, fileOptions) as? TLSConnectionAnalyzer }.first
     }
 
     /// Feeds one event to a connection's analysis.
@@ -311,7 +315,7 @@ public struct AnalyzerRegistry: Sendable {
                 !type(of: analyzer).claims(data),
                 let make = detectors.first(where: { $0.claims(data) })?.make
             {
-                analysis.analyzer = make(id)
+                analysis.analyzer = make(id, fileOptions)
             }
         }
         guard analysis.probe != nil else {
@@ -328,7 +332,7 @@ public struct AnalyzerRegistry: Sendable {
         // delivery once matched.
         let sample = analysis.probe!.add(data, direction, at: now, limit: maxDPDBytes)
         if let make = detectors.first(where: { $0.matches(sample) })?.make {
-            var analyzer = make(id)
+            var analyzer = make(id, fileOptions)
             var emitted: [Transaction] = []
             for (bufferedEvent, at) in analysis.probe!.events {
                 emitted += analyzer.handle(bufferedEvent, at: at)

@@ -138,7 +138,8 @@ public struct SyslogConnectionAnalyzer: ProtocolAnalyzer {
                     Transaction(
                         type: message.type, transport: .tcp, client: place.source, server: place.destination,
                         start: now, latency: nil, status: .ok, query: message.text, response: nil,
-                        bytesOut: count, bytesIn: 0, buffers: message.fields, details: message.details))
+                        bytesOut: count, bytesIn: 0, buffers: message.fields, details: message.details,
+                        facts: [message.facts]))
             }
         }
         return out
@@ -200,10 +201,14 @@ public struct ModbusConnectionAnalyzer: ProtocolAnalyzer {
         message.set(.modbusUnit, String(modbus.unitID))
         let body = modbus.body(isRequest: isRequest)
         message.details = ProtocolDetails(modbus, body)
+        message.facts.add("transaction", number: modbus.transactionID)
+        message.facts.add("unit", number: modbus.unitID)
+        message.facts.add("function", number: modbus.functionCode)
         if isRequest {
             message.text = "\(function) unit \(modbus.unitID)"
         } else if case .exception(let exception)? = body {
             message.text = exception.description
+            message.facts.add("exception", number: exception.rawValue)
             message.isError = true
         } else {
             message.text = "OK"

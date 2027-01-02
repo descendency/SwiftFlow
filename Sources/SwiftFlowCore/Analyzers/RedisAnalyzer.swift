@@ -1,16 +1,28 @@
 import Foundation
 import SwiftPacketCore
 
-/// Per-connection Redis RESP2 / RESP3 analyzer (port 6379) with FIFO pipelined
+/// Per-connection Redis RESP2 / RESP3 analyzer (port 6379, or by content) with FIFO pipelined
 /// command/reply correlation.
 public struct RESPConnectionAnalyzer: ProtocolAnalyzer {
     public static let defaultPorts: [UInt16] = [6379]
+
+    /// A command as an array of strings: `*2`, `$3`, `GET`, and so on.
+    public static func matchesContent(_ data: Data) -> Bool {
+        let start = [UInt8](data.prefix(24))
+        guard start.first == UInt8(ascii: "*") else { return false }
+        func digits(from index: Int) -> Int { start[index...].prefix { (0x30...0x39).contains($0) }.count }
+        let count = digits(from: 1)
+        guard count > 0, count < 8, start.dropFirst(1 + count).starts(with: [0x0D, 0x0A, 0x24]) else { return false }
+        let length = digits(from: count + 4)
+        return length > 0 && start.dropFirst(count + 4 + length).first == 0x0D
+    }
 
     private struct PendingCommand: Sendable {
         enum Kind: Sendable { case other, reset, subscription(String) }
 
         let kind: Kind
         let summary: String
+        let facts: ProtocolFacts
         let start: Duration
         let bytesOut: Int
     }
@@ -62,7 +74,7 @@ public struct RESPConnectionAnalyzer: ProtocolAnalyzer {
                     pending.append(
                         PendingCommand(
                             kind: noteCommand(value.arguments), summary: Self.summary(of: value),
-                            start: now, bytesOut: value.bytes))
+                            facts: Self.facts(of: value), start: now, bytesOut: value.bytes))
                 }
             }
             return []
@@ -202,7 +214,8 @@ public struct RESPConnectionAnalyzer: ProtocolAnalyzer {
                 response: nil,
                 bytesOut: cmd.bytesOut,
                 bytesIn: 0,
-                buffers: [.dbQuery: Array(cmd.summary.utf8)])
+                buffers: [.dbQuery: Array(cmd.summary.utf8)],
+                facts: [cmd.facts])
         }
     }
 
@@ -213,6 +226,8 @@ public struct RESPConnectionAnalyzer: ProtocolAnalyzer {
         if let command { buffers[.dbQuery] = Array(command.summary.utf8) }
         if reply.isError { buffers[.dbError] = Array(reply.text.utf8) }
         let start = command?.start ?? now
+        var facts = command?.facts ?? ProtocolFacts()
+        facts.add("reply", reply.text)
         return Transaction(
             type: "redis",
             transport: .tcp,
@@ -226,12 +241,21 @@ public struct RESPConnectionAnalyzer: ProtocolAnalyzer {
             bytesOut: command?.bytesOut ?? 0,
             bytesIn: reply.bytes,
             buffers: buffers,
-            details: Self.details(of: reply))
+            details: Self.details(of: reply),
+            facts: [facts])
     }
     private static func details(of reply: RESPReader.Value) -> ProtocolDetails {
         var details = ProtocolDetails()
         details.add("type", reply.kindNames)
         return details
+    }
+
+    /// The name of the command and its first arguments.
+    private static func facts(of value: RESPReader.Value) -> ProtocolFacts {
+        var facts = ProtocolFacts()
+        guard !value.arguments.isEmpty else { return facts }
+        facts.add("argument", Array(redacted(value.arguments).prefix(8)))
+        return facts
     }
 
     private static func summary(of value: RESPReader.Value) -> String {

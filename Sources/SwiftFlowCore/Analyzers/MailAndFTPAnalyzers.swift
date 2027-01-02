@@ -66,6 +66,8 @@ public struct SMTPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
         let bytesOut: Int
         let envelope: Envelope
         var details = ProtocolDetails()
+        /// The header of a message.
+        var facts = ProtocolFacts()
         var files: [FileObject] = []
     }
 
@@ -84,7 +86,7 @@ public struct SMTPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
     private var greetingSeen = false
     private var inDataBody = false
     private var message: MailCapture?
-    private let computesMD5: Bool
+    private let fileOptions: FileOptions
     private var later = ProtocolDetails()
     /// Part of the message is missing, which may include its end.
     private var bodyEndMayBeLost = false
@@ -103,17 +105,17 @@ public struct SMTPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
     public init(connection: TCPConnectionID) { self.init(connection: connection, keyLog: nil) }
 
     public init(connection: TCPConnectionID, keyLog: SSLKeyLog?) {
-        self.init(connection: connection, keyLog: keyLog, computesMD5: true)
+        self.init(connection: connection, keyLog: keyLog, fileOptions: true)
     }
 
-    init(connection: TCPConnectionID, computesMD5: Bool) {
-        self.init(connection: connection, keyLog: nil, computesMD5: computesMD5)
+    init(connection: TCPConnectionID, fileOptions: FileOptions) {
+        self.init(connection: connection, keyLog: nil, fileOptions: fileOptions)
     }
 
-    init(connection: TCPConnectionID, keyLog: SSLKeyLog?, computesMD5: Bool) {
+    init(connection: TCPConnectionID, keyLog: SSLKeyLog?, fileOptions: FileOptions) {
         self.id = connection
         self.keyLog = keyLog
-        self.computesMD5 = computesMD5
+        self.fileOptions = fileOptions
     }
 
     public var connectionDetails: ProtocolDetails {
@@ -206,7 +208,7 @@ public struct SMTPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
                     finishMessage { $0(&command) }
                     pending.append(command)
                 } else {
-                    if message == nil { message = MailCapture(computesMD5: computesMD5) }
+                    if message == nil { message = MailCapture(fileOptions: fileOptions) }
                     message?.append(line: line)
                 }
                 continue
@@ -220,7 +222,7 @@ public struct SMTPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
                 } else if content == .message {
                     possibleContent = nil
                     inDataBody = true
-                    message = MailCapture(computesMD5: computesMD5)
+                    message = MailCapture(fileOptions: fileOptions)
                     message?.lose()
                     continue
                 } else {
@@ -253,7 +255,7 @@ public struct SMTPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
                 let words = arg.split(separator: " ")
                 chunkBytesRemaining = words.first.flatMap { Int($0) }.map { max(0, $0) } ?? 0
                 isLastChunk = words.dropFirst().first?.uppercased() == "LAST"
-                if message == nil { message = MailCapture(computesMD5: computesMD5) }
+                if message == nil { message = MailCapture(fileOptions: fileOptions) }
             default:
                 break
             }
@@ -282,6 +284,7 @@ public struct SMTPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
         apply {
             $0.files = content.files
             $0.details.add(content.details)
+            $0.facts = content.facts
         }
     }
 
@@ -383,7 +386,7 @@ public struct SMTPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
             response: response,
             bytesOut: cmd.bytesOut,
             bytesIn: bytesIn,
-            buffers: buffers, details: cmd.details, files: cmd.files)
+            buffers: buffers, details: cmd.details, files: cmd.files, facts: cmd.facts.isEmpty ? [] : [cmd.facts])
     }
 
     private static func extractAddress(from arg: String) -> String? {
@@ -429,9 +432,9 @@ public struct IMAPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
         /// last call of ``take()``.
         private var finished: [(MailCapture, isWhole: Bool)] = []
         private var lines: [Data] = []
-        let computesMD5: Bool
+        let fileOptions: FileOptions
 
-        init(computesMD5: Bool) { self.computesMD5 = computesMD5 }
+        init(fileOptions: FileOptions) { self.fileOptions = fileOptions }
 
         mutating func take() -> (messages: [(MailCapture, isWhole: Bool)], lines: [Data]) {
             guard !finished.isEmpty || !lines.isEmpty else { return ([], []) }
@@ -448,7 +451,7 @@ public struct IMAPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
                 .trimmingCharacters(in: CharacterSet(charactersIn: " ~(")) 
             isWhole = end.hasSuffix("BODY[]") || end.hasSuffix(" RFC822") || end.hasSuffix("(RFC822") || isAppending
             let isHeader = end.contains("BODY[HEADER") && end.hasSuffix("]") || end.hasSuffix("RFC822.HEADER")
-            message = isWhole || isHeader ? MailCapture(computesMD5: computesMD5) : nil
+            message = isWhole || isHeader ? MailCapture(fileOptions: fileOptions) : nil
         }
 
         /// The other side answered the command instead of asking for the
@@ -540,18 +543,18 @@ public struct IMAPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
     public init(connection: TCPConnectionID) { self.init(connection: connection, keyLog: nil) }
 
     public init(connection: TCPConnectionID, keyLog: SSLKeyLog?) {
-        self.init(connection: connection, keyLog: keyLog, computesMD5: true)
+        self.init(connection: connection, keyLog: keyLog, fileOptions: true)
     }
 
-    init(connection: TCPConnectionID, computesMD5: Bool) {
-        self.init(connection: connection, keyLog: nil, computesMD5: computesMD5)
+    init(connection: TCPConnectionID, fileOptions: FileOptions) {
+        self.init(connection: connection, keyLog: nil, fileOptions: fileOptions)
     }
 
-    init(connection: TCPConnectionID, keyLog: SSLKeyLog?, computesMD5: Bool) {
+    init(connection: TCPConnectionID, keyLog: SSLKeyLog?, fileOptions: FileOptions) {
         self.id = connection
         self.keyLog = keyLog
-        clientLiteral = LiteralState(computesMD5: computesMD5)
-        serverLiteral = LiteralState(computesMD5: computesMD5)
+        clientLiteral = LiteralState(fileOptions: fileOptions)
+        serverLiteral = LiteralState(fileOptions: fileOptions)
     }
 
     public var connectionDetails: ProtocolDetails {
@@ -772,7 +775,7 @@ public struct POP3ConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
     private var clientBuffer = ByteQueue()
     private var serverBuffer = ByteQueue()
     private var greetingSeen = false
-    private let computesMD5: Bool
+    private let fileOptions: FileOptions
     private var longReply: LongReply?
     private var inMultilineResponse: Bool { longReply != nil }
     /// Part of a multi-line response is missing, which may include its end.
@@ -790,17 +793,17 @@ public struct POP3ConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
     public init(connection: TCPConnectionID) { self.init(connection: connection, keyLog: nil) }
 
     public init(connection: TCPConnectionID, keyLog: SSLKeyLog?) {
-        self.init(connection: connection, keyLog: keyLog, computesMD5: true)
+        self.init(connection: connection, keyLog: keyLog, fileOptions: true)
     }
 
-    init(connection: TCPConnectionID, computesMD5: Bool) {
-        self.init(connection: connection, keyLog: nil, computesMD5: computesMD5)
+    init(connection: TCPConnectionID, fileOptions: FileOptions) {
+        self.init(connection: connection, keyLog: nil, fileOptions: fileOptions)
     }
 
-    init(connection: TCPConnectionID, keyLog: SSLKeyLog?, computesMD5: Bool) {
+    init(connection: TCPConnectionID, keyLog: SSLKeyLog?, fileOptions: FileOptions) {
         self.id = connection
         self.keyLog = keyLog
-        self.computesMD5 = computesMD5
+        self.fileOptions = fileOptions
     }
 
     mutating func read(
@@ -895,7 +898,7 @@ public struct POP3ConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
                     details: ProtocolDetails())
                 reply.details.add("code", bracketedCode(text))
                 if isLong {
-                    if cmd.verb == "RETR" || cmd.verb == "TOP" { reply.message = MailCapture(computesMD5: computesMD5) }
+                    if cmd.verb == "RETR" || cmd.verb == "TOP" { reply.message = MailCapture(fileOptions: fileOptions) }
                     longReply = reply
                 } else {
                     out.append(transaction(reply, ok ? .ok : .error))
@@ -1136,7 +1139,7 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
                 out.append(
                     makeTransaction(
                         cmd: cmd, code: code, text: text,
-                        dataEndpoint: ep, bytesIn: consumed + (first?.bytes ?? 0), first: first?.code, at: now))
+                        dataEndpoint: ep, bytesIn: consumed + (first?.bytes ?? 0), first: first, at: now))
 
                 if cmd.requestsTLS && code == 234 {
                     upgradedTLS = .takingOver(
@@ -1177,6 +1180,7 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
 
     /// The endpoint in the argument of `EPRT`, such as `|2|2001:db8::1|5282|`
     /// (RFC 2428 §2).
+    private static let guests: Set<String> = ["anonymous", "ftp", "ftpuser", "guest"]
     private static func extendedEndpoint(_ argument: String) -> String? {
         guard let delimiter = argument.first else { return nil }
         let fields = argument.split(separator: delimiter, omittingEmptySubsequences: false)
@@ -1188,7 +1192,7 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
 
     private func makeTransaction(
         cmd: PendingCommand, code: Int?, text: String?, dataEndpoint: String?,
-        bytesIn: Int, first: Int?, at now: Duration
+        bytesIn: Int, first: PreliminaryReply?, at now: Duration
     ) -> Transaction {
         var buffers: [TransactionField: [UInt8]] = [
             .ftpCommand: Array(cmd.verb.utf8)
@@ -1201,7 +1205,15 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
             buffers[.ftpDataEndpoint] = Array(dataEndpoint.utf8)
         }
         var details = ProtocolDetails()
-        details.add("preliminary", first.map(String.init))
+        details.add("preliminary", first.map { String($0.code) })
+        var facts = ProtocolFacts()
+        facts.add("command", cmd.verb)
+        // Without an account, people give any text or their address.
+        let isGuest = currentUser.map { Self.guests.contains($0.lowercased()) } ?? false
+        if cmd.verb != "PASS" || isGuest { facts.add("argument", cmd.argument) }
+        facts.add("code", number: code)
+        facts.add("reply", text)
+        facts.add("preliminaryReply", first?.text)
         let query = redactedCommand(cmd.verb, cmd.argument)
         let response: String? = code.map { c in
             let t = text ?? ""
@@ -1222,7 +1234,8 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
             bytesOut: cmd.bytesOut,
             bytesIn: bytesIn,
             buffers: buffers,
-            details: details)
+            details: details,
+            facts: [facts])
     }
 }
 
@@ -1241,18 +1254,18 @@ public struct FTPDataChannelTracker: Sendable {
     public struct Configuration: Sendable {
         public var expectationTimeout: Duration
         public var maxExpectedChannels: Int
-        /// Whether transferred files get an MD5 as well as a SHA-256. When
-        /// off, ``FileObject/md5`` is empty.
-        public var computesMD5: Bool
+        /// What to do with the files. ``FlowEngine`` takes this from its
+        /// ``AnalyzerRegistry``.
+        public var fileOptions: FileOptions
 
         public init(
             expectationTimeout: Duration = .seconds(60),
             maxExpectedChannels: Int = 4096,
-            computesMD5: Bool = true
+            fileOptions: FileOptions = FileOptions()
         ) {
             self.expectationTimeout = expectationTimeout
             self.maxExpectedChannels = max(1, maxExpectedChannels)
-            self.computesMD5 = computesMD5
+            self.fileOptions = fileOptions
         }
     }
 
@@ -1404,7 +1417,7 @@ public struct FTPDataChannelTracker: Sendable {
                 filename: exp.filename,
                 isUpload: exp.isUpload,
                 start: now,
-                hasher: FileHasher(computesMD5: configuration.computesMD5),
+                hasher: FileHasher(fileOptions: configuration.fileOptions),
                 isClaimed: exp.filename != nil,
                 uid: uid)
             return []
@@ -1414,8 +1427,11 @@ public struct FTPDataChannelTracker: Sendable {
             active[id]?.receive(data, from: direction)
             return []
 
-        case .gap(let id, _, _):
-            if !active.isEmpty { active[id]?.isBroken = true }
+        case .gap(let id, _, let count):
+            if !active.isEmpty {
+                active[id]?.isBroken = true
+                active[id]?.hasher.lose(count)
+            }
             return []
 
         case .closed(let id, _):
@@ -1459,7 +1475,7 @@ public struct FTPDataChannelTracker: Sendable {
     }
 
     private func finalize(_ transfer: ActiveTransfer, at now: Duration) -> Transaction {
-        var file = transfer.isBroken || transfer.isSealed ? nil : transfer.hasher.finalize(
+        var file = transfer.isSealed ? nil : transfer.hasher.finalize(
             source: "FTP-DATA",
             // A server that connects by itself is the client of its connection.
             fromClient: transfer.bytesOut > 0)

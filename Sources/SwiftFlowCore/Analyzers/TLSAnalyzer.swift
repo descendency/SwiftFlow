@@ -168,7 +168,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     public static func claims(_ data: Data) -> Bool { matchesContent(data) }
 
     /// Applies to the files in decrypted HTTP.
-    private let computesMD5: Bool
+    private let fileOptions: FileOptions
     private let id: TCPConnectionID
     private let keyLog: SSLKeyLog?
     private var clientParser = TLSDirectionParser()
@@ -244,22 +244,21 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         self.init(connection: connection, keyLog: nil)
     }
 
-    init(connection: TCPConnectionID, computesMD5: Bool) {
-        self.init(connection: connection, keyLog: nil, computesMD5: computesMD5)
+    init(connection: TCPConnectionID, fileOptions: FileOptions) {
+        self.init(connection: connection, keyLog: nil, fileOptions: fileOptions)
     }
 
     /// Creates a TLS analyzer with optional offline decryption secrets.
-    /// `computesMD5` applies to files in decrypted HTTP; see
-    /// ``AnalyzerRegistry/computesMD5``.
+    /// `fileOptions` applies to files in decrypted HTTP.
     /// `contents` analyzes what is inside, and defaults to every protocol of
     /// this library.
     public init(
-        connection: TCPConnectionID, keyLog: SSLKeyLog?, computesMD5: Bool = true,
+        connection: TCPConnectionID, keyLog: SSLKeyLog?, fileOptions: FileOptions = FileOptions(),
         contents: AnalyzerRegistry? = nil
     ) {
         self.id = connection
         self.keyLog = keyLog
-        self.computesMD5 = computesMD5
+        self.fileOptions = fileOptions
         self.contents = contents
     }
 
@@ -338,6 +337,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
 
         case .closed(let reason):
             var out: [Transaction] = []
+            outline.stop()
             clientVerdict.finish()
             clientOpener?.fail()
             serverOpener?.fail()
@@ -533,7 +533,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             inner = inner ?? ConnectionAnalysis()
             return []
         }
-        let contents = contents ?? (computesMD5 ? .everything : .everythingWithoutMD5)
+        let contents = contents ?? .everything.with(fileOptions)
         if inner == nil {
             guard case .data = event else { return [] }
             inner = contents.analysis(of: id, negotiated: serverHello?.alpnProtocol ?? hiddenProtocol)
@@ -632,7 +632,8 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             // its answer.
             let awaitsClient =
                 !certificates.isEmpty && !serverMovedOn && server.negotiatedVersion < 0x0304
-            guard !awaitsSecrets, !awaitsClient || clientVerdict.isDecided else { return [] }
+            guard !awaitsSecrets, !awaitsClient || clientVerdict.isDecided, outline.isDone || clientVerdict.isRejection
+            else { return [] }
             emitted = true
             clientParser.release()
             serverParser.release()
@@ -686,6 +687,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             bytesIn: serverBytes,
             buffers: buffers
         )
+        event.buffers[.tlsHistory] = Array(outline.history.utf8)
         event.details = details
         reported = event.details
         event.noteCertificates(certificates)
@@ -712,6 +714,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         if let ja4 = clientHello?.ja4 {
             buffers[.tlsJa4] = Array(ja4.utf8)
         }
+        buffers[.tlsHistory] = Array(outline.history.utf8)
         return Transaction(
             type: "tls",
             transport: .tcp,
@@ -771,6 +774,7 @@ extension CertificateInfo {
             isSelfIssued: certificate.isSelfIssued,
             ja4x: certificate.ja4x
         )
+        extras = Extras(certificate)
     }
 }
 

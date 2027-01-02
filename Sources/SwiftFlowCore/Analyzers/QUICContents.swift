@@ -41,14 +41,14 @@ struct QUICContents: Sendable {
     /// Streams of DNS questions to collect at once.
     private static let maxQuestions = 1024
 
-    init(keyLog: SSLKeyLog, client: FlowEndpoint, server: FlowEndpoint, computesMD5: Bool) {
+    init(keyLog: SSLKeyLog, client: FlowEndpoint, server: FlowEndpoint, fileOptions: FileOptions) {
         self.keyLog = keyLog
         self.client = client
         self.server = server
         connection = QUICConnection(keyLog: keyLog)
         exchanges = WebExchanges(
             type: "http3", transport: .udp, client: client, server: server,
-            computesMD5: computesMD5)
+            fileOptions: fileOptions)
     }
 
     /// Whether the rest of the handshake is still to come, and will be

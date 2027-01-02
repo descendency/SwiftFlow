@@ -21,7 +21,9 @@ struct InfrastructureAnalyzerTests {
         ip.replaceSubrange(10..<12, with: be(Int(PcapFixture.internetChecksum16(ip))))
         return [2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 8, 0] + ip + udp
     }
-    private func run(_ frames: [[UInt8]], every seconds: Double = 1, workers: Int = 0) async throws -> ([Transaction], [SwiftFlowCore.Flow]) {
+    private func run(
+        _ frames: [[UInt8]], every seconds: Double = 1, workers: Int = 0, minor: Bool = false
+    ) async throws -> ([Transaction], [SwiftFlowCore.Flow]) {
         final class Box: @unchecked Sendable {
             var transactions: [Transaction] = []
             var flows: [SwiftFlowCore.Flow] = []
@@ -35,7 +37,7 @@ struct InfrastructureAnalyzerTests {
             default: break
             }
         }
-        let engine = FlowEngine(analyzers: AnalyzerRegistry(), configuration: .init(packetEvents: false))
+        let engine = FlowEngine(analyzers: AnalyzerRegistry(), configuration: .init(packetEvents: false, minorTransactions: minor))
         let source = replay(frames, every: seconds)
         _ = workers == 0
             ? try await engine.run(source, bus: bus) : try await engine.runParallel(source, bus: bus, workers: workers)
@@ -77,10 +79,30 @@ struct InfrastructureAnalyzerTests {
         #expect(flows.map(\.service) == ["sip"])
     }
 
-    private func dhcp(_ op: UInt8, _ kind: UInt8?, _ address: [UInt8] = [0, 0, 0, 0], _ id: UInt8 = 7) -> [UInt8] {
+    @Test("The facts of SIP are of each message, and an ACK is a minor transaction")
+    func sipFacts() async throws {
+        func answer(_ first: String) -> [UInt8] {
+            frame(sip(first, "1 INVITE"), 5060, 5060, from: [10, 0, 0, 9], to: [10, 0, 0, 2])
+        }
+        let frames = [
+            frame(sip("INVITE sip:bob@x.test SIP/2.0", "1 INVITE", "Subject: Hi\r\n"), 5060, 5060),
+            answer("SIP/2.0 180 Ringing"), answer("SIP/2.0 200 OK"),
+            frame(sip("ACK sip:bob@x.test SIP/2.0", "1 ACK"), 5060, 5060),
+        ]
+        let (transactions, _) = try await run(frames, minor: true)
+        #expect(transactions.filter(\.isMinor).map { $0.fact("method") } == ["ACK"])
+        let call = try #require(transactions.first { !$0.isMinor })
+        #expect(call.facts.map(\.isFromClient) == [true, false, false])
+        #expect(call.facts.map { $0["code"] } == [nil, "180", "200"])
+        #expect(call.facts.map(\.time) == [.seconds(0), .seconds(1), .seconds(2)])
+        #expect(call.fact("subject") == "Hi" && call.fact("callID") == "c1")
+        #expect(try await run(frames).0.count == 1)
+    }
+
+    private func dhcp(_ op: UInt8, _ kind: UInt8?, _ address: [UInt8] = [0, 0, 0, 0], _ id: UInt8 = 7, wants: UInt8? = nil) -> [UInt8] {
         var bytes: [UInt8] = [op, 1, 6, 0, 0, 0, 0, id] + [UInt8](repeating: 0, count: 8) + address
         bytes += [UInt8](repeating: 0, count: 8) + [2, 0, 0x5E, 0, 0, 0xA] + [UInt8](repeating: 0, count: 202)
-        return bytes + [99, 130, 83, 99] + (kind.map { [53, 1, $0] } ?? []) + [12, 2, 0x70, 0x63, 255]
+        return bytes + [99, 130, 83, 99] + (kind.map { [53, 1, $0] } ?? []) + (wants.map { [50, 4, 10, 0, 0, $0] } ?? []) + [12, 2, 0x70, 0x63, 255]
     }
 
     @Test("DHCP is paired by its number, because a broadcast has other addresses", arguments: [0, 4])
@@ -102,9 +124,24 @@ struct InfrastructureAnalyzerTests {
                 "RELEASE 02:00:5e:00:00:0a = - ok",
             ])
         #expect(transactions.first?.bufferText(.dhcpHostName) == "pc")
+        #expect(transactions.first?.facts.last?["address"] == "10.0.0.50")
+        #expect(transactions.first?.facts.last?["source"] == "10.0.0.1")
+        #expect(transactions.last?.fact("transaction") == "8")
         #expect(transactions.first?.bufferText(.dhcpAddress) == "10.0.0.50")
         #expect(transactions.first?.server.address.description == "255.255.255.255")
         #expect(flows.filter { $0.service == nil }.count == 1)
+    }
+
+    @Test("After a refusal, DHCP asks for another address under the same number")
+    func dhcpRefusal() async throws {
+        let server: [UInt8] = [10, 0, 0, 1]
+        func ask(_ address: UInt8) -> [UInt8] { frame(dhcp(1, 3, wants: address), 68, 67) }
+        let (transactions, _) = try await run([
+            ask(50), frame(dhcp(2, 6), 67, 68, from: server, to: [10, 0, 0, 2]), ask(51),
+            frame(dhcp(2, 5, [10, 0, 0, 51]), 67, 68, from: server, to: [10, 0, 0, 2]),
+        ])
+        #expect(transactions.map(\.status) == [.error, .ok])
+        #expect(transactions.last?.fact("requestedAddress") == "10.0.0.51")
     }
 
     private func ntp(_ first: UInt8, _ stratum: UInt8, _ source: [UInt8], origin: UInt8, sent: UInt8) -> [UInt8] {
@@ -142,6 +179,10 @@ struct InfrastructureAnalyzerTests {
                 "symmetric-active v4 = stratum 3 10.0.0.3 ok", "control READVAR = 8 bytes ok",
                 "symmetric-active v4 = - unanswered",
             ])
+        // The message of a peer that answers is a question too, and is there once.
+        #expect(transactions.map { $0.facts.count } == [1, 2, 2, 1, 3, 1])
+        #expect(transactions[1].facts.map { $0["mode"] } == ["3", "4"])
+        #expect(transactions[4].facts.map { $0["hasMore"] } == ["F", "T", "F"])
     }
 
     @Test("CoAP knows copies, late answers and notifications")
@@ -265,6 +306,8 @@ struct InfrastructureAnalyzerTests {
                 "WRITE_SINGLE_REGISTER unit 9 = ILLEGAL_DATA_ADDRESS error", "READ_HOLDING_REGISTERS unit 9 = OK ok",
                 "FUNCTION_100 unit 9 = OK ok", "READ_HOLDING_REGISTERS unit 9 = - unanswered",
             ])
+        #expect(transactions[0].facts.map { $0["function"] } == ["6", "134"])
+        #expect(transactions[0].fact("exception") == "2")
     }
 
     private func bgp(_ type: UInt8, _ body: [UInt8]) -> [UInt8] {

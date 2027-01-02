@@ -19,6 +19,8 @@ public struct DNSMessageView: Sendable {
     public let answers: [DNSAnswer]
     /// Flags, EDNS options and the types of the other records.
     public var details = ProtocolDetails()
+    /// The header and the first question.
+    public var header: DNSHeader?
 
     public init(
         transactionID: UInt16,
@@ -80,13 +82,15 @@ extension DNSMessageView {
         if dns.isResponse {
             responseSummary = "\(DNSNames.responseCode(dns.extendedResponseCode)), \(dns.answers.count) answer(s)"
             isError = dns.extendedResponseCode != 0
-            answers = dns.answers.map {
-                DNSAnswer(
-                    name: $0.name.isEmpty ? "." : $0.name,
-                    typeName: DNSNames.type($0.type),
-                    rdata: $0.rdataDescription,
-                    ttl: $0.ttl
+            answers = dns.answers.map { record in
+                var answer = DNSAnswer(
+                    name: record.name.isEmpty ? "." : record.name,
+                    typeName: DNSNames.type(record.type),
+                    rdata: record.rdataDescription,
+                    ttl: record.ttl
                 )
+                if answer.rdata == "\(record.rdata.count) bytes" { answer.bytes = [UInt8](record.rdata) }
+                return answer
             }
         }
         self.init(
@@ -99,6 +103,14 @@ extension DNSMessageView {
             answers: answers
         )
         details = ProtocolDetails(dns: dns)
+        let question = dns.questions.first
+        header = DNSHeader(
+            id: self.transactionID, opcode: dns.opcode, queryType: question?.type,
+            queryClass: question?.recordClass, responseCode: dns.isResponse ? UInt16(dns.extendedResponseCode) : nil,
+            isAuthoritative: dns.isResponse && dns.authoritativeAnswer, isTruncated: dns.truncated,
+            isRecursionDesired: dns.recursionDesired, isRecursionAvailable: dns.isResponse && dns.recursionAvailable,
+            reserved: (dns.authenticData ? 2 : 0) | (dns.checkingDisabled ? 1 : 0),
+            recordCount: dns.answers.count + dns.authorities.count + dns.additionals.count)
     }
 }
 
@@ -251,6 +263,7 @@ public struct DNSTransactionTracker: Sendable {
         let queryName: String?
         let uid: String?
         let details: ProtocolDetails
+        let header: DNSHeader?
         var bytesOut: Int
         /// When the query was first sent or, once answered, the last answer.
         var requestTime: Duration
@@ -340,6 +353,7 @@ public struct DNSTransactionTracker: Sendable {
                 queryName: sample.message.queryName,
                 uid: sample.uid,
                 details: sample.message.details,
+                header: sample.message.header,
                 bytesOut: sample.bytes,
                 requestTime: now),
             for: newKey)
@@ -460,11 +474,17 @@ public struct DNSTransactionTracker: Sendable {
             details: request.details.adding(response.message.details)
         )
         event.dnsAnswers = response.message.answers
+        var header = response.message.header
+        if let query = request.header, query.queryType != nil {
+            header?.queryType = query.queryType
+            header?.queryClass = query.queryClass
+        }
+        event.dnsHeader = header
         return event
     }
 
     private func unansweredEvent(request: Pending) -> Transaction {
-        Transaction(
+        var event = Transaction(
             type: "dns",
             transport: request.transport,
             client: request.client,
@@ -480,6 +500,8 @@ public struct DNSTransactionTracker: Sendable {
             buffers: queryBuffer(request.queryName),
             details: request.details
         )
+        event.dnsHeader = request.header
+        return event
     }
 
     private func unmatchedEvent(
@@ -508,6 +530,7 @@ public struct DNSTransactionTracker: Sendable {
             details: response.message.details
         )
         event.dnsAnswers = response.message.answers
+        event.dnsHeader = response.message.header
         return event
     }
 }

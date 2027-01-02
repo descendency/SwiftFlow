@@ -6,8 +6,12 @@ import Foundation
 public enum ConnState: String, Sendable, Codable, Hashable, CaseIterable {
     /// Connection attempt seen, no reply (or a UDP flow with no response).
     case attempted = "S0"
-    /// Established, not cleanly closed (or close seen in one direction only).
+    /// Established, not closed.
     case established = "S1"
+    /// Established; only the originator closed its side.
+    case closedByOriginator = "S2"
+    /// Established; only the responder closed its side.
+    case closedByResponder = "S3"
     /// Normal establishment and termination (or a UDP flow with a reply).
     case finished = "SF"
     /// Connection attempt rejected (SYN answered by RST).
@@ -21,6 +25,10 @@ public enum ConnState: String, Sendable, Codable, Hashable, CaseIterable {
     /// Originator sent a SYN and later a FIN, but the responder never
     /// answered with a SYN-ACK ("half-open" close).
     case halfOpenClose = "SH"
+    /// The responder sent a SYN-ACK and later a FIN, and the originator nothing.
+    case halfOpenCloseByResponder = "SHR"
+    /// The responder sent a SYN-ACK and then a RST, and the originator nothing.
+    case resetWithoutOriginator = "RSTRH"
     /// No handshake seen — midstream traffic.
     case other = "OTH"
 }

@@ -49,7 +49,9 @@ struct HTTPRobustnessTests {
             .client(get("/b")), .server(ok("b")), .client(get("/c")), .server(ok("c")), .close,
         ])
         #expect(summary(events) == ["GET /a = 200 a", "GET /b = 200 b", "GET /c = 200 c"])
-        #expect(events[0].files.isEmpty)  // part is missing, so no hash
+        // Part is missing, so no hash.
+        #expect(events[0].files.map(\.sha256) == [""] && events[0].files[0].md5.isEmpty)
+        #expect(events[0].files[0].totalBytes == 100 && events[0].files[0].missingBytes == 15)
         #expect(events[0].bufferText(.httpResponseBody) == String(repeating: "x", count: 40))
         #expect(events[1].files.count == 1)
     }
@@ -107,7 +109,9 @@ struct HTTPRobustnessTests {
         ])
         #expect(summary(events) == ["GET /big = 200 OK", "POST /up = -"])
         #expect(events[0].bytesIn > 5)
-        #expect(events[0].files.isEmpty)
+        #expect(events[0].files.map(\.sha256) == [""])
+        #expect(events[0].files[0].totalBytes == 1000 && events[0].files[0].missingBytes == 995)
+        #expect(events[1].files.map(\.missingBytes) == [7])
         #expect(events[1].status == .unanswered)
     }
 

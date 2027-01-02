@@ -3,6 +3,52 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## 0.21.0
+
+### Changed
+- A TCP connection in which both sides have sent something stays open for 5 silent minutes, as in
+  Zeek, and no longer ends after one. Long transfers over lossy links, and the control connection of
+  an FTP transfer, were cut into two flows, and lost the records in between.
+  `FlowTable.Configuration.establishedTimeout` and `TCPReassembler.Configuration.establishedTimeout`
+  set it.
+- **Breaking:** `ConnState` has four more cases, with Zeek's meaning: `S2` and `S3` for a connection
+  that only one side closed, which was `S1`, and `SHR` and `RSTRH` for one of which only the
+  responder's packets were captured.
+- The history of a connection starts with `^` if its first packet was a SYN-ACK, and a UDP packet
+  without content is `D` too, as in Zeek.
+- A TLS handshake is reported once both sides have changed keys, not when the server has sent its
+  certificate. Its time and latency are as before.
+- **Breaking:** the analyzers of files take `fileOptions:` in place of `computesMD5:`.
+  `AnalyzerRegistry(computesMD5:)` still works.
+- A body of HTTP or a transfer of FTP with a gap, or cut off by the end of the connection, is
+  reported as a file with `missingBytes` and without hashes. Before, it was not reported.
+- A DHCP request for another address, after the server refused the first, is a transaction of its own.
+  Before, it was lost.
+
+### Added
+- `Transaction.dnsHeader` with the numbers of a DNS exchange: ID, flags, operation, class and codes.
+  `DNSAnswer.bytes` has the content of records that `rdata` only has the size of.
+- `CertificateInfo.extras`: names as in RFC 2253, kind of key, exponent, curve, other alternative
+  names and path length.
+- `FileObject.sha1`. `AnalyzerRegistry.computesMD5` turns it off together with MD5.
+- `FileStore` saves files to a folder as they pass, with limits for each file and for all of them.
+  `FileObject` has `saved`, `start` and `duration`.
+- `Transaction.facts`: the values of the protocol by name, such as the headers of a mail, the options of
+  DHCP or the numbers of an NTP packet. They cover SMTP, FTP, SMB, SIP, DHCP, NTP, Modbus, syslog,
+  WebSocket, Kerberos, LDAP, MySQL, PostgreSQL and Redis.
+- `FlowEngine.Configuration.minorTransactions` reports messages that have no answer and end something,
+  such as the ACK of SIP, the unbind of LDAP or the quit of MySQL. `Transaction.isMinor` marks them.
+- Redis is recognized on every port. LDAP is read on port 3268, the global catalog, too.
+- `CertificateInfo.Extras.md5` and `byteCount`.
+- The fields `tlsHistory`, `httpVersion`, `quicInitialID`, `quicClientID` and `quicServerID`.
+
+### Fixed
+- The acknowledgment of the last FIN is part of the connection. Packet and byte counts left it out,
+  so most closed connections had one packet too few. The duration still ends with the last FIN.
+- Bytes that the receiver acknowledged, but that the capture missed, are a gap at once. Before, all
+  that followed waited for the end of the connection or for a full buffer, and records were lost.
+- A Redis password with spaces, typed in quotes, is hidden completely. Its second word was shown.
+
 ## 0.20.0
 
 ### Changed

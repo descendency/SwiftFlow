@@ -163,7 +163,8 @@ public struct KerberosConnectionAnalyzer: ProtocolAnalyzer {
             bytesIn: bytesIn,
             uid: uid,
             buffers: buffers,
-            details: ProtocolDetails(request, response))
+            details: ProtocolDetails(request, response),
+            facts: [ProtocolFacts(request, response)])
     }
 
     private static func typeLabel(_ type: KerberosMessageType) -> String {
@@ -330,6 +331,46 @@ public struct KerberosUDPTracker: Sendable {
         let all = pending.values.filter { !$0.isAnswered }.sorted { $0.start < $1.start }
         pending.removeAll()
         return all.map { unanswered($0, at: now) }
+    }
+}
+
+extension ProtocolFacts {
+    fileprivate init(_ request: KerberosMessage?, _ response: KerberosMessage?) {
+        self.init()
+        switch request?.messageType ?? response?.messageType {
+        case .asReq?, .asRep?: add("type", "AS")
+        case .tgsReq?, .tgsRep?: add("type", "TGS")
+        case .apReq?, .apRep?: add("type", "AP")
+        default: break
+        }
+        switch request?.contents {
+        case .request(let request):
+            add("client", request.client?.description)
+            add("realm", request.realm)
+            add("service", request.service?.description)
+            add("until", request.until)
+            add("isForwardable", flag: request.options.contains(.forwardable))
+            add("isRenewable", flag: request.options.contains(.renewable))
+        case .application(let request):
+            add("realm", request.ticket.realm)
+            add("service", request.ticket.service.description)
+            add("cipher", number: request.ticket.encrypted.encryptionType)
+        default: break
+        }
+        switch response?.contents {
+        case .reply(let reply):
+            add("answeredClient", reply.client.description)
+            add("answeredRealm", reply.realm)
+            add("answeredService", reply.ticket.service.description)
+            add("cipher", number: reply.ticket.encrypted.encryptionType)
+        case .failure(let failure):
+            add("answeredClient", failure.client?.description)
+            add("answeredRealm", failure.realm)
+            add("answeredService", failure.service.description)
+            add("error", number: failure.code)
+            add("errorText", failure.text)
+        default: break
+        }
     }
 }
 

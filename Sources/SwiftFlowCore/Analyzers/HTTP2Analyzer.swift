@@ -221,15 +221,14 @@ public struct HTTP2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     private var exchanges: WebExchanges
 
     public init(connection: TCPConnectionID) {
-        self.init(connection: connection, computesMD5: true)
+        self.init(connection: connection, fileOptions: true)
     }
 
-    /// Creates an analyzer that computes files' MD5 only if `computesMD5`; see
-    /// ``AnalyzerRegistry/computesMD5``.
-    public init(connection: TCPConnectionID, computesMD5: Bool) {
+    /// Creates an analyzer that treats files as `fileOptions` says.
+    public init(connection: TCPConnectionID, fileOptions: FileOptions) {
         exchanges = WebExchanges(
             type: "http2", transport: .tcp, client: connection.client, server: connection.server,
-            computesMD5: computesMD5)
+            fileOptions: fileOptions)
     }
 
     public mutating func handle(

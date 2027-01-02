@@ -53,6 +53,9 @@ public struct FlowEngine: Sendable {
         /// `TCPStreamTap` for previews). Off by default — stream data can
         /// dwarf every other event type.
         public var streamEvents: Bool
+        /// Also report messages that nothing answers and that only end or
+        /// confirm something: see ``Transaction/isMinor``.
+        public var minorTransactions: Bool
 
         public init(
             reassembler: TCPReassembler.Configuration = .init(),
@@ -68,7 +71,8 @@ public struct FlowEngine: Sendable {
             packetEvents: Bool = true,
             weirdDetection: Bool = false,
             activeFlowInterval: Duration? = nil,
-            streamEvents: Bool = false
+            streamEvents: Bool = false,
+            minorTransactions: Bool = false
         ) {
             self.reassembler = reassembler
             self.flowTable = flowTable
@@ -84,6 +88,7 @@ public struct FlowEngine: Sendable {
             self.weirdDetection = weirdDetection
             self.activeFlowInterval = activeFlowInterval
             self.streamEvents = streamEvents
+            self.minorTransactions = minorTransactions
         }
     }
 
@@ -153,6 +158,8 @@ public struct FlowEngine: Sendable {
     struct RunState: @unchecked Sendable {
         var session: DecodedSession
         var clock = CaptureClock()
+        /// The same for the files that analyzers read.
+        let files = FileClock()
         var flows: FlowTable
         var reassembler: TCPReassembler
         var dnsTracker: DNSTransactionTracker
@@ -197,18 +204,20 @@ public struct FlowEngine: Sendable {
                 decoders.tcpSniffers.removeAll { $0.name == "tls" && $0.layerType == .tls }
             }
             self.session = DecodedSession(registry: decoders)
+            var analyzers = analyzers
+            analyzers.fileOptions.clock = files
             self.flows = FlowTable(configuration: configuration.flowTable)
             self.reassembler = TCPReassembler(configuration: configuration.reassembler)
             self.dnsTracker = DNSTransactionTracker(configuration: configuration.dns)
             var quic = configuration.quic
-            quic.computesMD5 = analyzers.computesMD5
+            quic.fileOptions = analyzers.fileOptions
             self.quicTracker = QUICConnectionTracker(configuration: quic)
             self.dtlsTracker = DTLSConnectionTracker(configuration: configuration.dtls)
             self.kerberosTracker = KerberosUDPTracker(configuration: configuration.kerberos)
             self.datagramTracker = DatagramTracker(configuration: configuration.datagrams)
             self.ftpTracker = configuration.ftpData.map {
                 var ftp = $0
-                ftp.computesMD5 = ftp.computesMD5 && analyzers.computesMD5
+                ftp.fileOptions = analyzers.fileOptions
                 return FTPDataChannelTracker(configuration: ftp)
             }
             self.exportReader = configuration.flowExports.map { FlowExportReader(configuration: $0) }
@@ -220,6 +229,7 @@ public struct FlowEngine: Sendable {
         mutating func processDecodedPacket(timestampNanoseconds: Int64) {
             summary.packets += 1
             let time = clock.note(nanoseconds: timestampNanoseconds)
+            files.now = time.offset
 
             // Flow accounting first, so the UID exists before any transaction
             // or weird on this packet is stamped. Closed flows are held until
@@ -563,6 +573,7 @@ public struct FlowEngine: Sendable {
             at time: CaptureTime,
             pendingClosedFlows: inout ClosedFlows
         ) {
+            if transaction.isMinor, !configuration.minorTransactions { return }
             let stamped = stampAndNote(
                 transaction, of: flow, pendingClosedFlows: &pendingClosedFlows)
             summary.transactions += 1

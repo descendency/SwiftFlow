@@ -21,6 +21,9 @@ public struct TCPReassembler: Sendable {
     public struct Configuration: Sendable {
         /// Close a connection with no packets for this long.
         public var idleTimeout: Duration
+        /// The same once both sides have sent something and neither has ended
+        /// the connection. `nil` means five times `idleTimeout`.
+        public var establishedTimeout: Duration?
         /// Per-direction cap on out-of-order bytes before the earliest gap is
         /// abandoned (bounds memory against capture loss).
         public var maxBufferedBytesPerStream: Int
@@ -41,6 +44,7 @@ public struct TCPReassembler: Sendable {
 
         public init(
             idleTimeout: Duration = .seconds(60),
+            establishedTimeout: Duration? = nil,
             maxBufferedBytesPerStream: Int = 1 << 20,
             maxActiveConnections: Int = 100_000,
             sweepInterval: Duration = .seconds(1),
@@ -48,6 +52,7 @@ public struct TCPReassembler: Sendable {
             overlapPolicy: TCPOverlapPolicy = .firstWins
         ) {
             self.idleTimeout = idleTimeout
+            self.establishedTimeout = establishedTimeout
             self.maxBufferedBytesPerStream = maxBufferedBytesPerStream
             self.maxActiveConnections = max(1, maxActiveConnections)
             self.sweepInterval = sweepInterval
@@ -63,6 +68,8 @@ public struct TCPReassembler: Sendable {
         var serverStream = TCPStream()
         var sequence = TCPSequenceTracker()
         var lastActivity: Date
+        /// Who has sent something, and whether anybody ended the connection.
+        var clientSent = false, serverSent = false, isEnding = false
 
         /// Delivers whatever is still held behind gaps, then ends the
         /// connection.
@@ -119,11 +126,12 @@ public struct TCPReassembler: Sendable {
     }
 
     private let configuration: Configuration
-    private var connections = LRUMap<FlowKey, Connection>()
+    private var connections = IdleMap<FlowKey, Connection>()
     private var recentlyClosed = LRUMap<FlowKey, ClosedConnection>()
     private var sweepClock = SweepClock()
     private var output = Output()
     private let idleTimeout: Double
+    private let establishedTimeout: Double
     private let closeLinger: Double
     private let sweepCadence: Double
 
@@ -133,6 +141,8 @@ public struct TCPReassembler: Sendable {
     public init(configuration: Configuration = Configuration()) {
         self.configuration = configuration
         self.idleTimeout = configuration.idleTimeout.secondsDouble
+        self.establishedTimeout = max(
+            idleTimeout, configuration.establishedTimeout?.secondsDouble ?? 5 * idleTimeout)
         self.closeLinger = configuration.closeLinger.secondsDouble
         self.sweepCadence = min(configuration.sweepInterval.secondsDouble, idleTimeout)
     }
@@ -223,13 +233,30 @@ public struct TCPReassembler: Sendable {
 
             let id = connection.id
             let slot = connection.slot
+            if segment.fin { connection.isEnding = true }
+            if let number = segment.acknowledgment {
+                // Before the data of this segment, which may answer what waited.
+                if segment.source == id.client {
+                    if connection.serverStream.isWaiting {
+                        connection.serverStream.noteAcknowledged(number) {
+                            Connection.append($0, id, slot, .serverToClient, to: &output)
+                        }
+                    }
+                } else if connection.clientStream.isWaiting {
+                    connection.clientStream.noteAcknowledged(number) {
+                        Connection.append($0, id, slot, .clientToServer, to: &output)
+                    }
+                }
+            }
             if segment.source == id.client {
+                connection.clientSent = true
                 connection.clientStream.process(
                     seq: segment.sequence, syn: segment.syn, fin: segment.fin,
                     payload: segment.payload, truncatedBytes: segment.truncatedBytes,
                     maxBuffer: maxBuffer, overlapPolicy: overlapPolicy
                 ) { Connection.append($0, id, slot, .clientToServer, to: &output) }
             } else {
+                connection.serverSent = true
                 connection.serverStream.process(
                     seq: segment.sequence, syn: segment.syn, fin: segment.fin,
                     payload: segment.payload, truncatedBytes: segment.truncatedBytes,
@@ -321,10 +348,11 @@ public struct TCPReassembler: Sendable {
     private mutating func expire(at now: Date) {
         let disorder = sweepClock.disorder(
             sweepingAt: now.timeIntervalSinceReferenceDate,
-            horizon: max(idleTimeout, closeLinger))
-        let idle = connections.removeIdle(longerThan: idleTimeout, disorder: disorder) {
-            now.timeIntervalSince($0.lastActivity)
-        }
+            horizon: max(establishedTimeout, closeLinger))
+        let idle = connections.removeIdle(
+            longerThan: idleTimeout, patience: establishedTimeout, disorder: disorder,
+            isPatient: { $0.clientSent && $0.serverSent && !$0.isEnding },
+            idleTime: { now.timeIntervalSince($0.lastActivity) })
         for var connection in idle {
             connection.close(.timedOut, into: &output)
         }

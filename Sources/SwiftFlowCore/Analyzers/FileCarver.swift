@@ -24,21 +24,32 @@ public struct FileObject: Codable, Sendable, Equatable {
     /// hashes cover all of it.
     public var totalBytes: Int
     /// How many of its bytes were not moved, or not seen. SMB and SFTP may move
-    /// any part of a file. `nil` if all of it was seen.
+    /// any part of a file. `nil` if all of it was seen, and 0 if something is
+    /// missing but nobody knows how much.
     public var missingBytes: Int?
     /// Empty when MD5 was turned off (``AnalyzerRegistry/computesMD5``), and
     /// for the same reasons as ``sha256``.
     public var md5: String
+    /// Empty whenever ``md5`` is.
+    public var sha1: String
     /// Empty when the hash is not known: a part is missing, or the parts came
     /// so far out of order that they would have needed too much memory.
     public var sha256: String
     /// The name that the protocol gives, as for an attachment.
     public var name: String?
+    /// When its first byte that was hashed arrived, since the start of the
+    /// capture, and how long it then took. `nil` without an engine.
+    public var start: Duration?
+    public var duration: Duration?
+    /// The copy on the disk, if there is one; see ``FileStore``.
+    public var saved: SavedFile?
 
     public init(
         fuid: String, source: String, fromClient: Bool, mimeType: String?,
-        totalBytes: Int, md5: String, sha256: String, name: String? = nil, missingBytes: Int? = nil
+        totalBytes: Int, md5: String, sha256: String, name: String? = nil, missingBytes: Int? = nil,
+        sha1: String = ""
     ) {
+        self.sha1 = sha1
         self.name = name
         self.missingBytes = missingBytes
         self.fuid = fuid
@@ -51,13 +62,13 @@ public struct FileObject: Codable, Sendable, Equatable {
     }
 }
 
-/// An analyzer that carves files, so ``AnalyzerRegistry`` can tell it whether
-/// to compute their MD5.
+/// An analyzer that carves files, so ``AnalyzerRegistry`` can tell it what
+/// to do with them.
 protocol FileCarvingAnalyzer: ProtocolAnalyzer {
-    init(connection: TCPConnectionID, computesMD5: Bool)
+    init(connection: TCPConnectionID, fileOptions: FileOptions)
 }
 
-/// Streams a message body through SHA-256 and optionally MD5, tracks its size,
+/// Streams a message body through SHA-256 and optionally MD5 and SHA-1, tracks its size,
 /// and keeps a short prefix for MIME sniffing — so a file is hashed **in full
 /// without ever buffering the whole thing**. This
 /// hash-past-the-inspect-cap property is the carver's key correctness
@@ -71,12 +82,28 @@ struct FileHasher: @unchecked Sendable {
     private var sha256 = SHA256()
     /// `nil` when MD5 is turned off.
     private var md5: Insecure.MD5?
+    private var sha1: Insecure.SHA1?
     private(set) var totalBytes = 0
     private(set) var prefix: [UInt8] = []
     private let prefixLimit = 512
+    private let options: FileOptions
+    private var writer: FileWriter?
+    private var fuid: String?
+    private var times: (first: Duration, last: Duration)?
+    /// `nil` if nothing is missing, 0 if something is.
+    private var missingBytes: Int?
 
-    init(computesMD5: Bool) {
-        md5 = computesMD5 ? Insecure.MD5() : nil
+    init(fileOptions: FileOptions) {
+        options = fileOptions
+        md5 = options.computesMD5 ? Insecure.MD5() : nil
+        sha1 = options.computesMD5 ? Insecure.SHA1() : nil
+    }
+
+    /// Bytes of the file are missing. What follows still counts, but the hashes
+    /// do not hold. 0 if nobody knows how many.
+    mutating func lose(_ count: Int) {
+        missingBytes = (missingBytes ?? 0) + count
+        writer?.cutOff()
     }
 
     /// Feeds `bytes` (a body chunk) into the running hashes.
@@ -91,8 +118,21 @@ struct FileHasher: @unchecked Sendable {
 
     mutating func update(_ raw: UnsafeRawBufferPointer) {
         guard !raw.isEmpty else { return }
-        sha256.update(bufferPointer: raw)
-        md5?.update(bufferPointer: raw)
+        if let now = options.clock?.now { times = (times?.first ?? now, now) }
+        if missingBytes == nil {
+            sha256.update(bufferPointer: raw)
+            md5?.update(bufferPointer: raw)
+            sha1?.update(bufferPointer: raw)
+        }
+        if let store = options.store {
+            if writer == nil {
+                let id = FileUID.generate()
+                fuid = id
+                writer = FileWriter(store: store, fuid: id)
+                if missingBytes != nil { writer?.cutOff() }
+            }
+            writer?.append(raw)
+        }
         totalBytes += raw.count
         if prefix.count < prefixLimit {
             prefix.append(contentsOf: raw.prefix(prefixLimit - prefix.count))
@@ -100,17 +140,26 @@ struct FileHasher: @unchecked Sendable {
     }
 
     /// Finalizes into a ``FileObject``, or nil if no body bytes were seen.
-    func finalize(source: String, fromClient: Bool) -> FileObject? {
+    /// Without hashes if a part is missing, or if the caller knows that the file
+    /// is more than this.
+    func finalize(source: String, fromClient: Bool, isWhole: Bool = true) -> FileObject? {
         guard totalBytes > 0 else { return nil }
-        return FileObject(
-            fuid: FileUID.generate(),
+        let isWhole = isWhole && missingBytes == nil
+        let fuid = fuid ?? FileUID.generate()
+        var file = FileObject(
+            fuid: fuid,
             source: source,
             fromClient: fromClient,
             mimeType: MIMESniffer.sniff(prefix),
-            totalBytes: totalBytes,
-            md5: md5.map { Self.hex($0.finalize()) } ?? "",
-            sha256: Self.hex(sha256.finalize())
+            totalBytes: totalBytes + (missingBytes ?? 0),
+            md5: isWhole ? md5.map { Self.hex($0.finalize()) } ?? "" : "",
+            sha256: isWhole ? Self.hex(sha256.finalize()) : "",
+            missingBytes: missingBytes,
+            sha1: isWhole ? sha1.map { Self.hex($0.finalize()) } ?? "" : ""
         )
+        if let times { (file.start, file.duration) = (times.first, times.last - times.first) }
+        file.saved = writer?.finish(name: "\(source)-\(fuid)", isWhole: isWhole)
+        return file
     }
 
     private static func hex<D: Sequence>(_ digest: D) -> String where D.Element == UInt8 {
@@ -153,8 +202,8 @@ struct FileAssembler: Sendable {
     private var isUncertain = false
     private static let keptLimit: UInt64 = 4 << 20
 
-    init(computesMD5: Bool, fromClient: Bool) {
-        hasher = FileHasher(computesMD5: computesMD5)
+    init(fileOptions: FileOptions, fromClient: Bool) {
+        hasher = FileHasher(fileOptions: fileOptions)
         self.fromClient = fromClient
         kept = fromClient ? Data() : nil
     }
@@ -225,14 +274,15 @@ struct FileAssembler: Sendable {
         } else if UInt64(hasher.totalBytes) != total {
             isKnown = false
         }
-        var file = FileObject(
-            fuid: FileUID.generate(), source: source, fromClient: fromClient,
-            mimeType: seen.head > 0 ? MIMESniffer.sniff(hasher.prefix) : nil,
-            totalBytes: Int(clamping: total), md5: "", sha256: "",
-            missingBytes: missing > 0 ? Int(clamping: missing) : nil)
-        if isKnown, let whole = hasher.finalize(source: source, fromClient: fromClient) {
-            (file.md5, file.sha256) = (whole.md5, whole.sha256)
-        }
+        // Nothing was hashed if the start of the file is missing.
+        var file =
+            hasher.finalize(source: source, fromClient: fromClient, isWhole: isKnown)
+            ?? FileObject(
+                fuid: FileUID.generate(), source: source, fromClient: fromClient, mimeType: nil,
+                totalBytes: 0, md5: "", sha256: "")
+        if seen.head == 0 { file.mimeType = nil }
+        file.totalBytes = Int(clamping: total)
+        file.missingBytes = missing > 0 ? Int(clamping: missing) : nil
         return file
     }
 

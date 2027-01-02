@@ -13,6 +13,9 @@ public struct TCPSegmentView: Sendable {
     public let ack: Bool
     public let fin: Bool
     public let rst: Bool
+    /// The next byte that the sender expects from the other side. `nil` if
+    /// the segment acknowledges nothing, or nobody looked.
+    public let acknowledgment: UInt32?
     public let payload: Data
     /// Payload bytes the segment carried on the wire that a snapshot length
     /// kept out of ``payload``.
@@ -34,7 +37,8 @@ public struct TCPSegmentView: Sendable {
         rst: Bool = false,
         payload: Data = Data(),
         truncatedBytes: Int = 0,
-        bytes: Int = 0
+        bytes: Int = 0,
+        acknowledgment: UInt32? = nil
     ) {
         self.key = key
         self.source = source
@@ -47,6 +51,7 @@ public struct TCPSegmentView: Sendable {
         self.payload = payload
         self.truncatedBytes = truncatedBytes
         self.bytes = bytes
+        self.acknowledgment = ack ? acknowledgment : nil
     }
 }
 

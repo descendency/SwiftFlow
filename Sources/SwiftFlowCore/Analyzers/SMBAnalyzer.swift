@@ -90,6 +90,9 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         var level: SMB2InformationLevel?
         /// What the client sends to a device or a pipe.
         var control: Data?
+        /// What it does with the file, and the name that it gives it.
+        var actions: [String] = []
+        var newName: String?
     }
 
     /// A file between CREATE and CLOSE.
@@ -99,6 +102,27 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         var tree: Tree
         var read: FileAssembler
         var written: FileAssembler
+        /// Its name now, and what the server told when it was opened.
+        var currentName = ""
+        var size: UInt64 = 0
+        var times: [(name: String, seconds: String)] = []
+
+        func facts(_ action: String?, previousName: String? = nil) -> ProtocolFacts {
+            var facts = ProtocolFacts()
+            facts.add("action", action)
+            facts.add("name", currentName)
+            facts.add("previousName", previousName)
+            facts.add("size", number: size)
+            for (name, seconds) in times { facts.add(name, seconds) }
+            return facts
+        }
+        mutating func note(_ answer: SMB2CreateReply) {
+            size = answer.size
+            times = [
+                ("modified", answer.written), ("accessed", answer.accessed), ("created", answer.created),
+                ("changed", answer.changed),
+            ].compactMap { name, time in time.map { (name, String($0.timeIntervalSince1970)) } }
+        }
 
         func files() -> [FileObject] {
             [written, read].compactMap {
@@ -115,7 +139,7 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         var treeID: UInt32
     }
 
-    private let computesMD5: Bool
+    private let fileOptions: FileOptions
     private let id: TCPConnectionID
     private var clientBuffer = ByteQueue()
     private var serverBuffer = ByteQueue()
@@ -152,19 +176,18 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     private static let maxMessageBytes = 8 * 1024 * 1024 + 4096
 
     public init(connection: TCPConnectionID) {
-        self.init(connection: connection, computesMD5: true)
+        self.init(connection: connection, fileOptions: true)
     }
 
-    /// Creates an analyzer that computes files' MD5 only if `computesMD5`; see
-    /// ``AnalyzerRegistry/computesMD5``.
-    public init(connection: TCPConnectionID, computesMD5: Bool) {
-        self.init(connection: connection, sessionKeys: [:], computesMD5: computesMD5)
+    /// Creates an analyzer that treats files as `fileOptions` says.
+    public init(connection: TCPConnectionID, fileOptions: FileOptions) {
+        self.init(connection: connection, sessionKeys: [:], fileOptions: fileOptions)
     }
 
     /// `sessionKeys` has the key of each session by the number of the session.
-    public init(connection: TCPConnectionID, sessionKeys: [UInt64: Data], computesMD5: Bool = true) {
+    public init(connection: TCPConnectionID, sessionKeys: [UInt64: Data], fileOptions: FileOptions = FileOptions()) {
         self.id = connection
-        self.computesMD5 = computesMD5
+        self.fileOptions = fileOptions
         self.connection = SMB2Connection(sessionKeys: sessionKeys)
     }
 
@@ -373,6 +396,7 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         var file: Int?
         var offset: UInt64 = 0
         var (count, size) = (0, UInt64?.none)
+        var (actions, newName) = ([String](), String?.none)
         var level: SMB2InformationLevel?
         var control: Data?
         func open(_ name: String) -> Int? {
@@ -380,8 +404,8 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             guard openFiles.count < maxFiles, !pipes.contains(tree) else { return nil }
             fileCount += 1
             openFiles[fileCount] = OpenFile(
-                name: name, start: now, tree: tree, read: FileAssembler(computesMD5: computesMD5, fromClient: false),
-                written: FileAssembler(computesMD5: computesMD5, fromClient: true))
+                name: name, start: now, tree: tree, read: FileAssembler(fileOptions: fileOptions, fromClient: false),
+                written: FileAssembler(fileOptions: fileOptions, fromClient: true), currentName: name)
             return fileCount
         }
         func find(_ id: SMB2FileID) -> Int? {
@@ -428,14 +452,20 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             details.add(request)
             file = open(request.name)
             created = file
-        case .read(let id, let place, _): (file, offset) = (find(id), place)
+            actions = request.deletesOnClose ? ["open", "delete"] : ["open"]
+        case .read(let id, let place, _):
+            (file, offset) = (find(id), place)
+            actions = ["read"]
         case .write(let id, let place, let data):
             (file, offset, count) = (find(id), place, data.count)
+            actions = ["write"]
             if let file { openFiles[file]?.written.add(data, at: place, room: &room) }
             if pipes.contains(tree), case .pipe(let call)? = SMB2ControlData.parse(data, code: Self.pipeCode, isReply: false) {
                 details.add(call)
             }
-        case .close(let id): file = id.isPrevious ? created : handles[id]
+        case .close(let id):
+            file = id.isPrevious ? created : handles[id]
+            actions = ["close"]
         case .lock(_, let locks): details.add("lock", locks.lazy.map { "\($0.kind)" })
         case .control(_, let code, let input):
             details.add("ioctl", Self.controlName(code))
@@ -445,10 +475,16 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             let information = SMB2Information.parse(data, asked)
             details.add("info", Self.informationName(information, isChange: true))
             switch information {
-            case .rename(let name, _)?: details.add("newName", name)
+            case .rename(let name, _)?:
+                details.add("newName", name)
+                (newName, actions) = (name, ["rename"])
+            case .disposition(true)?: actions = ["delete"]
             case .endOfFile(let end)?: (file, size) = (find(id), end)
+            case .basic?: actions = ["set-attribute"]
             default: break
             }
+            // A handle from before the capture has no name.
+            if !actions.isEmpty { file = id.isPrevious ? created : handles[id] }
         default: break
         }
 
@@ -472,7 +508,9 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             count: count,
             size: size,
             level: level,
-            control: control)
+            control: control,
+            actions: actions,
+            newName: newName)
         return evicted
     }
 
@@ -556,7 +594,10 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             if share.kind == .pipe, pipes.count < maxShares { pipes.insert(tree) }
             if share.encrypts { details.add("encryption", "share") }
         case .createReply(let answer):
-            if let file = req?.file { handles[answer.file] = file }
+            if let file = req?.file {
+                handles[answer.file] = file
+                openFiles[file]?.note(answer)
+            }
             details.add("size", answer.size > 0 ? String(answer.size) : nil)
             if let file = req?.file, answer.size > 0 {
                 openFiles[file]?.read.expect(answer.size)
@@ -573,6 +614,16 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
                 details.add(call)
             }
         default: break
+        }
+        var facts: [ProtocolFacts] = []
+        if let req, let id = req.file, var file = openFiles[id] {
+            var previousName: String?
+            if msg.status == 0, let newName = req.newName {
+                previousName = file.currentName
+                file.currentName = newName
+                openFiles[id]?.currentName = newName
+            }
+            facts = req.actions.isEmpty ? [file.facts(nil)] : req.actions.map { file.facts($0, previousName: previousName) }
         }
         if let file = req?.file, msg.command == .close || msg.command == .create && msg.status >> 30 == 3 {
             if let closed = openFiles.removeValue(forKey: file) {
@@ -621,7 +672,8 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             bytesIn: wireBytes,
             buffers: buffers,
             details: details,
-            files: files)
+            files: files,
+            facts: facts)
     }
 
     /// Those that say nothing beyond their name and status.

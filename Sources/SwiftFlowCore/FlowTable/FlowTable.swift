@@ -18,6 +18,10 @@ public struct FlowTable {
     public struct Configuration: Sendable {
         /// A flow with no packets for this long is closed and emitted.
         public var inactivityTimeout: Duration
+        /// The same for a TCP connection in which both sides have sent something
+        /// and neither has ended it. `nil` means five times `inactivityTimeout`,
+        /// which by default is 5 minutes, as in Zeek.
+        public var establishedTimeout: Duration?
         /// The Community ID seed (0 for cross-tool correlation).
         public var communityIDSeed: UInt16
         /// Hard upper bound on concurrently tracked flows; when reached, the
@@ -34,12 +38,14 @@ public struct FlowTable {
 
         public init(
             inactivityTimeout: Duration = .seconds(60),
+            establishedTimeout: Duration? = nil,
             communityIDSeed: UInt16 = 0,
             maxActiveFlows: Int = 100_000,
             sweepInterval: Duration = .seconds(1),
             closeLinger: Duration = .seconds(5)
         ) {
             self.inactivityTimeout = inactivityTimeout
+            self.establishedTimeout = establishedTimeout
             self.communityIDSeed = communityIDSeed
             self.maxActiveFlows = max(1, maxActiveFlows)
             self.sweepInterval = sweepInterval
@@ -90,6 +96,11 @@ public struct FlowTable {
         /// Kept once a transaction has needed it.
         var communityID: String?
 
+        /// Whether this is a TCP connection that may be silent for long.
+        var isEstablished: Bool {
+            transport == .tcp && respPackets > 0 && !origFin && !respFin && !origRst && !respRst
+        }
+
         mutating func note(_ name: String) {
             guard name != lastService else { return }
             service = Flow.services(isServiceGuessed ? nil : service, adding: name)
@@ -114,10 +125,11 @@ public struct FlowTable {
 
     private let configuration: Configuration
     private let inactivityTimeout: Double
+    private let establishedTimeout: Double
     private let closeLinger: Double
     private let sweepCadence: Double
     /// Active flows, most recently seen first.
-    private var flows = LRUMap<FlowKey, Entry>()
+    private var flows = IdleMap<FlowKey, Entry>()
     private var generator = SystemRandomNumberGenerator()
     /// When the last periodic active snapshot was taken (anchored by the
     /// first ``snapshotIfDue(at:every:)`` call).
@@ -136,6 +148,8 @@ public struct FlowTable {
     public init(configuration: Configuration = Configuration()) {
         self.configuration = configuration
         self.inactivityTimeout = configuration.inactivityTimeout.secondsDouble
+        self.establishedTimeout = max(
+            inactivityTimeout, configuration.establishedTimeout?.secondsDouble ?? 5 * inactivityTimeout)
         self.closeLinger = configuration.closeLinger.secondsDouble
         self.sweepCadence = min(configuration.sweepInterval.secondsDouble, inactivityTimeout)
     }
@@ -218,7 +232,7 @@ public struct FlowTable {
 
     /// Accounts for one packet. Returns records that became due: any flows
     /// that timed out (or were evicted at capacity), plus this flow if the
-    /// packet terminated it (both FINs, or a RST). A SYN with a new sequence
+    /// packet terminated it (both FINs and what acknowledges them, or a RST). A SYN with a new sequence
     /// number on an open TCP flow also ends it: the packet belongs to the
     /// next connection on the same 4-tuple.
     public mutating func observe(_ packet: FlowPacket) -> [Flow] {
@@ -294,7 +308,8 @@ public struct FlowTable {
                 entry.respIPBytes += packet.ipBytes
                 entry.respDatagramBytes += packet.datagramBytes
             }
-            if packet.timestamp > entry.lastSeen {
+            // As in Zeek, the last acknowledgment does not prolong a closed connection.
+            if packet.timestamp > entry.lastSeen, !(entry.origFin && entry.respFin) {
                 entry.lastSeen = packet.timestamp
             }
             if packet.transport == .tcp {
@@ -340,21 +355,22 @@ public struct FlowTable {
         }
         let (initiator, responder) =
             isReply ? (packet.destination, packet.source) : (packet.source, packet.destination)
-        flows.upsert(
-            packet.key, hash: hash,
-            value: Entry(
-                uid: FlowUID.generate(using: &generator),
-                initiator: initiator,
-                responder: responder,
-                transport: packet.transport,
-                service: Self.service(forPort: responder.port, transport: packet.transport),
-                firstSeen: packet.timestamp,
-                lastSeen: packet.timestamp,
-                icmpType: packet.icmpType,
-                icmpCode: packet.icmpCode,
-                vlanIDs: packet.vlanIDs,
-                tunnel: packet.tunnel
-            ))
+        var entry = Entry(
+            uid: FlowUID.generate(using: &generator),
+            initiator: initiator,
+            responder: responder,
+            transport: packet.transport,
+            service: Self.service(forPort: responder.port, transport: packet.transport),
+            firstSeen: packet.timestamp,
+            lastSeen: packet.timestamp,
+            icmpType: packet.icmpType,
+            icmpCode: packet.icmpCode,
+            vlanIDs: packet.vlanIDs,
+            tunnel: packet.tunnel
+        )
+        // The first packet went the other way.
+        if isReply, packet.syn { entry.history = "^" }
+        flows.upsert(packet.key, hash: hash, value: entry)
         return evicted
     }
 
@@ -464,7 +480,9 @@ public struct FlowTable {
     }
 
     private static func isTerminated(_ entry: Entry) -> Bool {
-        (entry.origFin && entry.respFin) || entry.origRst || entry.respRst
+        if entry.origRst || entry.respRst { return true }
+        // The last acknowledgment is part of the connection too.
+        return entry.origFin && entry.respFin && entry.origAccount.isFinishSettled && entry.respAccount.isFinishSettled
     }
 
     /// The Zeek history letters a packet can add, as bits of
@@ -501,7 +519,7 @@ public struct FlowTable {
             add(.rst)
             return
         }
-        if packet.payloadBytes > 0 { add(.data) }
+        if packet.payloadBytes > 0 || packet.transport == .udp { add(.data) }
         if packet.fin { add(.fin) }
         if packet.ack && !packet.syn && !packet.fin && packet.payloadBytes == 0 { add(.ack) }
     }
@@ -513,6 +531,10 @@ public struct FlowTable {
             return entry.respPackets > 0 ? .finished : .attempted
         }
         if !entry.origSyn && !entry.respSynAck { return .other }  // midstream
+        if entry.origPackets == 0 {
+            if entry.respRst { return .resetWithoutOriginator }
+            return entry.respFin ? .halfOpenCloseByResponder : .other
+        }
         // Data or a FIN from the responder shows the handshake completed even
         // when the capture missed the SYN-ACK.
         let answered = entry.respSynAck || entry.respBytes > 0 || entry.respFin
@@ -525,7 +547,8 @@ public struct FlowTable {
         if entry.origFin && entry.respFin { return .finished }
         if entry.origRst { return .resetByOriginator }
         if entry.respRst { return .resetByResponder }
-        return .established  // established, not cleanly closed
+        if entry.origFin { return .closedByOriginator }
+        return entry.respFin ? .closedByResponder : .established
     }
 
     private mutating func expireIfDue(before now: Date) -> [Flow] {
@@ -547,10 +570,10 @@ public struct FlowTable {
     private mutating func expire(before now: Date) -> [Flow] {
         let disorder = sweepClock.disorder(
             sweepingAt: now.timeIntervalSinceReferenceDate,
-            horizon: max(inactivityTimeout, closeLinger))
-        let expired = flows.removeIdle(longerThan: inactivityTimeout, disorder: disorder) {
-            now.timeIntervalSince($0.lastSeen)
-        }
+            horizon: max(establishedTimeout, closeLinger))
+        let expired = flows.removeIdle(
+            longerThan: inactivityTimeout, patience: establishedTimeout, disorder: disorder,
+            isPatient: \.isEstablished, idleTime: { now.timeIntervalSince($0.lastSeen) })
         _ = recentlyClosed.removeIdle(longerThan: closeLinger, disorder: disorder) {
             now.timeIntervalSince($0.closedAt)
         }

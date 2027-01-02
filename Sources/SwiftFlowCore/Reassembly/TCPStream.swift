@@ -160,11 +160,29 @@ struct TCPStream: Sendable {
         nextSeq = limit
     }
 
+    /// Whether something waits for bytes before it.
+    var isWaiting: Bool { !buffered.isEmpty }
+
+    /// The receiver has everything before `number`. What is missing of it was
+    /// not captured and will not be sent again, so nothing waits for it.
+    mutating func noteAcknowledged(_ number: UInt32, emit: (StreamOutput) -> Void) {
+        guard !finished, let first = buffered.first, TCPSeq.ge(number, first.seq) else { return }
+        release(toFit: .max, acknowledged: number, emit: emit)
+        if let finSeq, let next = nextSeq, TCPSeq.ge(next, finSeq) {
+            finished = true
+            emit(.finished)
+        }
+    }
+
     /// Delivers everything still buffered, reporting each gap, including one
     /// just before the FIN — for when the connection ends and the missing
     /// bytes can no longer arrive.
     mutating func drain(emit: (StreamOutput) -> Void) {
         release(toFit: -1, emit: emit)
+        reportLostEnd(emit: emit)
+    }
+
+    private mutating func reportLostEnd(emit: (StreamOutput) -> Void) {
         // A FIN past the last byte delivered proves that the end was lost,
         // even though no later data shows a hole.
         if let finSeq, let next = nextSeq, TCPSeq.lt(next, finSeq) {
@@ -175,15 +193,17 @@ struct TCPStream: Sendable {
 
     /// Delivers buffered segments that are contiguous with `nextSeq`, trimming
     /// any overlap against the advancing frontier. At a gap it stops once at
-    /// most `limit` bytes remain buffered; above that it reports the gap and
-    /// continues past it.
-    private mutating func release(toFit limit: Int, emit: (StreamOutput) -> Void) {
+    /// most `limit` bytes remain buffered; above that, or if the receiver has
+    /// acknowledged the missing bytes, it reports the gap and continues past it.
+    private mutating func release(
+        toFit limit: Int, acknowledged: UInt32? = nil, emit: (StreamOutput) -> Void
+    ) {
         guard !buffered.isEmpty, var expected = nextSeq else { return }
         var delivered = 0
         while delivered < buffered.count {
             let segment = buffered[delivered]
             if TCPSeq.gt(segment.seq, expected) {
-                guard bufferedBytes > limit else { break }
+                guard bufferedBytes > limit || acknowledged.map({ TCPSeq.le(segment.seq, $0) }) == true else { break }
                 emit(.gap(TCPSeq.distance(from: expected, to: segment.seq)))
                 expected = segment.seq
             }
