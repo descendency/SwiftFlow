@@ -247,6 +247,99 @@ struct RemoteCallAnalyzerTests {
     private func text(_ side: StreamDirection, _ line: String) -> StreamStep { (side, Array((line + "\r\n").utf8)) }
     private func encoded(_ bytes: [UInt8]) -> String { Data(bytes).base64EncodedString() }
 
+    @Test("A login with NTLM in SMTP, IMAP and POP3", arguments: [true, false])
+    func mail(isAccepted: Bool) {
+        func talk(_ hello: String, _ command: String, _ ask: String, _ tail: [String], yes: String, no: String) -> [StreamStep] {
+            [
+                text(.serverToClient, hello), text(.clientToServer, command), text(.serverToClient, ask),
+                text(.clientToServer, encoded(B.ntlmOffer)), text(.serverToClient, tail[0] + encoded(B.ntlmChallenge)),
+                text(.clientToServer, encoded(B.ntlmProof("ann"))), text(.serverToClient, isAccepted ? yes : no),
+            ]
+        }
+        let smtp = play(
+            { SMTPConnectionAnalyzer(connection: connection(port: 25)) },
+            talk("220 mx", "AUTH NTLM", "334 ntlm supported", ["334 "], yes: "235 welcome", no: "535 no"))
+        let imap = play(
+            { IMAPConnectionAnalyzer(connection: connection(port: 143)) },
+            talk("* OK hi", "a1 AUTHENTICATE NTLM", "+", ["+ "], yes: "a1 OK in", no: "a1 NO out"))
+        let pop3 = play(
+            { POP3ConnectionAnalyzer(connection: connection(port: 110)) },
+            talk("+OK hi", "AUTH NTLM", "+ ", ["+ "], yes: "+OK in", no: "-ERR out"))
+        for (carrier, all) in [("smtp", smtp), ("imap", imap), ("pop3", pop3)] {
+            let logins = all.filter { $0.type == "ntlm" }
+            #expect(lines(logins) == [isAccepted ? "CORP\\ann = accepted ok" : "CORP\\ann = refused error"], "\(carrier)")
+            #expect(logins.first?.details.values["carrier"] == [carrier])
+            #expect(all.filter { $0.type == carrier }.count == 1)
+            #expect(all.first { $0.type == carrier }?.details.values["auth"]?.contains("ntlm") == true)
+            #expect(!"\(all)".contains(encoded(B.ntlmProof("ann")).prefix(40)))
+        }
+    }
+
+    @Test("NTLM with its first message in the command, and a client that gives up")
+    func shortMail() {
+        let first = play(
+            { SMTPConnectionAnalyzer(connection: connection(port: 25)) },
+            [
+                text(.serverToClient, "220 mx"), text(.clientToServer, "AUTH NTLM " + encoded(B.ntlmOffer)),
+                text(.serverToClient, "334 " + encoded(B.ntlmChallenge)), text(.clientToServer, encoded(B.ntlmProof("ann"))),
+                text(.serverToClient, "235 yes"),
+            ])
+        #expect(lines(first.filter { $0.type == "ntlm" }) == ["CORP\\ann = accepted ok"])
+        let second = play(
+            { SMTPConnectionAnalyzer(connection: connection(port: 25)) },
+            [
+                text(.serverToClient, "220 mx"), text(.clientToServer, "AUTH NTLM " + encoded(B.ntlmOffer)),
+                text(.serverToClient, "334 " + encoded(B.ntlmChallenge)), text(.clientToServer, "*"), text(.serverToClient, "501 ended"),
+                text(.clientToServer, "AUTH PLAIN AGEAYg=="), text(.serverToClient, "235 yes"),
+            ])
+        #expect(second.filter { $0.type == "ntlm" }.allSatisfy { $0.status != .ok })
+        #expect(second.filter { $0.type == "smtp" }.count == 2)
+    }
+
+    // MARK: RADIUS and SNMP over TCP
+
+    private func radius(_ code: UInt8, _ id: UInt8, _ attributes: [UInt8]) -> [UInt8] {
+        joined([code, id], B.be(20 + attributes.count, 2), [UInt8](repeating: id, count: 16), attributes)
+    }
+
+    @Test("RADIUS over TCP, with messages in one piece and in many")
+    func radiusStream() {
+        let user: [UInt8] = [1, 5, 0x61, 0x6E, 0x6E]
+        let all = play(
+            { RADIUSConnectionAnalyzer(connection: connection(port: 1812)) },
+            [
+                client(radius(1, 1, user), radius(1, 2, user)), server(radius(3, 2, []), radius(2, 1, [])), client(radius(4, 3, user)),
+            ])
+        #expect(
+            lines(all) == [
+                "Access-Request ann = Access-Reject error", "Access-Request ann = Access-Accept ok",
+                "Accounting-Request ann = - unanswered",
+            ])
+        #expect(all.allSatisfy { $0.type == "radius" && $0.transport == .tcp })
+    }
+
+    private func ber(_ tag: UInt8, _ body: [UInt8]) -> [UInt8] { [tag, 0x81, UInt8(body.count)] + body }
+
+    @Test("SNMP over TCP, and a gap")
+    func snmpStream() {
+        func message(_ kind: UInt8, _ id: UInt8) -> [UInt8] {
+            let name = ber(0x30, ber(0x30, [6, 8, 0x2B, 6, 1, 2, 1, 1, 5, 0, 5, 0]))
+            return ber(0x30, joined([2, 1, 1, 4, 6], Array("public".utf8), ber(kind, joined([2, 1, id, 2, 1, 0, 2, 1, 0], name))))
+        }
+        let all = play(
+            { SNMPConnectionAnalyzer(connection: connection(port: 161)) },
+            [client(message(0xA0, 1), message(0xA1, 2)), server(message(0xA2, 1), message(0xA2, 2))])
+        #expect(all.map(\.status) == [.ok, .ok])
+        #expect(all.allSatisfy { $0.type == "snmp" && $0.transport == .tcp })
+
+        var analyzer = SNMPConnectionAnalyzer(connection: connection(port: 161))
+        _ = analyzer.handle(.data(.clientToServer, Data(message(0xA0, 1).prefix(10))), at: .zero)
+        _ = analyzer.handle(.gap(.clientToServer, 100), at: .zero)
+        _ = analyzer.handle(.data(.clientToServer, Data([1, 2, 3])), at: .zero)
+        _ = analyzer.handle(.data(.clientToServer, Data(message(0xA0, 4))), at: .zero)
+        #expect(analyzer.handle(.data(.serverToClient, Data(message(0xA2, 4))), at: .zero).map(\.status) == [.ok])
+    }
+
     @Test("Random and damaged bytes do no harm")
     func damage() {
         var seed: UInt64 = 7
@@ -256,7 +349,8 @@ struct RemoteCallAnalyzerTests {
         }
         let good: [[UInt8]] = [
             B.bind([(0, B.srvsvc)], auth: B.ntlmOffer), B.bound([(0, 0)], auth: B.ntlmChallenge), B.call(3), B.answer(), B.fault(5),
-            B.refusal(4), B.message(16, [0, 0, 0, 0], auth: B.ntlmProof("a")),
+            B.refusal(4), B.message(16, [0, 0, 0, 0], auth: B.ntlmProof("a")), radius(1, 1, [1, 5, 0x61, 0x6E, 0x6E]),
+            ber(0x30, [2, 1, 1, 4, 1, 0x61, 0xA0, 12, 2, 1, 1, 2, 1, 0, 2, 1, 0, 0x30, 0]),
         ]
         var analyzer = DCERPCConnectionAnalyzer(connection: connection(port: 135))
         for round in 0..<6000 {
@@ -266,6 +360,8 @@ struct RemoteCallAnalyzerTests {
             let side: StreamDirection = round % 2 == 0 ? .clientToServer : .serverToClient
             _ = analyzer.handle(.data(side, data), at: .seconds(round))
             if round % 50 == 0 { _ = analyzer.handle(.gap(side, random() % 300), at: .seconds(round)) }
+            var (one, two) = (RADIUSConnectionAnalyzer(connection: connection(port: 1812)), SNMPConnectionAnalyzer(connection: connection(port: 161)))
+            _ = (one.handle(.data(side, data), at: .zero), two.handle(.data(side, data), at: .zero))
         }
         _ = analyzer.handle(.closed(.finished), at: .zero)
     }

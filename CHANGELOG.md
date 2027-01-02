@@ -11,6 +11,9 @@ before 1.0, a minor version can change the API.
   calls in named pipes of SMB are reported too, by writes and reads and by transactions.
 - The commands of SMB 1, on ports 445 and 139: logins (old ones, NTLM and Kerberos), shares, files with their contents,
   transactions and pipes. `TransactionField.smbVersion` tells `SMB1` from `SMB2`. SMB 2 and 3 have `SMB2`.
+- Logins with NTLM inside DCE-RPC, SMTP, IMAP and POP3 are `ntlm` transactions. The login command of mail has the
+  detail `auth` with `ntlm`.
+- `RADIUSConnectionAnalyzer` (TCP 1812, 1813 and 3799) and `SNMPConnectionAnalyzer` (TCP 161 and 162).
 
 ### Changed
 - An SMB connection that negotiates version 1 and stays there has commands such as `SESSION_SETUP_ANDX`. Before, only the

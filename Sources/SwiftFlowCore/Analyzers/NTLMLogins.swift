@@ -131,6 +131,36 @@ struct NTLMLogins: Sendable {
     }
 }
 
+extension NTLMLogins {
+    /// The token in a line of SASL, as SMTP, IMAP and POP3 send it. `nil` for anything but NTLM, such as a
+    /// name or a password.
+    static func token(ofLine line: some StringProtocol) -> Data? {
+        let text = line.split(whereSeparator: \.isWhitespace).last ?? ""
+        // A token alone, and one inside a negotiation.
+        guard text.hasPrefix("TlRMTVNTU") || text.first == "Y" || text.first == "o", let token = Data(base64Encoded: String(text)),
+            NTLMLogin.message(in: token) != nil
+        else { return nil }
+        return token
+    }
+
+    /// Notes a line of the client. Returns the login that a new one leaves unfinished.
+    mutating func ask(line: some StringProtocol, at now: Duration) -> Transaction? {
+        Self.token(ofLine: line).flatMap { ask($0, at: now) }
+    }
+
+    /// Notes the challenge in a line of the server.
+    mutating func challenge(line: some StringProtocol, at now: Duration) {
+        guard isOpen, let token = Self.token(ofLine: line) else { return }
+        _ = answer(token, goesOn: true, isOK: true, code: nil, at: now)
+    }
+
+    /// Notes the result, and returns the login if there was one.
+    mutating func end(isOK: Bool, code: String?, at now: Duration) -> Transaction? {
+        // A server that accepts a login without a proof has not accepted this one.
+        answer(nil, goesOn: false, isOK: isOK, code: code, at: now) ?? finish()
+    }
+}
+
 /// The logins in the headers of HTTP: to the server, and to a proxy.
 struct HTTPLogins: Sendable {
     /// The tokens of a request.
