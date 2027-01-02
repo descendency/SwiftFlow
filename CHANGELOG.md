@@ -9,8 +9,12 @@ before 1.0, a minor version can change the API.
 - `DCERPCConnectionAnalyzer` (port 135, and every port by content) reports the calls of DCE-RPC as `dcerpc`, with the
   names of interface and operation, and each bind with what the server accepts or refuses. Fragments are joined. The
   calls in named pipes of SMB are reported too, by writes and reads and by transactions.
+- The commands of SMB 1, on ports 445 and 139: logins (old ones, NTLM and Kerberos), shares, files with their contents,
+  transactions and pipes. `TransactionField.smbVersion` tells `SMB1` from `SMB2`. SMB 2 and 3 have `SMB2`.
 
 ### Changed
+- An SMB connection that negotiates version 1 and stays there has commands such as `SESSION_SETUP_ANDX`. Before, only the
+  negotiation was reported.
 - A connection of SMB can have `dcerpc` beside `smb` among its services.
 
 ## 0.22.0
