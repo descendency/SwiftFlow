@@ -3,6 +3,21 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## Unreleased
+
+### Added
+- `SOCKSConnectionAnalyzer` (port 1080, and every port by content) reports the handshake of SOCKS 4, 4a and 5 as
+  `socks`: the command, the target, the user, the result and the address that the proxy uses. It never reports a password.
+- After a SOCKS handshake or an HTTP `CONNECT` worked, `AnalyzerRegistry` reads the rest as a new connection. The port
+  of the target and the first bytes choose its analyzer, and the flow names both services. Proxies behind proxies are
+  followed up to `AnalyzerRegistry.maxProxies`, which is 4.
+
+### Changed
+- **Breaking:** `TransactionField` has eight new cases for SOCKS.
+
+### Fixed
+- What a client sends behind a `CONNECT` before its answer is not read as a further request if the tunnel opens.
+
 ## 0.22.0
 
 ### Added

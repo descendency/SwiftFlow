@@ -89,6 +89,8 @@ public enum TransactionField: String, Sendable, Hashable, Codable {
     case gnutellaAgent, gnutellaQuery
     /// The number of a function of NetWare, and the user that logs in.
     case ncpFunction, ncpUser
+    /// What the client of a proxy asks for, and the address that the proxy uses for it.
+    case socksVersion, socksCommand, socksMethod, socksUser, socksHost, socksPort, socksBoundHost, socksBoundPort
 
     // An enum with a raw value hashes and compares by it unless told otherwise.
     // Here that would mean a string for each of a transaction's buffers.

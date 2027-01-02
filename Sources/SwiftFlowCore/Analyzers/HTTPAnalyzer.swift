@@ -426,7 +426,7 @@ extension HTTPMessage {
 ///
 /// A connection that opens with the HTTP/2 preface is handed to
 /// ``HTTP2ConnectionAnalyzer``, whose transactions are of type `"http2"`.
-public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
+public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer, TunnelingAnalyzer {
     public static let defaultPorts: [UInt16] = [80, 8080, 8000, 8888]
 
     /// The opening bytes start with an HTTP method token followed by a
@@ -490,6 +490,11 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     /// Set once the connection stops carrying HTTP (a WebSocket upgrade, a
     /// CONNECT tunnel). Later bytes belong to another protocol.
     private var tunneled = false
+    /// What a proxy connected.
+    private var opened: OpenedTunnel?
+    /// What the client sends after a CONNECT. The answer decides to whom it belongs.
+    private var held: Data?
+    private static let maxHeldBytes = 65_536
     /// What it carries instead, if that is a WebSocket.
     /// An array, as the record is large and few connections have one.
     private var sockets: [WebSocketRecord] = []
@@ -600,6 +605,7 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         case .data(.serverToClient, let data):
             return ingestResponses(data, at: now)
         case .gap(.clientToServer, let length):
+            held = nil
             if let message = requestParser.skipGap(length) {
                 return enqueue(message, at: now)
             }
@@ -619,6 +625,10 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     }
 
     private mutating func ingestRequests(_ data: Data, at now: Duration) -> [Transaction] {
+        if let held {
+            self.held = held + data
+            return held.count + data.count > Self.maxHeldBytes ? release(at: now) : []
+        }
         // A client told not to send its body (a final response to `Expect:
         // 100-continue`) goes on to its next request.
         if requestInProgressIsAnswered, requestParser.capturedBody.isEmpty,
@@ -633,6 +643,11 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         while let message = requestParser.consume(input, requestMethod: nil) {
             input = Data()
             events += enqueue(message, at: now)
+            if case .request("CONNECT", _, _) = message.head.kind {
+                held = requestParser.unread
+                requestParser.reset()
+                break
+            }
         }
         if requestParser.pendingHead == nil {
             requestInProgressSince = nil
@@ -640,6 +655,13 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             requestInProgressSince = now
         }
         return events
+    }
+
+    /// Reads what the client sent after a CONNECT as further requests.
+    private mutating func release(at now: Duration) -> [Transaction] {
+        guard let bytes = held else { return [] }
+        held = nil
+        return bytes.isEmpty ? [] : ingestRequests(bytes, at: now)
     }
 
     /// Queues a completed request for its response. Returns the requests whose
@@ -767,13 +789,33 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
                     socket.receive(responseParser.unread, fromServer: true)
                     socket.receive(requestParser.unread, fromServer: false)
                     sockets = [socket]
+                } else if let event, event.mayOpenTunnel {
+                    opened = openedTunnel(to: event.bufferText(.httpUri) ?? "")
                 }
                 requestParser.reset()
                 responseParser.reset()
                 break
             }
+            if held != nil, methodAwaitingResponse != "CONNECT" { events += release(at: now) }
         }
         return events
+    }
+
+    /// The connection that a CONNECT asked for, such as `mail.example.test:993`.
+    private func openedTunnel(to target: String) -> OpenedTunnel {
+        var tunnel = OpenedTunnel(port: target.split(separator: ":").last.flatMap { UInt16($0.prefix { $0 != " " }) })
+        // The first bytes may share the segment of the head.
+        if let held, !held.isEmpty { tunnel.rest.append(.data(.clientToServer, held)) }
+        if !responseParser.unread.isEmpty { tunnel.rest.append(.data(.serverToClient, responseParser.unread)) }
+        return tunnel
+    }
+
+    func openedTunnel(at now: Duration) -> OpenedTunnel? {
+        guard var tunnel = opened else { return nil }
+        var rest = self
+        rest.requestInProgressSince = nil
+        tunnel.ended = rest.finish(at: now)
+        return tunnel
     }
 
     private mutating func finish(at now: Duration) -> [Transaction] {
