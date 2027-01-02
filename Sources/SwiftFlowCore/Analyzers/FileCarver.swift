@@ -41,6 +41,8 @@ public struct FileObject: Codable, Sendable, Equatable {
     /// capture, and how long it then took. `nil` without an engine.
     public var start: Duration?
     public var duration: Duration?
+    /// What the file says about itself, if it is a Windows program or a message of OCSP.
+    public var contents: FileContents?
     /// The copy on the disk, if there is one; see ``FileStore``.
     public var saved: SavedFile?
 
@@ -86,6 +88,7 @@ struct FileHasher: @unchecked Sendable {
     private(set) var totalBytes = 0
     private(set) var prefix: [UInt8] = []
     private let prefixLimit = 512
+    private var inspector = FileInspector()
     private let options: FileOptions
     private var writer: FileWriter?
     private var fuid: String?
@@ -103,6 +106,7 @@ struct FileHasher: @unchecked Sendable {
     /// do not hold. 0 if nobody knows how many.
     mutating func lose(_ count: Int) {
         missingBytes = (missingBytes ?? 0) + count
+        inspector.lose()
         writer?.cutOff()
     }
 
@@ -134,7 +138,9 @@ struct FileHasher: @unchecked Sendable {
             writer?.append(raw)
         }
         totalBytes += raw.count
-        if prefix.count < prefixLimit {
+        inspector.update(raw)
+        // What follows a missing part does not tell the type.
+        if missingBytes == nil, prefix.count < prefixLimit {
             prefix.append(contentsOf: raw.prefix(prefixLimit - prefix.count))
         }
     }
@@ -146,17 +152,19 @@ struct FileHasher: @unchecked Sendable {
         guard totalBytes > 0 else { return nil }
         let isWhole = isWhole && missingBytes == nil
         let fuid = fuid ?? FileUID.generate()
+        let contents = inspector.contents(totalBytes: totalBytes, isWhole: isWhole)
         var file = FileObject(
             fuid: fuid,
             source: source,
             fromClient: fromClient,
-            mimeType: MIMESniffer.sniff(prefix),
+            mimeType: contents?.mimeType ?? MIMESniffer.sniff(prefix),
             totalBytes: totalBytes + (missingBytes ?? 0),
             md5: isWhole ? md5.map { Self.hex($0.finalize()) } ?? "" : "",
             sha256: isWhole ? Self.hex(sha256.finalize()) : "",
             missingBytes: missingBytes,
             sha1: isWhole ? sha1.map { Self.hex($0.finalize()) } ?? "" : ""
         )
+        file.contents = contents
         if let times { (file.start, file.duration) = (times.first, times.last - times.first) }
         file.saved = writer?.finish(name: "\(source)-\(fuid)", isWhole: isWhole)
         return file
@@ -280,7 +288,7 @@ struct FileAssembler: Sendable {
             ?? FileObject(
                 fuid: FileUID.generate(), source: source, fromClient: fromClient, mimeType: nil,
                 totalBytes: 0, md5: "", sha256: "")
-        if seen.head == 0 { file.mimeType = nil }
+        if seen.head == 0 { (file.mimeType, file.contents) = (nil, nil) }
         file.totalBytes = Int(clamping: total)
         file.missingBytes = missing > 0 ? Int(clamping: missing) : nil
         return file

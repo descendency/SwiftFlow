@@ -353,6 +353,7 @@ struct WebExchanges: Sendable {
             state.request.file(from: type.uppercased(), fromClient: true, isWhole: state.clientEnded),
             state.response.file(from: type.uppercased(), fromClient: false, isWhole: state.serverEnded),
         ].compactMap { $0 }
+        tx.noteOCSP(method: state.method, path: state.path)
         return tx
     }
 }

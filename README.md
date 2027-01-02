@@ -121,7 +121,9 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
   buffered whole, and so are the attachments of mail; carried as `FileObject`s (uploads and downloads) on the
   transaction. MD5 is the larger part of the hashing cost:
   `AnalyzerRegistry(computesMD5: false)` turns it off. A `FileStore` saves the
-  files to a folder, with limits.
+  files to a folder, with limits. `FileObject.contents` has the headers of a Windows program and the
+  fields of an OCSP message, and `Transaction.ocsp` joins each question about revoked
+  certificates with its answer, or has the answer that a TLS or QUIC server stapled.
 - **`FlowEngine` + `FlowEventBus`** — the one-pass loop supporting both
   composable `AsyncSequence<CapturedPacket>` pipelines (`run(_:bus:)`) and
   SwiftPacket 0.4's zero-copy `PacketSource` borrow loop
