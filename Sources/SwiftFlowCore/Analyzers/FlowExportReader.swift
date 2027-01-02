@@ -2,7 +2,7 @@ import Foundation
 import SwiftPacketCore
 
 /// Reads the flow records that exporters send with NetFlow 5, NetFlow 9 and
-/// IPFIX.
+/// IPFIX, and the sampled packets and counters of sFlow 5.
 ///
 /// A record of NetFlow 9 or IPFIX makes sense only with its template, which an
 /// exporter repeats over UDP. Records before the first template are counted as
@@ -16,7 +16,7 @@ public struct FlowExportReader: Sendable {
         /// An exporter with more templates starts over.
         public var maxTemplates: Int
 
-        public init(ports: [UInt16] = [2055, 4739, 9995, 9996], maxExporters: Int = 4096, maxTemplates: Int = 1024) {
+        public init(ports: [UInt16] = [2055, 4739, 6343, 9995, 9996], maxExporters: Int = 4096, maxTemplates: Int = 1024) {
             self.ports = ports
             self.maxExporters = max(1, maxExporters)
             self.maxTemplates = max(1, maxTemplates)
@@ -25,14 +25,22 @@ public struct FlowExportReader: Sendable {
 
     /// What one message says.
     public struct Message: Sendable {
+        /// `netflow`, `ipfix` or `sflow`.
+        public var format: String
         public var flows: [ExportedFlow] = []
+        /// Counters of sFlow.
+        public var counters: [ExportedCounters] = []
+        /// Packets that sFlow sampled, but that are not of IP.
+        public var otherPackets = 0
         /// What was lost before this message: flows of NetFlow 5, records of
-        /// IPFIX and messages of NetFlow 9.
+        /// IPFIX and messages of NetFlow 9 and sFlow.
         public var missed = 0
         /// Sets of records without a template.
         public var unreadSets = 0
         /// The message breaks the rules of its format.
         public var isMalformed = false
+
+        init(format: String) { self.format = format }
     }
 
     /// The collector can reach an exporter at several ports, and two exporters
@@ -44,6 +52,7 @@ public struct FlowExportReader: Sendable {
 
     private struct Exporter: Sendable {
         var session = NetFlowSession()
+        var samples = SFlowReader()
         /// What options records said, by domain.
         var facts: [UInt32: Facts] = [:]
     }
@@ -63,6 +72,11 @@ public struct FlowExportReader: Sendable {
 
     /// Reads one message, which fills a datagram of UDP.
     public mutating func read(_ datagram: Data, from exporter: FlowEndpoint, to collector: FlowEndpoint) -> Message? {
+        if SFlowReader.accepts(datagram) {
+            return update(Session(exporter: exporter, collector: collector)) { state in
+                state.samples.read(datagram, from: exporter, to: collector)
+            }
+        }
         guard let message = try? NetFlowDecoder().decode(datagram).layer as? NetFlow else { return nil }
         return read(message, from: exporter, to: collector)
     }
@@ -74,7 +88,7 @@ public struct FlowExportReader: Sendable {
         var messages: [Message] = []
         for message in stream.add(file) { messages.append(read(message, from: exporter, to: collector)) }
         if stream.isLost || stream.hasRest {
-            var damaged = Message()
+            var damaged = Message(format: "ipfix")
             damaged.isMalformed = true
             messages.append(damaged)
         }
@@ -83,15 +97,20 @@ public struct FlowExportReader: Sendable {
 
     mutating func read(_ message: NetFlow, from exporter: FlowEndpoint, to collector: FlowEndpoint) -> Message {
         let key = Session(exporter: exporter, collector: collector)
+        let limit = configuration.maxTemplates
+        let result = update(key) { state in
+            if state.session.templateCount > limit || state.facts.count > limit { state = Exporter() }
+            return Self.read(message, key, &state)
+        }
+        return result ?? Message(format: "netflow")
+    }
+
+    private mutating func update(_ key: Session, _ read: (inout Exporter) -> Message) -> Message? {
         if !exporters.contains(key) {
             if exporters.count >= configuration.maxExporters { _ = exporters.popLRU() }
             exporters.upsert(key, value: Exporter())
         }
-        let limit = configuration.maxTemplates
-        return exporters.update(key) { state in
-            if state.session.templateCount > limit || state.facts.count > limit { state = Exporter() }
-            return Self.read(message, key, &state)
-        } ?? Message()
+        return exporters.update(key, read)
     }
 
     /// A connection of TCP is a session of its own.
@@ -100,7 +119,8 @@ public struct FlowExportReader: Sendable {
     }
 
     private static func read(_ message: NetFlow, _ key: Session, _ state: inout Exporter) -> Message {
-        var result = Message()
+        let format = message.version == 10 ? "ipfix" : "netflow"
+        var result = Message(format: format)
         let domain = message.observationDomainID ?? UInt32(message.engine ?? 0)
         let contents: NetFlowContents
         do {
@@ -115,7 +135,7 @@ public struct FlowExportReader: Sendable {
         func blank() -> ExportedFlow {
             let none = FlowEndpoint(address: key.exporter.address.isIPv6 ? .v6([UInt8](repeating: 0, count: 16)) : .v4([0, 0, 0, 0]))
             return ExportedFlow(
-                format: message.version == 10 ? "ipfix" : "netflow", version: message.version,
+                format: format, version: message.version,
                 exporter: key.exporter, collector: key.collector, domain: domain,
                 source: none, destination: none, transport: TransportProtocol(rawValue: 0))
         }

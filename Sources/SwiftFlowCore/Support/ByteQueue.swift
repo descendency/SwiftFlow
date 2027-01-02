@@ -63,10 +63,12 @@ struct ByteQueue: Sendable {
 
     /// Takes the bytes through the next line feed, `nil` if there is none.
     mutating func takeLine() -> Data? {
-        let unread = unread
-        guard let end = unread.firstIndex(of: 0x0A) else { return nil }
-        let line = Data(unread[...end])
-        removeFirst(line.count)
+        let line = unread.withUnsafeBytes { bytes -> Data? in
+            // Messages have many lines, so the search has to be fast.
+            guard let base = bytes.baseAddress, let end = memchr(base, 0x0A, bytes.count) else { return nil }
+            return Data(bytes: base, count: UnsafeRawPointer(end) - base + 1)
+        }
+        if let line { removeFirst(line.count) }
         return line
     }
 

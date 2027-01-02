@@ -75,7 +75,7 @@ struct MailReaderTests {
             for _ in 0..<Int.random(in: 1...24, using: &random) { text += pieces.randomElement(using: &random)! }
             // Without its line break, the line before a boundary can have
             // another meaning. The reader cannot know that in time.
-            let marked = text.replacing("\r", with: "R").replacing("\n", with: "N")
+            let marked = text.replacing("\r\n", with: "RN").replacing("\r", with: "R").replacing("\n", with: "N")
             if marked.contains("RRN") || marked.contains(/--b[- R]*N--a/) { continue }
             let data = Data(text.utf8)
             let (found, wanted) = (parts(data) { Int.random(in: 1...20, using: &random) }, expected(data))

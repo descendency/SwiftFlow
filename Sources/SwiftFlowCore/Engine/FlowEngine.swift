@@ -96,6 +96,8 @@ public struct FlowEngine: Sendable {
         public var weirds = 0
         /// Flows that exporters reported.
         public var exportedFlows = 0
+        /// Reports of counters that came with sFlow.
+        public var exportedCounters = 0
         public var duration: Duration = .zero
     }
 
@@ -323,7 +325,7 @@ public struct FlowEngine: Sendable {
             {
                 let uid = flows.uid(
                     for: identity.key, hash: hash,
-                    identifiedAs: message.flows.first?.format == "ipfix" || udp.destinationPort == 4739 ? "ipfix" : "netflow")
+                    identifiedAs: message.format)
                 publish(message, from: identity.source, to: identity.destination, uid: uid, at: time)
             }
 
@@ -501,6 +503,11 @@ public struct FlowEngine: Sendable {
                 flow.uid = uid
                 summary.exportedFlows += 1
                 bus.publish(.exportedFlow(flow, time))
+            }
+            for var counters in message.counters {
+                counters.uid = uid
+                summary.exportedCounters += 1
+                bus.publish(.exportedCounters(counters, time))
             }
         }
 
