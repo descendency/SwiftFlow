@@ -104,19 +104,21 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
   CoAP, Modbus, BGP and TACACS+ — all emitting the
   shared neutral `Transaction` schema with named detection buffers.
 - **Contents of encrypted connections** — `SessionSecrets` reads an
-  `SSLKEYLOGFILE` key log with extra lines for SSH and SMB. TLS 1.2, TLS 1.3 and
-  QUIC open, including STARTTLS, early data, resumption and key updates, and so
-  do SSH with AES-GCM and SMB 3. What is inside goes to the same analyzers.
-  TLS with CBC ciphers or below 1.2, and sealed LDAP, stay closed.
+  `SSLKEYLOGFILE` key log with extra lines for SSH, SMB and LDAP, and a keytab
+  file. SSL 3.0 to TLS 1.3 and QUIC open, including STARTTLS, early data, resumption and key updates, and so
+  do SSH with AES-GCM, SMB 3, and LDAP that Kerberos or NTLM version 2 seals. What is inside goes to the same analyzers.
+  TLS with Camellia, ARIA, SEED, IDEA or export ciphers, and the contents of
+  DTLS, stay closed.
 - **Details** — `Transaction.details` has what else a message says, such as the
   flags of a DNS answer or the groups that a TLS client offers.
 - **Flow records of routers** — NetFlow 5, NetFlow 9 and IPFIX messages arrive as
   `exportedFlow` events, with sampling and the names of interfaces and
-  applications. sFlow and the statistics of exporters are not read.
+  applications. So do the packets that a switch samples with sFlow 5, and its
+  counters are `exportedCounters` events. The statistics of exporters are not read.
 - **File carver** — request *and* response bodies stream through SHA-256/MD5
   with a bounded MIME-sniff prefix (re-exporting `SwiftPacketCore.MIMESniffer`),
   so files are hashed in full past the 4 KiB inspect cap without ever being
-  buffered whole (mail up to 4 MiB is kept to find attachments); carried as `FileObject`s (uploads and downloads) on the
+  buffered whole, and so are the attachments of mail; carried as `FileObject`s (uploads and downloads) on the
   transaction. MD5 is the larger part of the hashing cost:
   `AnalyzerRegistry(computesMD5: false)` turns it off.
 - **`FlowEngine` + `FlowEventBus`** — the one-pass loop supporting both
@@ -125,7 +127,7 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
   (`run(source:bus:batchSize:)`): a single decode of each packet drives flow
   tracking, packet summaries, anomaly detection, correlation of DNS, QUIC, DTLS
   and other UDP protocols, and stream analysis, publishing typed `FlowEvent`s (`packet` / `flow` /
-  `transaction` / `file` / `weird` / `exportedFlow`) to a bus. Every transaction is stamped with
+  `transaction` / `file` / `weird` / `exportedFlow` / `exportedCounters`) to a bus. Every transaction is stamped with
   its flow UID and feeds its service back to the flow table, so all logs share
   one connection identity.
 - **Capture pipeline** — `CaptureClock` makes the two clocks (wall time +

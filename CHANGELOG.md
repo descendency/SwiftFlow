@@ -3,6 +3,28 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## 0.19.0
+
+### Added
+- Secrets open SSL 3.0, TLS 1.0 and TLS 1.1, and the suites of TLS 1.2 with AES-CBC, AES-CCM,
+  Triple DES, DES and RC4.
+- Secrets open LDAP that a Kerberos or NTLM version 2 login seals. `SessionSecrets` reads
+  `KERBEROS_KEY` and `NTLM_HASH` lines, and `add(keytab:)` reads a keytab file.
+- A QUIC connection whose client takes another port is followed: the new flow has the service
+  `quic`, and `quic.connection` in its details names the first flow. If the client changes its
+  connection ID too, this needs the secrets.
+- Files of SMB and SFTP that are moved in part, out of order or more than once.
+  `FileObject.missingBytes` says how much was not seen.
+- `FlowEvent.exportedCounters` for the counters that a switch sends with sFlow 5. The packets that
+  it samples are `exportedFlow` events with the format `sflow`. Port 6343 is on by default.
+
+### Changed
+- **Breaking:** `FlowEvent` has the case `exportedCounters`. An exhaustive `switch` needs it.
+- **Breaking:** the hashes of a `FileObject` are empty if a part of the file was not seen. Before,
+  such files were not reported.
+- Attachments are found in mail of any size, and the mail is no longer kept in memory.
+- Needs SwiftPacket 0.11.
+
 ## 0.18.0
 
 ### Added
