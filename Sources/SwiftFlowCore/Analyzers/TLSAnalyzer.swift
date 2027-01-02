@@ -4,7 +4,7 @@ import SwiftPacketCore
 // ─────────────────────────────────────────────────────────────────────
 // TLS analyzer + offline TLS 1.2 / 1.3 decryption pipeline, built on
 // SwiftPacketCore's stateless `TLSDecoder`, `SSLKeyLog`,
-// `TLS13TrafficKeys`, and `TLS12KeyBlock`.
+// `TLS13TrafficKeys`, and `TLSRecordDecryptor`.
 // ─────────────────────────────────────────────────────────────────────
 
 /// Accumulates one direction of a connection and parses it as TLS each time
@@ -386,11 +386,11 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
                 keyLog: keyLog, clientRandom: ch.random, suite: sh.cipherSuite, isClient: true)
             serverOpener = TLSRecordOpener(
                 keyLog: keyLog, clientRandom: ch.random, suite: sh.cipherSuite, isClient: false)
-        } else if sh.negotiatedVersion == 0x0303,
-            let keys = Self.keyBlock(keyLog, ch.random, sh.random, sh.cipherSuite)
+        } else if let (client, server) = Self.olderKeys(
+            keyLog, ch.random, sh.random, sh.cipherSuite, sh.negotiatedVersion, sh.extensionTypes)
         {
-            clientOpener = TLSRecordOpener(keys: keys, isClient: true)
-            serverOpener = TLSRecordOpener(keys: keys, isClient: false)
+            clientOpener = TLSRecordOpener(keys: client, isClient: true)
+            serverOpener = TLSRecordOpener(keys: server, isClient: false)
         }
         clientMessages.version = sh.negotiatedVersion
         serverMessages.version = sh.negotiatedVersion
@@ -411,14 +411,18 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         return out
     }
 
-    private static func keyBlock(
-        _ keyLog: SSLKeyLog, _ clientRandom: Data, _ serverRandom: Data, _ suite: UInt16
-    ) -> TLS12KeyBlock? {
-        keyLog.secret(forClientRandom: clientRandom, label: .clientRandom).flatMap {
-            TLS12KeyBlock.derive(
-                masterSecret: $0, clientRandom: clientRandom, serverRandom: serverRandom,
-                cipherSuite: suite)
+    /// The keys of both sides from SSL 3.0 to TLS 1.2.
+    private static func olderKeys(
+        _ keyLog: SSLKeyLog, _ clientRandom: Data, _ serverRandom: Data, _ suite: UInt16, _ version: UInt16,
+        _ extensions: [UInt16]
+    ) -> (client: TLSRecordDecryptor, server: TLSRecordDecryptor)? {
+        guard let secret = keyLog.secret(forClientRandom: clientRandom, label: .clientRandom) else { return nil }
+        func keys(_ isClient: Bool) -> TLSRecordDecryptor? {
+            TLSRecordDecryptor(
+                masterSecret: secret, clientRandom: clientRandom, serverRandom: serverRandom, cipherSuite: suite,
+                version: version, isClient: isClient, encryptThenMAC: extensions.contains(22))
         }
+        return keys(true).flatMap { client in keys(false).map { (client, $0) } }
     }
 
     private mutating func feedEncrypted(
@@ -507,11 +511,13 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             newClientRandom = Data(hello.random)
         case .serverHello(let hello) where !fromClient:
             guard let keyLog, let random = newClientRandom, let suite = hello.cipherSuites.first,
-                let keys = Self.keyBlock(keyLog, random, Data(hello.random), suite)
+                let (client, server) = Self.olderKeys(
+                    keyLog, random, Data(hello.random), suite, serverHello?.negotiatedVersion ?? 0,
+                    hello.extensions.map(\.type))
             else { break }
             newClientRandom = nil
-            clientOpener?.rekey(keys)
-            serverOpener?.rekey(keys)
+            clientOpener?.rekey(client)
+            serverOpener?.rekey(server)
         default: break
         }
         return []

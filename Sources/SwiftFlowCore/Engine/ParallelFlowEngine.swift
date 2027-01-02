@@ -183,6 +183,8 @@ private final class ParallelRun {
             result.files += summary.files
             result.weirds += summary.weirds
             result.exportedFlows += summary.exportedFlows
+            result.exportedCounters += summary.exportedCounters
+            result.unread.add(summary.unread)
         }
         return result
     }

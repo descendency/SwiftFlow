@@ -162,12 +162,16 @@ public struct AnalyzerRegistry: Sendable {
     /// with the secrets of `keyLog`. Use this in place of ``register(_:ports:)``
     /// for them.
     public mutating func registerUpgrades(keyLog: SSLKeyLog?) {
+        registerUpgrades(keyLog: keyLog, serviceKeys: ServiceKeys())
+    }
+
+    mutating func registerUpgrades(keyLog: SSLKeyLog?, serviceKeys: ServiceKeys) {
         let computesMD5 = computesMD5
         add(SMTPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, computesMD5: computesMD5) }
         add(IMAPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, computesMD5: computesMD5) }
         add(POP3ConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, computesMD5: computesMD5) }
         add(FTPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
-        add(LDAPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
+        add(LDAPConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, serviceKeys: serviceKeys) }
         add(MySQLConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, computesMD5: computesMD5) }
         add(PostgreSQLConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog) }
     }

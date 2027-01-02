@@ -83,6 +83,10 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         /// The open file that it is about, and the place in it.
         var file: Int?
         var offset: UInt64 = 0
+        /// How many bytes it writes there.
+        var count = 0
+        /// The size that it gives the file.
+        var size: UInt64?
         var level: SMB2InformationLevel?
         /// What the client sends to a device or a pipe.
         var control: Data?
@@ -97,12 +101,11 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         var written: FileAssembler
 
         func files() -> [FileObject] {
-            [written.finalize(source: "SMB", fromClient: true), read.finalize(source: "SMB", fromClient: false)]
-                .compactMap {
-                    var file = $0
-                    file?.name = name.isEmpty ? nil : name
-                    return file
-                }
+            [written, read].compactMap {
+                var file = $0.finalize(source: "SMB")
+                file?.name = name.isEmpty ? nil : name
+                return file
+            }
         }
     }
 
@@ -120,6 +123,8 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     private var logins: [UInt64: NTLMStateTracker] = [:]
     private var dialectHex: String?
     private var shares: [Tree: String] = [:]
+    /// Which of them lead to pipes.
+    private var pipes: Set<Tree> = []
     private var pendingByMessageID: [UInt64: PendingRequest] = [:]
     /// Reads what each message holds, encrypted or not.
     private var connection: SMB2Connection
@@ -141,6 +146,8 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     private let maxLogins = 64
     private let maxShares = 1024
     private let maxFiles = 4096
+    /// What a client writes to a pipe looks like the input of this control.
+    private static let pipeCode: UInt32 = 0x0011_C017
     /// The largest reads and writes in common use are 8 MiB.
     private static let maxMessageBytes = 8 * 1024 * 1024 + 4096
 
@@ -202,7 +209,7 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     /// Some message is missing, which may hold a part of any open file.
     private mutating func loseFileData(fromClient: Bool) {
         for file in openFiles.keys {
-            if fromClient { openFiles[file]?.written.lose(&room) } else { openFiles[file]?.read.lose(&room) }
+            if fromClient { openFiles[file]?.written.lose() } else { openFiles[file]?.read.lose() }
         }
     }
 
@@ -365,14 +372,16 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         details.add(protection)
         var file: Int?
         var offset: UInt64 = 0
+        var (count, size) = (0, UInt64?.none)
         var level: SMB2InformationLevel?
         var control: Data?
         func open(_ name: String) -> Int? {
-            guard openFiles.count < maxFiles else { return nil }
+            // A pipe carries messages.
+            guard openFiles.count < maxFiles, !pipes.contains(tree) else { return nil }
             fileCount += 1
             openFiles[fileCount] = OpenFile(
-                name: name, start: now, tree: tree, read: FileAssembler(computesMD5: computesMD5),
-                written: FileAssembler(computesMD5: computesMD5))
+                name: name, start: now, tree: tree, read: FileAssembler(computesMD5: computesMD5, fromClient: false),
+                written: FileAssembler(computesMD5: computesMD5, fromClient: true))
             return fileCount
         }
         func find(_ id: SMB2FileID) -> Int? {
@@ -421,17 +430,25 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             created = file
         case .read(let id, let place, _): (file, offset) = (find(id), place)
         case .write(let id, let place, let data):
-            file = find(id)
-            if let file { openFiles[file]?.written.add(data, at: place, room: &room, isWrite: true) }
+            (file, offset, count) = (find(id), place, data.count)
+            if let file { openFiles[file]?.written.add(data, at: place, room: &room) }
+            if pipes.contains(tree), case .pipe(let call)? = SMB2ControlData.parse(data, code: Self.pipeCode, isReply: false) {
+                details.add(call)
+            }
         case .close(let id): file = id.isPrevious ? created : handles[id]
         case .lock(_, let locks): details.add("lock", locks.lazy.map { "\($0.kind)" })
         case .control(_, let code, let input):
             details.add("ioctl", Self.controlName(code))
             control = input
         case .queryInfo(_, let asked, _, _): level = asked
-        case .setInfo(_, let asked, _, let data):
-            details.add("info", Self.informationName(SMB2Information.parse(data, asked), isChange: true))
-            if case .rename(let name, _)? = SMB2Information.parse(data, asked) { details.add("newName", name) }
+        case .setInfo(let id, let asked, _, let data):
+            let information = SMB2Information.parse(data, asked)
+            details.add("info", Self.informationName(information, isChange: true))
+            switch information {
+            case .rename(let name, _)?: details.add("newName", name)
+            case .endOfFile(let end)?: (file, size) = (find(id), end)
+            default: break
+            }
         default: break
         }
 
@@ -452,6 +469,8 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             details: details,
             file: file,
             offset: offset,
+            count: count,
+            size: size,
             level: level,
             control: control)
         return evicted
@@ -503,7 +522,10 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         // An asynchronous response (flag 2) has another field in place of
         // the tree ID; the request has the right one, except the request that
         // connects to the tree.
-        if msg.command == .write, msg.status >> 30 == 3, let file = req?.file { openFiles[file]?.written.lose(&room) }
+        if let req, let file = req.file {
+            if req.count > 0, msg.status >> 30 == 3 { openFiles[file]?.written.fail(req.offset, req.count, &room) }
+            if let size = req.size, msg.status == 0 { openFiles[file]?.written.setSize(size, &room) }
+        }
         let isAsync = msg.flags & 2 != 0
         var tree = Tree(sessionID: req?.tree.sessionID ?? msg.sessionID, treeID: msg.treeID)
         if isAsync { tree.treeID = req?.tree.treeID ?? 0 }
@@ -514,7 +536,10 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             shares[tree] = path
         }
         let share = msg.command == .treeConnect ? req?.detail : shares[tree]
-        if msg.command == .treeDisconnect, msg.status == 0 { shares.removeValue(forKey: tree) }
+        if msg.command == .treeDisconnect, msg.status == 0 {
+            shares.removeValue(forKey: tree)
+            pipes.remove(tree)
+        }
 
         var details = req?.details ?? ProtocolDetails()
         details.add(protection)
@@ -528,10 +553,15 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             if flags.contains(.encrypts) { details.add("encryption", "session") }
         case .treeConnectReply(let share):
             details.add("share", "\(share.kind)")
+            if share.kind == .pipe, pipes.count < maxShares { pipes.insert(tree) }
             if share.encrypts { details.add("encryption", "share") }
         case .createReply(let answer):
             if let file = req?.file { handles[answer.file] = file }
             details.add("size", answer.size > 0 ? String(answer.size) : nil)
+            if let file = req?.file, answer.size > 0 {
+                openFiles[file]?.read.expect(answer.size)
+                openFiles[file]?.written.expect(answer.size)
+            }
         case .readReply(let data):
             if let file = req?.file { openFiles[file]?.read.add(data, at: req!.offset, room: &room) }
         case .output(let data):
@@ -547,7 +577,8 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         if let file = req?.file, msg.command == .close || msg.command == .create && msg.status >> 30 == 3 {
             if let closed = openFiles.removeValue(forKey: file) {
                 files = closed.files()
-                room += closed.read.waitingBytes + closed.written.waitingBytes
+                closed.read.release(&room)
+                closed.written.release(&room)
             }
             if handles.count > 2 * maxFiles { handles = handles.filter { openFiles[$0.value] != nil } }
         }

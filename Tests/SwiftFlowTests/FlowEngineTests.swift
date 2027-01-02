@@ -88,6 +88,7 @@ struct FlowEngineTests {
         // fold into 1), each with both clocks.
         #expect(sink.packets.count == 10)
         #expect(sink.packets.first?.time.offset == .zero)
+        #expect(sink.packets.prefix(3).map(\.isFromInitiator) == [true, false, true])
 
         // Flows: the TCP conversation (emitted at the final FIN) and the
         // flushed UDP exchange.

@@ -9,6 +9,8 @@ struct SFTPReader: Sendable {
         enum Action: Sendable {
             /// An operation with its own record.
             case simple(String)
+            /// A change of the attributes of an open file.
+            case change(Data, size: UInt64?)
             case open(path: String, isDirectory: Bool)
             case close(Data)
             case read(Data, offset: UInt64)
@@ -40,7 +42,7 @@ struct SFTPReader: Sendable {
     private var files: [Data: OpenFile] = [:]
     /// The sizes that the server told, to notice a file that was read in part.
     private var sizes: [String: UInt64] = [:]
-    private var room = 4 << 20
+    private var room = 16 << 20
     private static let maxCalls = 4096
 
     init(computesMD5: Bool) { self.computesMD5 = computesMD5 }
@@ -66,8 +68,8 @@ struct SFTPReader: Sendable {
         isBroken = true
         buffers = [ByteQueue(), ByteQueue()]
         for handle in files.keys {
-            files[handle]?.read.lose(&room)
-            files[handle]?.written.lose(&room)
+            files[handle]?.read.lose()
+            files[handle]?.written.lose()
         }
     }
 
@@ -78,6 +80,7 @@ struct SFTPReader: Sendable {
             let query: String
             switch call.action {
             case .simple(let text): query = text
+            case .change(let handle, _): query = "FSETSTAT \(path(handle))"
             case .open(let path, let isDirectory): query = "\(isDirectory ? "OPENDIR" : "OPEN") \(path)"
             default: continue
             }
@@ -112,7 +115,7 @@ struct SFTPReader: Sendable {
         case .close(let handle): action = .close(handle)
         case .read(let handle, let offset, _): action = .read(handle, offset: offset)
         case .write(let handle, let offset, let data):
-            files[handle]?.written.add(data, at: offset, room: &room, isWrite: true)
+            files[handle]?.written.add(data, at: offset, room: &room)
             action = .write(handle, offset: offset, data.count)
         case .readDirectory(let handle): action = .list(handle)
         case .status(let path, let follows): action = .simple("\(follows ? "STAT" : "LSTAT") \(path)")
@@ -122,7 +125,7 @@ struct SFTPReader: Sendable {
             action = .simple("SETSTAT \(path)")
         case .setHandleStatus(let handle, let attributes):
             details.add(attributes)
-            action = .simple("FSETSTAT \(path(handle))")
+            action = .change(handle, size: attributes.size)
         case .remove(let path): action = .simple("REMOVE \(path)")
         case .makeDirectory(let path, let attributes):
             details.add(attributes)
@@ -163,11 +166,19 @@ struct SFTPReader: Sendable {
                     id, call.start, isOK ? .ok : .error, query, text, (call.bytes, packet.wireLength), call.details,
                     at: now)
             ]
+        case .change(let handle, let size):
+            if isOK, let size { files[handle]?.written.setSize(size, &room) }
+            return [
+                record(
+                    id, call.start, isOK ? .ok : .error, "FSETSTAT \(path(handle))", text,
+                    (call.bytes, packet.wireLength), call.details, at: now)
+            ]
         case .open(let path, let isDirectory):
             if case .handle(let handle) = packet.content, files.count < 1024 {
                 files[handle] = OpenFile(
                     path: path, isDirectory: isDirectory, start: call.start, details: call.details,
-                    read: FileAssembler(computesMD5: computesMD5), written: FileAssembler(computesMD5: computesMD5))
+                    read: FileAssembler(computesMD5: computesMD5, fromClient: false),
+                    written: FileAssembler(computesMD5: computesMD5, fromClient: true))
                 return []
             }
             return [
@@ -180,14 +191,13 @@ struct SFTPReader: Sendable {
                 files[handle]?.readBytes += data.count
                 files[handle]?.read.add(data, at: offset, room: &room)
             } else if !isOK {
-                files[handle]?.read.lose(&room)
                 files[handle]?.details.add("error", text)
             }
-        case .write(let handle, _, let count):
+        case .write(let handle, let offset, let count):
             if isOK {
                 files[handle]?.writtenBytes += count
             } else {
-                files[handle]?.written.lose(&room)
+                files[handle]?.written.fail(offset, count, &room)
                 files[handle]?.details.add("error", text)
             }
         case .list(let handle):
@@ -205,17 +215,20 @@ struct SFTPReader: Sendable {
     private mutating func report(
         _ file: OpenFile, _ response: String?, _ status: Transaction.Status, _ id: TCPConnectionID, at now: Duration
     ) -> Transaction {
-        room += file.read.waitingBytes + file.written.waitingBytes
+        var file = file
+        if let size = sizes[file.path] {
+            file.read.expect(size)
+            if !file.details["mode"].contains("truncate") { file.written.expect(size) }
+        }
+        if file.writtenBytes > 0 { sizes[file.path] = nil }
+        file.read.release(&room)
+        file.written.release(&room)
         var details = file.details
         if file.readBytes > 0 { details.add("read", String(file.readBytes)) }
         if file.writtenBytes > 0 { details.add("written", String(file.writtenBytes)) }
         if file.isDirectory { details.add("entries", String(file.entries)) }
         var objects: [FileObject] = []
-        let isWhole = sizes[file.path].map { $0 == UInt64(file.readBytes) } ?? true
-        for var object in [
-            isWhole ? file.read.finalize(source: "SSH", fromClient: false) : nil,
-            file.written.finalize(source: "SSH", fromClient: true),
-        ].compactMap({ $0 }) {
+        for var object in [file.read, file.written].compactMap({ $0.finalize(source: "SSH") }) {
             object.name = file.path
             objects.append(object)
         }

@@ -141,6 +141,12 @@ public struct FlowTable {
         flows.read(key, hash: hash) { $0.uid } ?? recentlyClosed.read(key, hash: hash) { $0.uid }
     }
 
+    /// Whether `source` opened a flow that is active or closed recently.
+    func isInitiator(_ source: FlowEndpoint, of key: FlowKey, hash: UInt32) -> Bool? {
+        flows.read(key, hash: hash) { $0.initiator == source }
+            ?? recentlyClosed.read(key, hash: hash) { $0.initiator == source }
+    }
+
     /// ``uid(for:hash:)`` that also records the service of an open flow that
     /// has none, for protocols that one packet identifies.
     mutating func uid(for key: FlowKey, hash: UInt32, identifiedAs service: String) -> String? {

@@ -24,9 +24,9 @@ let package = Package(
         .executable(name: "swiftflow-bench", targets: ["swiftflow-bench"]),
     ],
     dependencies: [
-        // SwiftPacket 0.10.2: modular SwiftPacketCore (C-free),
+        // SwiftPacket 0.11.0: modular SwiftPacketCore (C-free),
         // SwiftPacketReassembly, and SwiftPacketCapture (libpcap/BPF).
-        .package(url: "https://github.com/descendency/SwiftPacket.git", from: "0.10.2"),
+        .package(url: "https://github.com/descendency/SwiftPacket.git", from: "0.11.0"),
         // Hashing/crypto on Linux (Apple platforms use CryptoKit).
         .package(url: "https://github.com/apple/swift-crypto.git", from: "3.0.0"),
     ],

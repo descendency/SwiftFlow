@@ -6,7 +6,8 @@ import SwiftPacketCore
 /// Per-connection LDAP v3 analyzer (RFC 4511) correlating operations by
 /// `messageID` and handing off `StartTLS` (`1.3.6.1.4.1.1466.20037`) upgrades
 /// to `TLSConnectionAnalyzer`. Messages that a SASL login only signs are read
-/// too, while those it seals stay unread.
+/// too. Those that it seals need the key of the service or of the user, see
+/// ``SessionSecrets``.
 public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
     public static let defaultPorts: [UInt16] = [389]
 
@@ -34,6 +35,7 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
     private let maxBufferBytes = 512 * 1024
     private var clientLayer = SASLLayer()
     private var serverLayer = SASLLayer()
+    private var login = ServiceLogin(ServiceKeys())
     /// Facts that belong to no operation with an answer.
     private var notes = ProtocolDetails()
 
@@ -51,6 +53,11 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
         self.keyLog = keyLog
     }
 
+    init(connection: TCPConnectionID, keyLog: SSLKeyLog?, serviceKeys: ServiceKeys) {
+        self.init(connection: connection, keyLog: keyLog)
+        login = ServiceLogin(serviceKeys)
+    }
+
     mutating func read(
         _ event: ConnectionStreamEvent,
         at now: Duration
@@ -58,11 +65,10 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
 
         switch event {
         case .data(.clientToServer, let data):
-            clientLayer.open(data, into: &clientBuffer)
-            if let level = clientLayer.level { notes.add("ldap.protection", level) }
-            if clientBuffer.count > maxBufferBytes {
-                clientBuffer.removeAll()
-                return []
+            clientLayer.open(data, fromServer: false, with: &login, into: &clientBuffer)
+            if let level = clientLayer.level {
+                notes.add("ldap.protection", level)
+                notes.add("ldap.cipher", login.cipher)
             }
             // Whatever follows StartTLS is left for the TLS analyzer until the
             // server answers.
@@ -70,6 +76,7 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
             while !clientBuffer.isEmpty, startTLSID == nil {
                 guard let msg = LDAPMessage.parseChecked(clientBuffer.unread) else {
                     if Self.skipUnparsedElement(in: &clientBuffer) { continue }
+                    if clientBuffer.count > maxBufferBytes { clientBuffer.removeAll() }
                     break
                 }
                 let content = Self.operationContent(of: clientBuffer.unread)
@@ -77,6 +84,7 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
                 let (name, detail) = Self.describeClient(msg.operation, content: content)
                 var requestedDN: String?
                 if case let .bindRequest(_, dn, _) = msg.operation { requestedDN = dn }
+                if case .bind(_, _, .sasl(_, let token?))? = msg.body { read(token) }
                 if case .unbindRequest = msg.operation {
                     notes.add("ldap.operation", "UNBIND")
                     continue
@@ -107,16 +115,16 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
             return out
 
         case .data(.serverToClient, let data):
-            serverLayer.open(data, into: &serverBuffer)
-            if let level = serverLayer.level { notes.add("ldap.protection", level) }
-            if serverBuffer.count > maxBufferBytes {
-                serverBuffer.removeAll()
-                return []
+            serverLayer.open(data, fromServer: true, with: &login, into: &serverBuffer)
+            if let level = serverLayer.level {
+                notes.add("ldap.protection", level)
+                notes.add("ldap.cipher", login.cipher)
             }
             var out: [Transaction] = []
             while !serverBuffer.isEmpty {
                 guard let msg = LDAPMessage.parseChecked(serverBuffer.unread) else {
                     if Self.skipUnparsedElement(in: &serverBuffer) { continue }
+                    if serverBuffer.count > maxBufferBytes { serverBuffer.removeAll() }
                     break
                 }
                 let content = Self.operationContent(of: serverBuffer.unread)
@@ -144,6 +152,7 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
                 }
                 guard var req = pendingByID.removeValue(forKey: msg.messageID) else { continue }
                 if msg.messageID == startTLSID { startTLSID = nil }
+                if case .bindResult(_, let token?)? = msg.body { read(token) }
                 let (resultCode, diag) = Self.extractResult(msg.operation, content: content)
                 req.details.add(answer: msg)
                 if let requested = req.bindDN, resultCode == 0 { bindDN = requested }
@@ -209,6 +218,11 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
             pendingByID.removeAll()
             return remaining.map(unanswered)
         }
+    }
+
+    private mutating func read(_ token: Data) {
+        login.read(token)
+        notes.add("ldap.principal", login.user)
     }
 
     private func unanswered(_ req: PendingOp) -> Transaction {
@@ -318,6 +332,7 @@ extension ProtocolDetails {
                 add("auth", name.isEmpty ? "anonymous" : password.isEmpty ? "unauthenticated" : "simple")
             case .sasl(let mechanism, let token):
                 add("auth", mechanism)
+                add("mechanism", token.flatMap(ServiceLogin.mechanism))
                 add("user", SASLExchange(mechanism: mechanism, initialResponse: token ?? Data()).username)
             case .other: break
             }
@@ -371,8 +386,12 @@ private struct SASLLayer: Sendable {
     private var skipped = 0
     private static let maxMessage = 1 << 24
     private static let maxSigned = 512 * 1024
+    /// Windows sends no more in one sealed message.
+    private static let maxSealed = 10 << 20
 
-    mutating func open(_ data: Data, into output: inout ByteQueue) {
+    mutating func open(
+        _ data: Data, fromServer: Bool, with login: inout ServiceLogin, into output: inout ByteQueue
+    ) {
         if !isOn {
             // Each LDAP message starts with 0x30, and a length with zero.
             guard data.first == 0, output.isEmpty else { return output.append(data) }
@@ -391,32 +410,19 @@ private struct SASLLayer: Sendable {
             let size = bytes.prefix(4).reduce(0) { $0 << 8 | Int($1) }
             guard size >= 16, size <= Self.maxMessage else { return waiting.removeAll() }
             let start = [UInt8](bytes.dropFirst(4).prefix(4))
-            let isKerberos = start[0] == 5 && start[1] == 4
-            let isNTLM = start == [1, 0, 0, 0]
-            guard isKerberos || isNTLM else { return waiting.removeAll() }
-            if (isKerberos && start[2] & 2 != 0) || size > Self.maxSigned {
+            guard ServiceLogin.isKnown(start) else { return waiting.removeAll() }
+            let isClosed = ServiceLogin.isSealed(start) && !login.opens
+            if isClosed || size > (login.opens ? Self.maxSealed : Self.maxSigned) {
                 level = "sealed"
                 skipped = max(0, 4 + size - waiting.count)
                 waiting.removeFirst(4 + size - skipped)
                 continue
             }
             guard let message = SASLProtectedMessage.parse(bytes) else { return }
-            let content: Data
-            if isKerberos {
-                guard let message = GSSWrapToken(message.token)?.signedMessage else { return waiting.removeAll() }
-                content = message
-            } else {
-                content = message.token.dropFirst(16)
-            }
+            let opened = login.open(message.token, fromServer: fromServer)
             waiting.removeFirst(message.bytesConsumed)
-            // NTLM does not tell whether it sealed a message.
-            if let first = BERGuard.first(in: content), content.first == 0x30,
-                first.content.endIndex <= content.endIndex {
-                level = "signed"
-                output.append(content)
-            } else {
-                level = "sealed"
-            }
+            level = opened?.isSealed == false ? "signed" : "sealed"
+            if let opened { output.append(opened.message) }
         }
     }
 

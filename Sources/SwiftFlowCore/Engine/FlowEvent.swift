@@ -20,6 +20,9 @@ public struct PacketSummary: Sendable {
     public let byteCount: Int
     /// The L4 payload (TCP/UDP segment data or ICMP message body).
     public let payload: Data
+    /// Whether the side that opened the flow sent the packet. `nil` outside a
+    /// ``FlowEngine``.
+    public var isFromInitiator: Bool?
 
     public init(
         time: CaptureTime,
@@ -113,8 +116,11 @@ public enum FlowEvent: Sendable {
     case file(FileEvent)
     /// A protocol anomaly (bad checksum, malformed header, reassembly gap).
     case weird(Weird)
-    /// A flow that a router or probe reported with NetFlow or IPFIX.
+    /// A flow that a router or probe reported with NetFlow or IPFIX, or a
+    /// packet that a switch sampled with sFlow.
     case exportedFlow(ExportedFlow, CaptureTime)
+    /// Counters that a switch sent with sFlow.
+    case exportedCounters(ExportedCounters, CaptureTime)
 }
 
 /// A minimal publish/subscribe bus. Handlers run synchronously in

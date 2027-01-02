@@ -352,7 +352,8 @@ private struct SCPReader: Sendable {
                 guard current!.place == file.size, let end = buffer.unread.first else { return }
                 buffer.removeFirst(1)
                 if end == 0, files.count < Self.maxFiles,
-                    var object = current!.content.finalize(source: "SSH", fromClient: sender == 0) {
+                    var object = current!.content.finalize(source: "SSH") {
+                    object.fromClient = sender == 0
                     object.name = file.name
                     files.append(object)
                 }
@@ -363,7 +364,7 @@ private struct SCPReader: Sendable {
                 guard let (message, size) = try SCPMessage.parse(buffer.unread) else { return }
                 buffer.removeFirst(size)
                 if case .file(_, let size, let name) = message {
-                    current = (name, size, 0, FileAssembler(computesMD5: computesMD5))
+                    current = (name, size, 0, FileAssembler(computesMD5: computesMD5, fromClient: false))
                 }
             } catch {
                 (isBroken, buffer) = (true, ByteQueue())

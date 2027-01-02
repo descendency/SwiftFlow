@@ -577,11 +577,12 @@ struct AnalyzerRobustnessTests {
         func files(_ steps: [Step]) -> [String] {
             play(SMB2ConnectionAnalyzer(connection: Self.id), steps + echo).map {
                 "\($0.query ?? "-") \($0.status.rawValue) \($0.files.first?.totalBytes ?? 0)"
+                    + ($0.files.first?.sha256 == "" ? " without hash" : "")
             }
         }
         let first = pieces(write(1, 6_000_000)) + [.server(smb(9, 1, response: true))]
         #expect(files(first) == ["WRITE ok 0", "ECHO ok 0", "FILE  unanswered 6000000"])
-        #expect(files(first + pieces(write(2, 12_000_000))) == ["WRITE ok 0", "ECHO ok 0"])
+        #expect(files(first + pieces(write(2, 12_000_000))) == ["WRITE ok 0", "ECHO ok 0", "FILE  unanswered 6000000 without hash"])
     }
 
     // MARK: LDAP
