@@ -17,6 +17,12 @@ before 1.0, a minor version can change the API.
   `FileObject.missingBytes` says how much was not seen.
 - `FlowEvent.exportedCounters` for the counters that a switch sends with sFlow 5. The packets that
   it samples are `exportedFlow` events with the format `sflow`. Port 6343 is on by default.
+- Captures with the link types IPv4, IPv6, PPP, FDDI and NFLOG have flows, and so do frames with
+  VN-Tag and PBB headers.
+- `FlowEngine.Summary.unread` counts the frames that nothing could be read from, by link type or
+  EtherType. Without it, a capture of an unknown kind looked like one without traffic.
+- QUIC is recognized on every UDP port, not only 443.
+- `PacketSummary.isFromInitiator` tells which side of the flow sent a packet.
 
 ### Changed
 - **Breaking:** `FlowEvent` has the case `exportedCounters`. An exhaustive `switch` needs it.

@@ -184,6 +184,10 @@ public struct DecodedSession {
     // MARK: - Layer views (typed slots, no boxing)
 
     public var ethernet: Ethernet? { stack.ethernet }
+    /// The BSD loopback header.
+    public var loopback: Loopback? { stack.loopback }
+    /// The link type of the capture that the packet is from.
+    public var linkType: LinkType? { stack.linkType }
     /// Outermost 802.1Q / 802.1ad VLAN tag (non-boxing fast slot).
     public var vlan: Dot1Q? { stack.vlan }
     /// Inner 802.1Q VLAN tag for Q-in-Q frames (non-boxing fast slot).

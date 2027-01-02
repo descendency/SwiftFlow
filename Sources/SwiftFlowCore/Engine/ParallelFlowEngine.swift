@@ -184,6 +184,7 @@ private final class ParallelRun {
             result.weirds += summary.weirds
             result.exportedFlows += summary.exportedFlows
             result.exportedCounters += summary.exportedCounters
+            result.unread.add(summary.unread)
         }
         return result
     }

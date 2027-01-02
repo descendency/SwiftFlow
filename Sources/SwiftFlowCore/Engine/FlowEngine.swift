@@ -98,6 +98,8 @@ public struct FlowEngine: Sendable {
         public var exportedFlows = 0
         /// Reports of counters that came with sFlow.
         public var exportedCounters = 0
+        /// Frames without any protocol that the decoder knows.
+        public var unread = UnreadFrames()
         public var duration: Duration = .zero
     }
 
@@ -227,9 +229,12 @@ public struct FlowEngine: Sendable {
             if let identity, let sample = session.flowPacket(for: identity) {
                 closedFlows = ClosedFlows(flows.observe(sample, hash: hash))
             }
+            if identity == nil, let reason = session.unreadReason { summary.unread.add(reason) }
 
             if configuration.packetEvents, let identity {
-                bus.publish(.packet(session.packetSummary(for: identity, at: time)))
+                var packet = session.packetSummary(for: identity, at: time)
+                packet.isFromInitiator = flows.isInitiator(identity.source, of: identity.key, hash: hash)
+                bus.publish(.packet(packet))
             }
 
             if configuration.weirdDetection {

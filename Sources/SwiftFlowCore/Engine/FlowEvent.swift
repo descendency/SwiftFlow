@@ -20,6 +20,9 @@ public struct PacketSummary: Sendable {
     public let byteCount: Int
     /// The L4 payload (TCP/UDP segment data or ICMP message body).
     public let payload: Data
+    /// Whether the side that opened the flow sent the packet. `nil` outside a
+    /// ``FlowEngine``.
+    public var isFromInitiator: Bool?
 
     public init(
         time: CaptureTime,
