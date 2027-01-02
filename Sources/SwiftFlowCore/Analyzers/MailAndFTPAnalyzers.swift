@@ -96,6 +96,7 @@ public struct SMTPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
     private var expectingAuthResponse = false
     private var envelope = Envelope()
     private var pending = ReplyQueue<PendingCommand>(capacity: 256)
+    static let service = "smtp"
     var upgradedTLS: TLSConnectionAnalyzer?
     private let maxBufferBytes = 65_536
 
@@ -530,6 +531,7 @@ public struct IMAPConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
     private var literalTag: String?
     private var pendingByTag: [String: PendingCommand] = [:]
     private var commandCount = 0
+    static let service = "imap"
     var upgradedTLS: TLSConnectionAnalyzer?
     private let maxBufferBytes = 65_536
     /// What the server said without a command to answer.
@@ -781,6 +783,7 @@ public struct POP3ConnectionAnalyzer: UpgradableAnalyzer, FileCarvingAnalyzer {
     /// line is an answer, not a command.
     private var expectingAuthResponse = false
     private var pending = ReplyQueue<PendingCommand>(capacity: 256)
+    static let service = "pop3"
     var upgradedTLS: TLSConnectionAnalyzer?
     private let maxBufferBytes = 65_536
 
@@ -1025,6 +1028,7 @@ public struct FTPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
     private var multilineCode: Int?
     /// What the server said first about the transfer it answers now.
     private var preliminary: PreliminaryReply?
+    static let service = "ftp"
     var upgradedTLS: TLSConnectionAnalyzer?
     private let maxBufferBytes = 65_536
 

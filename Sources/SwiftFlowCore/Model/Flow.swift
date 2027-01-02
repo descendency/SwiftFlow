@@ -66,7 +66,9 @@ public struct Flow: Sendable, Equatable, Codable {
     public let responder: FlowEndpoint
     public let transport: TransportProtocol
     /// The application protocol (`http`, `ssl`, `dns`, …): analyzer-derived
-    /// when available, otherwise a port heuristic.
+    /// when available, otherwise a port heuristic. A connection that changes
+    /// its protocol or carries another inside has all of them in the order in
+    /// which they were recognized, as in `smtp,ssl`. See ``services``.
     public let service: String?
     /// Seconds between the first and last packet.
     public let duration: TimeInterval
@@ -137,6 +139,15 @@ public struct Flow: Sendable, Equatable, Codable {
     /// port-bearing transports, the ICMP message *code* for ICMP.
     public var reportedResponderPort: UInt16 {
         icmpCode.map(UInt16.init) ?? responder.port
+    }
+
+    /// The names in ``service``.
+    public var services: [String] { service?.split(separator: ",").map(String.init) ?? [] }
+
+    /// `list` with `name` at its end, unless it has it.
+    static func services(_ list: String?, adding name: String) -> String {
+        guard let list, list != name else { return name }
+        return list.split(separator: ",").contains { $0 == name } ? list : list + "," + name
     }
 
     func withService(_ newService: String) -> Flow {

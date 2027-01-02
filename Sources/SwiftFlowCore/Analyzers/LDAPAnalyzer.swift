@@ -31,6 +31,7 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
     private var pendingByID: [Int: PendingOp] = [:]
     /// The StartTLS request waiting for its answer.
     private var startTLSID: Int?
+    static let service = "ldap"
     var upgradedTLS: TLSConnectionAnalyzer?
     private let maxBufferBytes = 512 * 1024
     private var clientLayer = SASLLayer()

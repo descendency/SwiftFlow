@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import SwiftFlow
+@testable import SwiftFlowCore
 
 @Suite("Flow UID")
 struct FlowUIDTests {
@@ -180,6 +181,30 @@ struct FlowTableTests {
         let records = table.flush()
         #expect(records.first?.service == "ssl")
         #expect(records.first?.uid == uid)
+    }
+
+    @Test("A connection keeps every service in the order of recognition")
+    func services() throws {
+        let c = ep("10.0.0.1", 40000), s = ep("10.0.0.2", 25)  // 25 → smtp by port
+        let key = FlowKey(transport: .tcp, between: c, and: s)
+        var table = FlowTable()
+        _ = table.observe(tcp(c, s, syn: true, at: 0))
+        #expect(table.snapshot().first?.services == ["smtp"])
+        for service in ["smtp", "smtp", "ssl", "smtp", "http2", "http", "ssl"] { table.noteService(service, for: key) }
+        let flow = try #require(table.flush().first)
+        #expect(flow.service == "smtp,ssl,http2,http" && flow.services == ["smtp", "ssl", "http2", "http"])
+        #expect(table.closedWithGuess.isEmpty)
+
+        // A closed flow tells whether only the port suggested its service.
+        for (known, port) in [(false, UInt16(40001)), (true, 40002)] {
+            let client = ep("10.0.0.1", port)
+            _ = table.observe(tcp(client, s, syn: true, at: 1))
+            if known { table.noteService("smtp", for: FlowKey(transport: .tcp, between: client, and: s)) }
+            #expect(table.closedWithGuess.isEmpty)
+        }
+        let closed = table.expireIdle(at: Date(timeIntervalSince1970: 1_900_000_000))
+        #expect(closed.map(\.service) == ["smtp", "smtp"])
+        #expect(table.closedWithGuess == Set(closed.filter { $0.originator.port == 40001 }.map(\.uid)))
     }
 
     @Test("An ICMP echo exchange folds into one flow, type/code in the port slots")

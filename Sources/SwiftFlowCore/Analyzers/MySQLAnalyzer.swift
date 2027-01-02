@@ -107,6 +107,7 @@ public struct MySQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer, Fil
     private var isOpaque = false
     private var pending = ReplyQueue<Request>(capacity: 1024)
     private var later = ProtocolDetails()
+    static let service = "mysql"
     var upgradedTLS: TLSConnectionAnalyzer?
 
     public init(connection: TCPConnectionID) {

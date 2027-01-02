@@ -34,7 +34,7 @@ dns|AAAA ipv4only.example.test|NOERROR, 0 answer(s)|ok|authority=SOA edns=size 1
 dns|TYPE65280 old.example.test|NOTIMP, 0 answer(s)|error|edns=size 1232 flags=RD,RD RA|
 flow|dns|
 # 10.1.0.109:49166 10.2.9.4:21
-flow|ftp|ftp.code=220
+flow|ftp,ssl|ftp.code=220
 ftp|AUTH TLS|234 Proceed with negotiation|ok||
 ftp|LIST|226 Transfer complete|ok|preliminary=150|
 ftp|PASS ***|230 Logged in|ok||
@@ -154,7 +154,7 @@ flow|http|
 http|GET /document/78657|206 Partial Content|ok|range=bytes=0-99,900-999 responseType=multipart/byteranges server=bench/1.0|-:353:b3905c7c2f837275674b0ff57940ba8fc64ee45705adf039e0c15123c77cedd0
 http|GET /page/6341|200 OK|ok|interim=103 responseType=text/html server=bench/1.0|-:13:c02e777315c8428068acc291927bb5e9cb0fb6ab42693a1ac9de022d3448d45c
 # 10.1.0.128:49176 10.2.17.2:443
-flow|http3|http3.frame=SETTINGS,HEADERS,DATA http3.setting=QPACK_MAX_TABLE_CAPACITY 4096,QPACK_BLOCKED_STREAMS 100,MAX_FIELD_SECTION_SIZE 65536,QPACK_MAX_TABLE_CAPACITY 65536,MAX_FIELD_SECTION_SIZE 262144,unknown 0xbc 7 http3.stream=control,qpack-encoder,qpack-decoder quic.close=H3_NO_ERROR quic.error=H3_NO_ERROR quic.frame=CRYPTO,PADDING,ACK,STREAM,HANDSHAKE_DONE,NEW_TOKEN,CONNECTION_CLOSE quic.packet=initial,handshake,1-rtt quic.ticket=new
+flow|quic,http3|http3.frame=SETTINGS,HEADERS,DATA http3.setting=QPACK_MAX_TABLE_CAPACITY 4096,QPACK_BLOCKED_STREAMS 100,MAX_FIELD_SECTION_SIZE 65536,QPACK_MAX_TABLE_CAPACITY 65536,MAX_FIELD_SECTION_SIZE 262144,unknown 0xbc 7 http3.stream=control,qpack-encoder,qpack-decoder quic.close=H3_NO_ERROR quic.error=H3_NO_ERROR quic.frame=CRYPTO,PADDING,ACK,STREAM,HANDSHAKE_DONE,NEW_TOKEN,CONNECTION_CLOSE quic.packet=initial,handshake,1-rtt quic.ticket=new
 http3|GET /status/400|400|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
 http3|GET /status/401|401|error|challenge=bearer responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
 http3|GET /status/403|403|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
@@ -210,7 +210,7 @@ dns|NAPTR sip.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA
 dns|SRV _ldap._tcp.example.test|NOERROR, 1 answer(s)|ok|edns=size 1232 flags=RD,RD RA|
 flow|dns|
 # 10.1.0.134:49158 10.2.1.2:80
-flow|websocket|
+flow|http,websocket|
 http|GET /chat|101 Switching Protocols|ok|upgrade=websocket|
 websocket|/chat|close 1000 normal closure|ok|client=1 text server=1 text|
 # 10.1.0.135:49156 10.2.25.1:5060
@@ -333,7 +333,7 @@ http2|GET /status/429|429|error|responseType=text/html server=bench|-:120:9b82f5
 http2|GET /status/431|431|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
 http2|POST /status/413|413|error|responseType=text/html server=bench|-:400:3c975cf97d9d5006021101f9ddc74e219509533da3d5d44264538b6cb97b1b62,-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
 # 10.1.0.176:49153 10.2.16.4:443
-flow|http2|http2.frame=HEADERS,SETTINGS,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
+flow|ssl,http2|http2.frame=HEADERS,SETTINGS,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
 http2|GET /status/301|301|ok|location=/other server=bench|
 http2|GET /status/302|302|ok|location=/other server=bench|
 http2|GET /status/303|303|ok|location=/other server=bench|
@@ -441,7 +441,7 @@ pgsql|INSERT INTO orders VALUES (1)|ParseComplete|ok||
 pgsql|LOGIN|OK|ok|client=bench login=scram-sha-256|
 pgsql|SELECT * FROM order|ERROR: relation "order" does not exist|error|error=42P01|
 # 10.1.0.193:49163 10.2.16.2:443
-flow|http2|http2.frame=DATA,HEADERS,SETTINGS,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
+flow|ssl,http2|http2.frame=DATA,HEADERS,SETTINGS,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
 http2|GET /status/400|400|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
 http2|GET /status/401|401|error|challenge=bearer responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
 http2|GET /status/403|403|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
@@ -460,7 +460,7 @@ flow|syslog|
 syslog|local4.notice web1.example.test evntslog||ok|format=ietf process=7318 time=utc,fraction|
 syslog|user.notice -||ok|format=no-header|
 # 10.1.0.197:49152 10.2.5.4:22
-flow|ssh-channel|ssh.disconnect=by-application ssh.disconnectText=disconnected by user
+flow|ssh|ssh.disconnect=by-application ssh.disconnectText=disconnected by user
 ssh-auth|none bench|failure|error|method=none remaining=publickey,password,keyboard-interactive user=bench|
 ssh-auth|publickey bench|success|ok|key=SHA256:bd1Q8jLJ2l8VGFrbppnbkvMbHBXH6fi/JIspMReL7NI keyAlgorithm=ssh-ed25519 method=publickey user=bench|
 ssh-auth|publickey-query bench|accepted|ok|key=SHA256:bd1Q8jLJ2l8VGFrbppnbkvMbHBXH6fi/JIspMReL7NI keyAlgorithm=ssh-ed25519 method=publickey-query user=bench|
@@ -748,7 +748,7 @@ redis|UNWATCH|OK|ok|type=simple-string|
 redis|WATCH stock|OK|ok|type=simple-string|
 redis|WATCH stock|OK|ok|type=simple-string|
 # 10.1.0.239:49162 10.2.16.2:443
-flow|http2|http2.connection=shutdown http2.error=NO_ERROR http2.frame=DATA,HEADERS,SETTINGS,PING,GOAWAY,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
+flow|ssl,http2|http2.connection=shutdown http2.error=NO_ERROR http2.frame=DATA,HEADERS,SETTINGS,PING,GOAWAY,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
 http2|GET /last|200|ok|responseType=text/html server=bench|-:100:9917c7f497a72a84f23eee01ae54c9454e9794d26f8535adcedee63e18a93403
 http2|GET /|200|ok|responseType=text/html server=bench|-:100:9917c7f497a72a84f23eee01ae54c9454e9794d26f8535adcedee63e18a93403
 tls|host-32.example.test|TLS 1.3, TLS_AES_128_GCM_SHA256|ok|exchange=ecdhe extension=grease,server_name,extended_master_secret,renegotiation_info,supported_groups,ec_point_formats,session_ticket,alpn,status_request,signature_algorithms,signed_certificate_timestamp,key_share,psk_key_exchange_modes,supported_versions,compress_certificate,encrypted_client_hello,padding group=x25519 handshake=full serverExtension=supported_versions,key_share,server_name,alpn|
@@ -1196,7 +1196,7 @@ ftp|TYPE E|504 Type not supported|error||
 ftp|USER alice|331 Password required|ok||
 ftp|USER alice|331 Password required|ok||
 # 10.1.0.7:49160 10.2.16.3:443
-flow|http2|http2.frame=DATA,HEADERS,SETTINGS,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
+flow|ssl,http2|http2.frame=DATA,HEADERS,SETTINGS,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
 http2|DELETE /api/items/7|204|ok|server=bench|
 http2|HEAD /file.zip|200|ok|server=bench|
 http2|OPTIONS /api/items|204|ok|server=bench|
@@ -1204,7 +1204,7 @@ http2|PATCH /api/items/7|200|ok|requestType=application/merge-patch+json respons
 http2|PUT /api/items/7|200|ok|responseType=text/html server=bench|-:120:4f664b6376bf677ee8d6291046314fd4c33488e4235c8bef974eddbcffd73d10,-:90:a1424ebf5d9fa4287933b6adaab84398a9313f1492b406e6fc799cdbdaf859bc
 tls|host-7.example.test|TLS 1.3, TLS_CHACHA20_POLY1305_SHA256|ok|exchange=ecdhe extension=grease,server_name,extended_master_secret,renegotiation_info,supported_groups,ec_point_formats,session_ticket,alpn,status_request,signature_algorithms,signed_certificate_timestamp,key_share,psk_key_exchange_modes,supported_versions,compress_certificate,encrypted_client_hello,padding group=x25519 handshake=full serverExtension=supported_versions,key_share,server_name,alpn|
 # 10.1.0.80:49161 10.2.16.1:443
-flow|http2|http2.error=PROTOCOL_ERROR,INTERNAL_ERROR,STREAM_CLOSED,CONNECT_ERROR,HTTP_1_1_REQUIRED,FLOW_CONTROL_ERROR http2.frame=HEADERS,RST_STREAM,SETTINGS,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
+flow|ssl,http2|http2.error=PROTOCOL_ERROR,INTERNAL_ERROR,STREAM_CLOSED,CONNECT_ERROR,HTTP_1_1_REQUIRED,FLOW_CONTROL_ERROR http2.frame=HEADERS,RST_STREAM,SETTINGS,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
 http2|CONNECT||error|error=CONNECT_ERROR|
 http2|GET /broken||error|error=INTERNAL_ERROR|
 http2|GET /late||error|error=STREAM_CLOSED|
@@ -1213,7 +1213,7 @@ http2|GET /old-login||error|error=HTTP_1_1_REQUIRED|
 http2|GET /window||error|error=FLOW_CONTROL_ERROR|
 tls|host-85.example.test|TLS 1.3, TLS_CHACHA20_POLY1305_SHA256|ok|exchange=ecdhe extension=grease,server_name,extended_master_secret,renegotiation_info,supported_groups,ec_point_formats,session_ticket,alpn,status_request,signature_algorithms,signed_certificate_timestamp,key_share,psk_key_exchange_modes,supported_versions,compress_certificate,encrypted_client_hello,padding group=x25519 handshake=full serverExtension=supported_versions,key_share,server_name,alpn|
 # 10.1.0.81:49160 10.2.16.2:443
-flow|http2|http2.frame=DATA,HEADERS,SETTINGS,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
+flow|ssl,http2|http2.frame=DATA,HEADERS,SETTINGS,WINDOW_UPDATE http2.setting=HEADER_TABLE_SIZE 65536,ENABLE_PUSH 0,INITIAL_WINDOW_SIZE 6291456,MAX_HEADER_LIST_SIZE 262144,MAX_CONCURRENT_STREAMS 128,INITIAL_WINDOW_SIZE 65536,MAX_FRAME_SIZE 16777215
 http2|GET /status/500|500|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
 http2|GET /status/501|501|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
 http2|GET /status/502|502|error|responseType=text/html server=bench|-:120:9b82f56078d0f5c153700dd4483f99373f6f044f8ffb2dbcd6b84eabf1c971da
@@ -1360,7 +1360,7 @@ redis|GET rate|4|ok|type=bulk-string|
 redis|GET rate|5|ok|type=bulk-string|
 redis|HELLO 3|[7 entries]|ok|type=array,map,integer,bulk-string|
 # 10.1.1.109:49154 10.2.17.2:443
-flow|http3|http3.frame=SETTINGS,HEADERS http3.setting=QPACK_MAX_TABLE_CAPACITY 4096,QPACK_BLOCKED_STREAMS 100,MAX_FIELD_SECTION_SIZE 65536,QPACK_MAX_TABLE_CAPACITY 65536,MAX_FIELD_SECTION_SIZE 262144,unknown 0xbc 7 http3.stream=control,qpack-encoder,qpack-decoder quic.frame=CRYPTO,PADDING,ACK,STREAM,HANDSHAKE_DONE,NEW_TOKEN quic.packet=initial,handshake,1-rtt quic.ticket=new
+flow|quic,http3|http3.frame=SETTINGS,HEADERS http3.setting=QPACK_MAX_TABLE_CAPACITY 4096,QPACK_BLOCKED_STREAMS 100,MAX_FIELD_SECTION_SIZE 65536,QPACK_MAX_TABLE_CAPACITY 65536,MAX_FIELD_SECTION_SIZE 262144,unknown 0xbc 7 http3.stream=control,qpack-encoder,qpack-decoder quic.frame=CRYPTO,PADDING,ACK,STREAM,HANDSHAKE_DONE,NEW_TOKEN quic.packet=initial,handshake,1-rtt quic.ticket=new
 http3|GET /status/301|301|ok|location=/other server=bench|
 http3|GET /status/302|302|ok|location=/other server=bench|
 http3|GET /status/303|303|ok|location=/other server=bench|
@@ -1481,7 +1481,7 @@ flow|syslog|
 syslog|local4.notice web1.example.test evntslog||ok|data=exampleSDID@32473 format=ietf process=3833 text=utf-8 time=utc,fraction|
 syslog|local4.notice web1.example.test evntslog||ok|data=exampleSDID@32473,examplePriority@32473 format=ietf process=12183 text=none time=utc,fraction|
 # 10.1.1.142:49154 10.2.4.4:443
-flow|http2|http2.frame=DATA,HEADERS,SETTINGS tls.handshake=new-session-ticket
+flow|ssl,http2|http2.frame=DATA,HEADERS,SETTINGS tls.handshake=new-session-ticket
 http2|POST /item/76008|200|ok||-:495:35893399ee5afd5add31fcf7346a17c8eea4f24c3dbd4c42917f9f0f00c2c114,-:2128:6731621643895b7eb122d592fc0d45f9d965fc2813a142138accbc1ceb166f48
 tls|host-143.example.test|TLS 1.3, TLS_AES_128_GCM_SHA256|ok|exchange=psk-ecdhe extension=grease,server_name,extended_master_secret,renegotiation_info,supported_groups,ec_point_formats,session_ticket,alpn,status_request,signature_algorithms,signed_certificate_timestamp,key_share,psk_key_exchange_modes,supported_versions,compress_certificate,encrypted_client_hello,pre_shared_key group=x25519 handshake=resume.psk serverExtension=supported_versions,key_share,pre_shared_key,server_name,alpn|
 # 10.1.1.142:49163 10.2.22.3:514
@@ -1672,7 +1672,7 @@ bgp|OPEN AS65001 10.255.0.1|OPEN AS65002 10.255.0.2|ok|capability=Multiprotocol 
 bgp|UPDATE +1 -0||ok|attribute=ORIGIN,AS_PATH,NEXT_HOP,LOCAL_PREF family=ipv4-unicast nextHop=10.255.0.1 origin=IGP path=AS_CONFED_SEQUENCE 65001 65010,AS_CONFED_SET 65011 65012 route=192.0.2.0/24|
 flow|bgp|
 # 10.1.1.35:49152 10.2.5.2:22
-flow|ssh-forward|ssh.disconnect=by-application ssh.disconnectText=disconnected by user ssh.request=tcpip-forward,cancel-tcpip-forward
+flow|ssh|ssh.disconnect=by-application ssh.disconnectText=disconnected by user ssh.request=tcpip-forward,cancel-tcpip-forward
 ssh-auth|none bench|failure|error|method=none remaining=publickey,password,keyboard-interactive user=bench|
 ssh-auth|publickey bench|success|ok|key=SHA256:4pv4iqlWXkkdtfOWycQs+BEbAlXrmWlDAOC9oGckrsk keyAlgorithm=ssh-ed25519 method=publickey user=bench|
 ssh-auth|publickey-query bench|accepted|ok|key=SHA256:4pv4iqlWXkkdtfOWycQs+BEbAlXrmWlDAOC9oGckrsk keyAlgorithm=ssh-ed25519 method=publickey-query user=bench|
@@ -2181,7 +2181,7 @@ bgp|UPDATE +1 -0||ok|attribute=ORIGIN,AS_PATH,MP_REACH_NLRI,PREFIX_SID family=ip
 # 10.2.27.4:179 10.1.1.118:49159
 bgp|NOTIFICATION Cease/Administrative Reset||error|error=6.4|
 # 2001:db8:1:1::123:49153 2001:db8:2:11::1:443
-flow|http3|http3.frame=SETTINGS,HEADERS,DATA http3.setting=QPACK_MAX_TABLE_CAPACITY 4096,QPACK_BLOCKED_STREAMS 100,MAX_FIELD_SECTION_SIZE 65536,QPACK_MAX_TABLE_CAPACITY 65536,MAX_FIELD_SECTION_SIZE 262144,unknown 0xbc 7 http3.stream=control,qpack-encoder,qpack-decoder quic.close=H3_NO_ERROR quic.error=H3_REQUEST_REJECTED,H3_INTERNAL_ERROR,H3_VERSION_FALLBACK,H3_CONNECT_ERROR,H3_MESSAGE_ERROR,H3_REQUEST_INCOMPLETE,H3_NO_ERROR quic.frame=CRYPTO,PADDING,ACK,STREAM,HANDSHAKE_DONE,NEW_TOKEN,RESET_STREAM,STOP_SENDING,CONNECTION_CLOSE quic.packet=initial,handshake,1-rtt quic.ticket=new
+flow|quic,http3|http3.frame=SETTINGS,HEADERS,DATA http3.setting=QPACK_MAX_TABLE_CAPACITY 4096,QPACK_BLOCKED_STREAMS 100,MAX_FIELD_SECTION_SIZE 65536,QPACK_MAX_TABLE_CAPACITY 65536,MAX_FIELD_SECTION_SIZE 262144,unknown 0xbc 7 http3.stream=control,qpack-encoder,qpack-decoder quic.close=H3_NO_ERROR quic.error=H3_REQUEST_REJECTED,H3_INTERNAL_ERROR,H3_VERSION_FALLBACK,H3_CONNECT_ERROR,H3_MESSAGE_ERROR,H3_REQUEST_INCOMPLETE,H3_NO_ERROR quic.frame=CRYPTO,PADDING,ACK,STREAM,HANDSHAKE_DONE,NEW_TOKEN,RESET_STREAM,STOP_SENDING,CONNECTION_CLOSE quic.packet=initial,handshake,1-rtt quic.ticket=new
 http3|CONNECT||error|error=H3_CONNECT_ERROR|
 http3|GET /broken||error|error=H3_INTERNAL_ERROR|
 http3|GET /busy||error|error=H3_REQUEST_REJECTED stream=refused|
@@ -2228,7 +2228,7 @@ imap|SELECT INBOX|OK [READ-WRITE] Done|ok|code=PERMANENTFLAGS,UIDVALIDITY,UIDNEX
 imap|UID FETCH 1 (UID BODY[])|OK Done|ok|content=multipart/report,text/plain,message/delivery-status fetch=body from=alice@example.test messageID=958730@example.test subject=Undelivered Mail Returned to Sender to=bob@example.net untagged=FETCH|-:612:66019562a4dc936167d3797e2f0b0cd212e6264d07bf7af4dd89555e43c4d5d7
 imap|UID FETCH 2 (UID BODY[])|OK Done|ok|content=multipart/related,text/html,image/png fetch=body from=alice@example.test messageID=760147@example.test subject=Status 760147 to=bob@example.net transferEncoding=base64 untagged=FETCH|-:1109:6789b53f99b5c8d6046bcbdab1b462ac4c4de7d0d5cf1f6bde01601b479163fc
 # 2001:db8:1:1::71:49164 2001:db8:2:11::1:443
-flow|http3|http3.frame=SETTINGS,HEADERS,DATA http3.setting=QPACK_MAX_TABLE_CAPACITY 4096,QPACK_BLOCKED_STREAMS 100,MAX_FIELD_SECTION_SIZE 65536,QPACK_MAX_TABLE_CAPACITY 65536,MAX_FIELD_SECTION_SIZE 262144,unknown 0xbc 7 http3.stream=control,qpack-encoder,qpack-decoder quic.close=H3_NO_ERROR quic.error=H3_NO_ERROR quic.frame=CRYPTO,PADDING,ACK,STREAM,HANDSHAKE_DONE,NEW_TOKEN,CONNECTION_CLOSE quic.packet=initial,handshake,1-rtt quic.ticket=new
+flow|quic,http3|http3.frame=SETTINGS,HEADERS,DATA http3.setting=QPACK_MAX_TABLE_CAPACITY 4096,QPACK_BLOCKED_STREAMS 100,MAX_FIELD_SECTION_SIZE 65536,QPACK_MAX_TABLE_CAPACITY 65536,MAX_FIELD_SECTION_SIZE 262144,unknown 0xbc 7 http3.stream=control,qpack-encoder,qpack-decoder quic.close=H3_NO_ERROR quic.error=H3_NO_ERROR quic.frame=CRYPTO,PADDING,ACK,STREAM,HANDSHAKE_DONE,NEW_TOKEN,CONNECTION_CLOSE quic.packet=initial,handshake,1-rtt quic.ticket=new
 http3|DELETE /api/items/7|204|ok|server=bench|
 http3|HEAD /file.zip|200|ok|server=bench|
 http3|OPTIONS /api/items|204|ok|server=bench|
