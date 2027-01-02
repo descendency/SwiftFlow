@@ -93,6 +93,7 @@ public struct FlowTable {
         // VLAN IDs & outer tunnel provenance from the first packet.
         var vlanIDs: [UInt16] = []
         var tunnel: TunnelInfo?
+        var tunnelParents: [String] = []
         /// Kept once a transaction has needed it.
         var communityID: String?
 
@@ -240,12 +241,14 @@ public struct FlowTable {
     }
 
     /// ``observe(_:)`` for a caller that has the key's hash already.
-    mutating func observe(_ packet: FlowPacket, hash: UInt32) -> [Flow] {
+    ///
+    /// - Parameter parent: The UID of the innermost tunnel around the packet.
+    mutating func observe(_ packet: FlowPacket, hash: UInt32, in parent: String? = nil) -> [Flow] {
         if !closedWithGuess.isEmpty { closedWithGuess.removeAll() }
         var emitted = expireIfDue(before: packet.timestamp)
         let isFromA = packet.source == packet.key.a
 
-        var outcome = account(packet, hash, fromA: isFromA)
+        var outcome = account(packet, hash, fromA: isFromA, in: parent)
         if case .superseded? = outcome {
             if let entry = flows.remove(packet.key, hash: hash) { emitted.append(closingRecord(for: entry)) }
             outcome = nil
@@ -254,7 +257,7 @@ public struct FlowTable {
         }
         if outcome == nil {
             if let evicted = open(packet, hash) { emitted.append(closingRecord(for: evicted)) }
-            outcome = account(packet, hash, fromA: isFromA)
+            outcome = account(packet, hash, fromA: isFromA, in: parent)
         }
         if case .terminated? = outcome, let entry = flows.remove(packet.key, hash: hash) {
             recordClosed(
@@ -268,7 +271,7 @@ public struct FlowTable {
     /// Adds a packet to its flow in place, or returns `nil` when none is
     /// open.
     private mutating func account(
-        _ packet: FlowPacket, _ hash: UInt32, fromA isFromA: Bool
+        _ packet: FlowPacket, _ hash: UInt32, fromA isFromA: Bool, in parent: String?
     ) -> Outcome? {
         flows.update(packet.key, hash: hash) { entry in
             var isFIN = packet.fin
@@ -293,6 +296,9 @@ public struct FlowTable {
                 }
             }
 
+            if let parent, entry.tunnelParents.last != parent {
+                Self.note(parent, in: &entry.tunnelParents)
+            }
             let fromOriginator = packet.source == entry.initiator
             if let sequence = packet.sequence, !packet.rst {
                 Self.count(packet, sequence, fin: isFIN, fromOriginator: fromOriginator, in: &entry)
@@ -319,6 +325,11 @@ public struct FlowTable {
             Self.appendHistory(&entry, packet: packet, fromOriginator: fromOriginator)
             return packet.transport == .tcp && Self.isTerminated(entry) ? .terminated : .open
         }
+    }
+
+    /// A flow may move between many tunnels, but not without end.
+    private static func note(_ parent: String, in parents: inout [String]) {
+        if parents.count < 64, !parents.contains(parent) { parents.append(parent) }
     }
 
     private static func count(
@@ -394,6 +405,12 @@ public struct FlowTable {
         closedWithGuess.removeAll()
         sweepClock.noteSweep(at: now.timeIntervalSinceReferenceDate)
         return expire(before: now)
+    }
+
+    /// ``expireIdle(at:)`` at the pace of ``observe(_:)``.
+    mutating func sweepIfDue(at now: Date) -> [Flow] {
+        closedWithGuess.removeAll()
+        return expireIfDue(before: now)
     }
 
     // MARK: - Active snapshots (periodic reporting)
@@ -637,6 +654,7 @@ public struct FlowTable {
             missedBytes: sent.flatMap { sent in received.map { sent.missing + $0.missing } }
         )
         flow.details = entry.details
+        if !entry.tunnelParents.isEmpty { flow.tunnelParents = entry.tunnelParents }
         return flow
     }
 

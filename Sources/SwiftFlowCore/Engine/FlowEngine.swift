@@ -58,6 +58,14 @@ public struct FlowEngine: Sendable {
         /// Also report messages that nothing answers and that only end or
         /// confirm something: see ``Transaction/isMinor``.
         public var minorTransactions: Bool
+        /// How many tunnels inside each other are opened. Zeek opens 2. The
+        /// packet in one more belongs to the connection that is that tunnel.
+        public var maxTunnelDepth: Int
+        /// How many tunnels are remembered at once.
+        public var maxTunnels: Int
+        /// After this time without a packet in it, a tunnel has expired. One
+        /// over UDP ends with its connection, which is earlier by default.
+        public var tunnelTimeout: Duration
 
         public init(
             reassembler: TCPReassembler.Configuration = .init(),
@@ -75,7 +83,10 @@ public struct FlowEngine: Sendable {
             weirdDetection: Bool = false,
             activeFlowInterval: Duration? = nil,
             streamEvents: Bool = false,
-            minorTransactions: Bool = false
+            minorTransactions: Bool = false,
+            maxTunnelDepth: Int = 4,
+            maxTunnels: Int = 50_000,
+            tunnelTimeout: Duration = .seconds(3600)
         ) {
             self.reassembler = reassembler
             self.flowTable = flowTable
@@ -93,6 +104,9 @@ public struct FlowEngine: Sendable {
             self.activeFlowInterval = activeFlowInterval
             self.streamEvents = streamEvents
             self.minorTransactions = minorTransactions
+            self.maxTunnelDepth = max(0, maxTunnelDepth)
+            self.maxTunnels = maxTunnels
+            self.tunnelTimeout = tunnelTimeout
         }
     }
 
@@ -124,6 +138,16 @@ public struct FlowEngine: Sendable {
         private var indexByUID: [String: Int]?
 
         init(_ flows: [Flow] = [], guessed: Set<String> = []) { (self.flows, self.guessed) = (flows, guessed) }
+
+        mutating func add(_ more: [Flow], guessed: Set<String>) {
+            if flows.isEmpty {
+                self = ClosedFlows(more, guessed: guessed)
+            } else {
+                flows += more
+                self.guessed.formUnion(guessed)
+                indexByUID = nil
+            }
+        }
 
         /// Returns the flow's Community ID, `nil` when it is not here.
         mutating func noteService(_ service: String, uid: String) -> String? {
@@ -178,6 +202,12 @@ public struct FlowEngine: Sendable {
         /// The files that IRC clients send to each other.
         var ircTracker: IRCDataTracker
         var exportReader: FlowExportReader?
+        var tunnels: TunnelTracker
+        /// What the router of ``runParallel(_:bus:workers:batchSize:)`` knows
+        /// about the tunnels of the current packet.
+        var routed: RoutedTunnel?
+        /// Whether that router follows the tunnels.
+        var isRouted = false
         var analyzers: AnalyzerRegistry
         var summary = Summary()
         /// What is known about each open TCP connection, by the slot that the
@@ -213,7 +243,8 @@ public struct FlowEngine: Sendable {
             if decoders.decoder(for: .tls) is TLSDecoder {
                 decoders.tcpSniffers.removeAll { $0.name == "tls" && $0.layerType == .tls }
             }
-            self.session = DecodedSession(registry: decoders)
+            self.session = DecodedSession(registry: decoders, tunnelLimit: configuration.maxTunnelDepth)
+            self.tunnels = TunnelTracker(limit: configuration.maxTunnels, timeout: configuration.tunnelTimeout)
             var analyzers = analyzers
             analyzers.fileOptions.clock = files
             self.flows = FlowTable(configuration: configuration.flowTable)
@@ -254,10 +285,15 @@ public struct FlowEngine: Sendable {
             let identity = session.identity
             // Every table that knows this packet's connection uses its key.
             let hash = identity.map { LRUMap<FlowKey, Bool>.hash($0.key) } ?? 0
-            if let identity, let sample = session.flowPacket(for: identity) {
-                let closed = flows.observe(sample, hash: hash)
-                if !closed.isEmpty { closedFlows = ClosedFlows(closed, guessed: flows.closedWithGuess) }
+            let parent = session.tunnels.isEmpty ? nil : followTunnels(at: time, closing: &closedFlows)
+            if let identity, routed?.carrier == nil, let sample = session.flowPacket(for: identity) {
+                let closed = flows.observe(sample, hash: hash, in: parent)
+                if !closed.isEmpty { closedFlows.add(closed, guessed: flows.closedWithGuess) }
+                if identity.transport == .udp, let service = session.carrierService {
+                    _ = flows.uid(for: identity.key, hash: hash, identifiedAs: service)
+                }
             }
+            if !tunnels.isEmpty { for event in tunnels.expire(at: time) { bus.publish(.tunnel(event)) } }
             if identity == nil, let reason = session.unreadReason { summary.unread.add(reason) }
 
             if configuration.packetEvents, let identity {
@@ -267,7 +303,7 @@ public struct FlowEngine: Sendable {
             }
 
             if configuration.weirdDetection {
-                let packetUID = identity.flatMap { flows.uid(for: $0.key, hash: hash) }
+                let packetUID = identity.flatMap { flows.uid(for: $0.key, hash: hash) } ?? routed?.carrier
                 for var weird in session.weirds {
                     if weird.uid == nil { weird.uid = packetUID }
                     summary.weirds += 1
@@ -363,7 +399,7 @@ public struct FlowEngine: Sendable {
             }
 
             // ONC RPC has no fixed port, so its content tells.
-            if let identity, !session.hasOverflowLayers, let payload = session.udp?.payload,
+            if let identity, session.hasUnknownDatagram, let payload = session.udp?.payload,
                 rpcTracker.accepts(payload, from: identity.source, to: identity.destination)
             {
                 let uid = flows.uid(for: identity.key, hash: hash, identifiedAs: rpcTracker.service(of: payload, from: identity.source))
@@ -376,7 +412,7 @@ public struct FlowEngine: Sendable {
             }
 
             // The datagrams of NetBIOS, and those of BitTorrent on any port.
-            if let identity, !session.hasOverflowLayers, let payload = session.udp?.payload,
+            if let identity, session.hasUnknownDatagram, let payload = session.udp?.payload,
                 let message = peerTracker.message(payload, from: identity.source, to: identity.destination)
             {
                 let place = MessagePlace(
@@ -407,13 +443,40 @@ public struct FlowEngine: Sendable {
                 reassembler.recycle(events)
             }
 
-            for flow in closedFlows.flows {
-                bus.publish(.flow(flow))
-            }
+            for flow in closedFlows.flows { publish(flow, at: time) }
             if let interval = configuration.activeFlowInterval,
                 let actives = flows.snapshotIfDue(at: time.wallClock, every: interval)
             {
                 bus.publish(.activeFlows(actives, time))
+            }
+        }
+
+        /// Accounts for the packets around this one. Returns the UID of the
+        /// innermost tunnel.
+        private mutating func followTunnels(at time: CaptureTime, closing closedFlows: inout ClosedFlows) -> String? {
+            if isRouted { return routed?.parent }
+            let findings = tunnels.follow(session, in: &flows, at: time) { closedFlows.add($0, guessed: $1) }
+            for event in findings.events { bus.publish(.tunnel(event)) }
+            return findings.parent
+        }
+
+        /// A tunnel ends with the flow that it is.
+        private mutating func publish(_ flow: Flow, at time: CaptureTime) {
+            bus.publish(.flow(flow))
+            if let event = tunnels.noteClosed(flow, at: time) { bus.publish(.tunnel(event)) }
+        }
+
+        /// As in Zeek, a client that asks a SOCKS proxy for a connection has a
+        /// tunnel there, and one of an HTTP proxy when that has agreed.
+        private mutating func noteProxy(_ transaction: Transaction, at time: CaptureTime) {
+            let kind: TunnelEvent.Kind
+            switch transaction.type {
+            case "socks" where transaction.buffers[.socksHost] != nil: kind = .socks
+            case "http" where transaction.mayOpenTunnel: kind = .http
+            default: return
+            }
+            for event in tunnels.noteProxy(kind, of: transaction.client, at: transaction.server, time: time) {
+                bus.publish(.tunnel(event))
             }
         }
 
@@ -460,9 +523,7 @@ public struct FlowEngine: Sendable {
             for transaction in ftpTracker?.flush() ?? [] {
                 publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
             }
-            for flow in flows.flush() {
-                bus.publish(.flow(flow))
-            }
+            for flow in flows.flush() { publish(flow, at: end) }
 
             summary.flows = flows.flowsCreated
             summary.duration = clock.duration
@@ -520,6 +581,15 @@ public struct FlowEngine: Sendable {
             // In place: copying the analyzer out would copy its buffers.
             let transactions = analyzers.advance(
                 &connections[slot].analysis, of: id, with: streamEvent, at: time.offset)
+            if configuration.weirdDetection, connections[slot].analysis.isTooDeep {
+                connections[slot].analysis.isTooDeep = false
+                summary.weirds += 1
+                bus.publish(
+                    .weird(
+                        Weird(
+                            timestamp: time.wallClock, name: Weird.Name.tunnelDepth, source: id.client,
+                            destination: id.server, uid: connections[slot].flow?.uid)))
+            }
             for transaction in transactions {
                 // The switch to TLS can come before any transaction of the protocol.
                 if transaction.type == "tls", let flow = connections[slot].flow, let uid = flow.uid,
@@ -646,6 +716,7 @@ public struct FlowEngine: Sendable {
                 transaction, of: flow, pendingClosedFlows: &pendingClosedFlows)
             summary.transactions += 1
             bus.publish(.transaction(stamped, time))
+            noteProxy(stamped, at: time)
             if stamped.type == "irc" { ircTracker.note(stamped, at: time.offset) }
             // The data connection may have closed before its command was answered.
             if stamped.type == "ftp", ftpTracker != nil {

@@ -210,8 +210,12 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             pendingByMessageID.removeAll()
             let unfinished = ntlmLogins.sorted { $0.key < $1.key }.map(\.value) + remaining.compactMap(\.ntlm)
             ntlmLogins.removeAll()
-            return remaining.map(unanswered) + unfinished.map { $0.transaction(isOK: nil) } + unclosed() + (old?.finish() ?? [])
-                + calls.finish()
+            var events = remaining.map(unanswered)
+            events += unfinished.map { $0.transaction(isOK: nil) }
+            events += unclosed()
+            if let last = old?.finish() { events += last }
+            events += calls.finish()
+            return events
         }
     }
 

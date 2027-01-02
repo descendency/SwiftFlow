@@ -93,6 +93,8 @@ public enum TransactionField: String, Sendable, Hashable, Codable {
     case smbVersion
     /// DCE-RPC: the interface and the operation by name, and the pipe or the port that the server gives.
     case dcerpcInterface, dcerpcOperation, dcerpcPipe
+    /// What the client of a proxy asks for, and the address that the proxy uses for it.
+    case socksVersion, socksCommand, socksMethod, socksUser, socksHost, socksPort, socksBoundHost, socksBoundPort
 
     // An enum with a raw value hashes and compares by it unless told otherwise.
     // Here that would mean a string for each of a transaction's buffers.

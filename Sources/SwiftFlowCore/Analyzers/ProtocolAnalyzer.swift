@@ -226,6 +226,9 @@ public struct AnalyzerRegistry: Sendable {
         add(XMPPConnectionAnalyzer.self, 5223)
         add(RDPConnectionAnalyzer.self)
         add(TelnetConnectionAnalyzer.self, 992)
+        add(SOCKSConnectionAnalyzer.self)
+        // For a proxy inside TLS. By content only, as the port is that of the TLS outside.
+        registry.register(TLSConnectionAnalyzer.self, ports: [])
         return registry
     }()
 
@@ -303,9 +306,30 @@ public struct AnalyzerRegistry: Sendable {
         if analysis?.probe != nil { pendingConnectionCount += change }
     }
 
-    /// The analysis of a connection that just opened.
-    func analysis(of id: TCPConnectionID) -> ConnectionAnalysis {
-        if let factory = factories[id.server.port] {
+    /// How many proxies can be inside each other. Zeek enters one.
+    static let maxProxies: UInt8 = 4
+
+    /// Reads on with what is inside a connection that a proxy has made.
+    private func enter(
+        _ tunnel: OpenedTunnel, _ analysis: inout ConnectionAnalysis, of id: TCPConnectionID, at now: Duration
+    ) -> [Transaction] {
+        let proxies = analysis.proxies + 1
+        guard proxies < Self.maxProxies else {
+            analysis = ConnectionAnalysis()
+            (analysis.proxies, analysis.isTooDeep) = (proxies, true)
+            return tunnel.ended
+        }
+        analysis = self.analysis(of: id, port: tunnel.port)
+        analysis.proxies = proxies
+        var out = tunnel.ended
+        for event in tunnel.rest { out += advance(&analysis, of: id, with: event, at: now) }
+        return out
+    }
+
+    /// The analysis of a connection that just opened. `port` is that of the target of a proxy.
+    func analysis(of id: TCPConnectionID) -> ConnectionAnalysis { analysis(of: id, port: id.server.port) }
+    private func analysis(of id: TCPConnectionID, port: UInt16?) -> ConnectionAnalysis {
+        if let port, let factory = factories[port] {
             return ConnectionAnalysis(analyzer: factory(id, fileOptions), isUnproven: true)
         }
         // Decide by content across the opening bytes.
@@ -333,7 +357,11 @@ public struct AnalyzerRegistry: Sendable {
             }
         }
         guard analysis.probe != nil else {
-            return analysis.analyzer?.handle(event, at: now) ?? []
+            guard let out = analysis.analyzer?.handle(event, at: now), !out.isEmpty else { return [] }
+            guard out.contains(where: \.mayOpenTunnel),
+                let tunnel = (analysis.analyzer as? any TunnelingAnalyzer)?.openedTunnel(at: now)
+            else { return out }
+            return out + enter(tunnel, &analysis, of: id, at: now)
         }
         guard case .data(let direction, let data) = event else {
             // The opening bytes were lost, or there are none to come.
@@ -346,12 +374,10 @@ public struct AnalyzerRegistry: Sendable {
         // delivery once matched.
         let sample = analysis.probe!.add(data, direction, at: now, limit: maxDPDBytes)
         if let make = detectors.first(where: { $0.matches(sample) })?.make {
-            var analyzer = make(id, fileOptions)
+            let held = analysis.probe!.events
             var emitted: [Transaction] = []
-            for (bufferedEvent, at) in analysis.probe!.events {
-                emitted += analyzer.handle(bufferedEvent, at: at)
-            }
-            analysis = ConnectionAnalysis(analyzer: analyzer)
+            (analysis.analyzer, analysis.probe) = (make(id, fileOptions), nil)
+            for (bufferedEvent, at) in held { emitted += advance(&analysis, of: id, with: bufferedEvent, at: at) }
             return emitted
         }
         // Abandon detection once enough bytes went by without a match, so
@@ -401,6 +427,10 @@ struct ConnectionAnalysis: Sendable {
     var probe: Probe?
     /// Only the port chose the analyzer, and no byte has arrived yet.
     var isUnproven = false
+    /// The proxies around it, and whether there are more than are followed. The
+    /// engine clears that once it has reported it.
+    var proxies: UInt8 = 0
+    var isTooDeep = false
 }
 
 extension TCPStreamEvent {

@@ -121,6 +121,8 @@ public enum FlowEvent: Sendable {
     case exportedFlow(ExportedFlow, CaptureTime)
     /// Counters that a switch sent with sFlow.
     case exportedCounters(ExportedCounters, CaptureTime)
+    /// A tunnel was seen for the first time, or it ended.
+    case tunnel(TunnelEvent)
 }
 
 /// A minimal publish/subscribe bus. Handlers run synchronously in

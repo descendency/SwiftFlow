@@ -104,7 +104,8 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
   CoAP, RADIUS, SNMP, Modbus, DNP3, RDP, BGP, TACACS+, MQTT, RFB (VNC), IRC with its
   file transfers, XMPP, Telnet, rlogin, rsh, ONC RPC with
   the port mapper, MOUNT and NFS, NetBIOS, Ident, Finger, BitTorrent with its
-  trackers, Gnutella, NCP, DCE-RPC over TCP and SMB, and the NTLM logins in SMB, HTTP, LDAP, DCE-RPC and mail — all emitting the
+  trackers, Gnutella, NCP, DCE-RPC over TCP and SMB, SOCKS 4 to 5 with the connections inside it and
+  inside HTTP `CONNECT`, and the NTLM logins in SMB, HTTP, LDAP, DCE-RPC and mail — all emitting the
   shared neutral `Transaction` schema with named detection buffers.
 - **Contents of encrypted connections** — `SessionSecrets` reads an
   `SSLKEYLOGFILE` key log with extra lines for SSH, SMB and LDAP, and a keytab
@@ -133,7 +134,7 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
   (`run(source:bus:batchSize:)`): a single decode of each packet drives flow
   tracking, packet summaries, anomaly detection, correlation of DNS, QUIC, DTLS
   and other UDP protocols, and stream analysis, publishing typed `FlowEvent`s (`packet` / `flow` /
-  `transaction` / `file` / `weird` / `exportedFlow` / `exportedCounters`) to a bus. Every transaction is stamped with
+  `transaction` / `file` / `weird` / `exportedFlow` / `exportedCounters` / `tunnel`) to a bus. Every transaction is stamped with
   its flow UID and feeds its service back to the flow table, so all logs share
   one connection identity.
 - **Capture pipeline** — `CaptureClock` makes the two clocks (wall time +

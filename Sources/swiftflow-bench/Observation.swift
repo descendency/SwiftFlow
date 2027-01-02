@@ -11,6 +11,7 @@ private enum Observation: Encodable {
     case weird(Weird)
     case exportedFlow(ExportedFlow)
     case exportedCounters(ExportedCounters)
+    case tunnel(TunnelEvent)
 }
 
 /// JSON encoding dominates verification. Give each task its own encoder
@@ -79,6 +80,8 @@ struct ObservationEncoder {
             value = .exportedFlow(flow)
         case .exportedCounters(let counters, _):
             value = .exportedCounters(counters)
+        case .tunnel(let tunnel):
+            value = .tunnel(tunnel)
         case .packet, .stream, .activeFlows:
             preconditionFailure("Benchmark configuration disables packet, stream and snapshot events")
         }
@@ -102,12 +105,13 @@ struct ObservationEncoder {
 private extension FlowEvent {
     var observationIDs: [String?] {
         switch self {
-        case .flow(let flow): [flow.uid]
+        case .flow(let flow): [flow.uid] + (flow.tunnelParents ?? [])
         case .transaction(let tx, _): [tx.uid] + tx.files.map(\.fuid)
         case .file(let file): [file.uid, file.file.fuid]
         case .weird(let weird): [weird.uid]
         case .exportedFlow(let flow, _): [flow.uid]
         case .exportedCounters(let counters, _): [counters.uid]
+        case .tunnel(let tunnel): [tunnel.uid, tunnel.parent]
         case .packet, .stream, .activeFlows: []
         }
     }
