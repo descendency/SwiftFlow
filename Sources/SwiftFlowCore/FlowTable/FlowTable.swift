@@ -18,6 +18,10 @@ public struct FlowTable {
     public struct Configuration: Sendable {
         /// A flow with no packets for this long is closed and emitted.
         public var inactivityTimeout: Duration
+        /// The same for a TCP connection in which both sides have sent something
+        /// and neither has ended it. `nil` means five times `inactivityTimeout`,
+        /// which by default is 5 minutes, as in Zeek.
+        public var establishedTimeout: Duration?
         /// The Community ID seed (0 for cross-tool correlation).
         public var communityIDSeed: UInt16
         /// Hard upper bound on concurrently tracked flows; when reached, the
@@ -34,12 +38,14 @@ public struct FlowTable {
 
         public init(
             inactivityTimeout: Duration = .seconds(60),
+            establishedTimeout: Duration? = nil,
             communityIDSeed: UInt16 = 0,
             maxActiveFlows: Int = 100_000,
             sweepInterval: Duration = .seconds(1),
             closeLinger: Duration = .seconds(5)
         ) {
             self.inactivityTimeout = inactivityTimeout
+            self.establishedTimeout = establishedTimeout
             self.communityIDSeed = communityIDSeed
             self.maxActiveFlows = max(1, maxActiveFlows)
             self.sweepInterval = sweepInterval
@@ -90,6 +96,11 @@ public struct FlowTable {
         /// Kept once a transaction has needed it.
         var communityID: String?
 
+        /// Whether this is a TCP connection that may be silent for long.
+        var isEstablished: Bool {
+            transport == .tcp && respPackets > 0 && !origFin && !respFin && !origRst && !respRst
+        }
+
         mutating func note(_ name: String) {
             guard name != lastService else { return }
             service = Flow.services(isServiceGuessed ? nil : service, adding: name)
@@ -114,10 +125,11 @@ public struct FlowTable {
 
     private let configuration: Configuration
     private let inactivityTimeout: Double
+    private let establishedTimeout: Double
     private let closeLinger: Double
     private let sweepCadence: Double
     /// Active flows, most recently seen first.
-    private var flows = LRUMap<FlowKey, Entry>()
+    private var flows = IdleMap<FlowKey, Entry>()
     private var generator = SystemRandomNumberGenerator()
     /// When the last periodic active snapshot was taken (anchored by the
     /// first ``snapshotIfDue(at:every:)`` call).
@@ -136,6 +148,8 @@ public struct FlowTable {
     public init(configuration: Configuration = Configuration()) {
         self.configuration = configuration
         self.inactivityTimeout = configuration.inactivityTimeout.secondsDouble
+        self.establishedTimeout = max(
+            inactivityTimeout, configuration.establishedTimeout?.secondsDouble ?? 5 * inactivityTimeout)
         self.closeLinger = configuration.closeLinger.secondsDouble
         self.sweepCadence = min(configuration.sweepInterval.secondsDouble, inactivityTimeout)
     }
@@ -547,10 +561,10 @@ public struct FlowTable {
     private mutating func expire(before now: Date) -> [Flow] {
         let disorder = sweepClock.disorder(
             sweepingAt: now.timeIntervalSinceReferenceDate,
-            horizon: max(inactivityTimeout, closeLinger))
-        let expired = flows.removeIdle(longerThan: inactivityTimeout, disorder: disorder) {
-            now.timeIntervalSince($0.lastSeen)
-        }
+            horizon: max(establishedTimeout, closeLinger))
+        let expired = flows.removeIdle(
+            longerThan: inactivityTimeout, patience: establishedTimeout, disorder: disorder,
+            isPatient: \.isEstablished, idleTime: { now.timeIntervalSince($0.lastSeen) })
         _ = recentlyClosed.removeIdle(longerThan: closeLinger, disorder: disorder) {
             now.timeIntervalSince($0.closedAt)
         }

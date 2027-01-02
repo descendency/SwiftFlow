@@ -143,18 +143,25 @@ struct LRUMap<Key: Hashable & Sendable, Value: Sendable>: Sendable {
     mutating func removeIdle(
         longerThan timeout: Double, disorder: Double, idleTime: (Value) -> Double
     ) -> [Value] {
+        removeIdleEntries(longerThan: timeout, disorder: disorder, idleTime: idleTime).map(\.value)
+    }
+
+    /// ``removeIdle(longerThan:disorder:idleTime:)`` with the keys.
+    mutating func removeIdleEntries(
+        longerThan timeout: Double, disorder: Double, idleTime: (Value) -> Double
+    ) -> [(key: Key, value: Value)] {
         guard !isEmpty else { return [] }
         let storage = unique()
         // A millisecond covers rounding between time representations.
         let stop = timeout - disorder - 0.001
-        var removed: [Value] = []
+        var removed: [(key: Key, value: Value)] = []
         var index = storage.tail
         while index >= 0 {
             let current = Int(index)
             let idle = idleTime(storage.values[current])
             if idle <= stop { break }
             index = storage.links[current].previous
-            if idle > timeout { removed.append(storage.remove(current).value) }
+            if idle > timeout { removed.append(storage.remove(current)) }
         }
         return removed
     }

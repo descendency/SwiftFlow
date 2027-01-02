@@ -3,6 +3,15 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## Unreleased
+
+### Changed
+- A TCP connection in which both sides have sent something stays open for 5 silent minutes, as in
+  Zeek, and no longer ends after one. Long transfers over lossy links, and the control connection of
+  an FTP transfer, were cut into two flows, and lost the records in between.
+  `FlowTable.Configuration.establishedTimeout` and `TCPReassembler.Configuration.establishedTimeout`
+  set it.
+
 ## 0.20.0
 
 ### Changed
