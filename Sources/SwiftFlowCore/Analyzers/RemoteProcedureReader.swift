@@ -228,8 +228,11 @@ struct RemoteProcedureReader: Sendable {
         let place = call.operations.first { $0.offset != nil }.flatMap { operation in
             operation.count.map { "\($0) at \(operation.offset ?? 0)" }
         }
-        return ([name] + words.prefix(16) + [path.isEmpty ? nil : String(path.prefix(Self.maxPath)), place].compactMap { $0 })
-            .joined(separator: " ")
+        var parts: [String] = [name]
+        parts.append(contentsOf: words.prefix(16))
+        if !path.isEmpty { parts.append(String(path.prefix(Self.maxPath))) }
+        if let place { parts.append(place) }
+        return parts.joined(separator: " ")
     }
 
     // MARK: Replies
