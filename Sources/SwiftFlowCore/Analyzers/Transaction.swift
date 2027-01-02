@@ -57,8 +57,38 @@ public enum TransactionField: String, Sendable, Hashable, Codable {
     /// Routers and devices.
     case bgpAS, bgpPeerAS, bgpReason
     case modbusFunction, modbusUnit
+    /// The function, and the addresses of both stations.
+    case dnp3Function, dnp3Master, dnp3Outstation
     case coapHost, coapContentFormat
+    /// Remote desktops. The cookie is often the start of the user's name.
+    case rdpCookie, rdpSecurity, rdpClientName, rdpClientBuild, rdpEncryption, rdpUser
     case tacacsUser, tacacsPort, tacacsRemoteAddress, tacacsCommand, tacacsMessage
+    /// The DNS or NetBIOS name of the server of an NTLM login.
+    case ntlmServer
+    /// Access to networks. `radiusStation` is the MAC address or the number of the client, and
+    /// `radiusNAS` the device that asks for it.
+    case radiusUser, radiusStation, radiusAddress, radiusTunnel, radiusConnectInfo, radiusMessage, radiusNAS, radiusSession
+    /// The management of devices. A community is `<hidden>` unless it is `public` or `private`.
+    case snmpVersion, snmpCommunity, snmpUser, snmpOperation, snmpObject, snmpDescription
+    /// Messages and desktops. The payload is the start of a message, or of a will.
+    case mqttClientID, mqttUser, mqttVersion, mqttTopic, mqttPayload
+    case rfbClientVersion, rfbServerVersion, rfbSecurity, rfbDesktop
+    case ircCommand, ircNick, ircUser, ircTarget, ircFilename, ircDataEndpoint, ircControlUID
+    case xmppFrom, xmppTo
+    /// Telnet, rlogin and rsh: the user on the server, the user on the client, the terminal, and the command of rsh.
+    case loginUser, loginClientUser, loginTerminal, loginCommand
+    /// ONC RPC: the version of the program, the number of the user and the name of the host in the credential,
+    /// the file or directory, and the program that the port mapper is asked for.
+    case rpcVersion, rpcUser, rpcHost, rpcPath, rpcProgram
+    /// The names of both sides of a NetBIOS session or datagram.
+    case netbiosSource, netbiosDestination
+    /// The user of a connection and the system, and the user and the hosts that Finger is asked for.
+    case identUser, identSystem, fingerUser, fingerHost
+    /// The hash of a torrent, and the ID and the program of the peer that asks.
+    case bitTorrentHash, bitTorrentPeer, bitTorrentClient
+    case gnutellaAgent, gnutellaQuery
+    /// The number of a function of NetWare, and the user that logs in.
+    case ncpFunction, ncpUser
 
     // An enum with a raw value hashes and compares by it unless told otherwise.
     // Here that would mean a string for each of a transaction's buffers.
@@ -263,7 +293,7 @@ public struct Transaction: Codable, Sendable {
     public var details = ProtocolDetails()
 
     /// The values of single fields, for each message of SIP, DHCP, NTP and
-    /// Modbus, and together for other protocols. Excluded from Codable too.
+    /// Modbus and DNP3, and together for other protocols. Excluded from Codable too.
     public var facts: [ProtocolFacts] = []
 
     /// Nothing answers this message, and it only ends or confirms something, as
@@ -285,6 +315,10 @@ public struct Transaction: Codable, Sendable {
     /// Files carried by this transaction (HTTP request/response bodies),
     /// hashed and type-sniffed by the file carver. Excluded from Codable.
     public var files: [FileObject] = []
+
+    /// Questions and answers about revoked certificates, in HTTP or stapled to a handshake. Excluded from
+    /// Codable.
+    public var ocsp: [OCSPExchange] = []
 
     private enum CodingKeys: String, CodingKey {
         case type, transport, client, server, start

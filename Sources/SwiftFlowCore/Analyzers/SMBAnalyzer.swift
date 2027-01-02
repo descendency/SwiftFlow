@@ -79,6 +79,8 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         /// The login this request is a step of, kept here until the server
         /// gives the session its ID.
         let login: NTLMStateTracker?
+        /// The same login as a transaction of its own.
+        var ntlm: NTLMLogin?
         var details = ProtocolDetails()
         /// The open file that it is about, and the place in it.
         var file: Int?
@@ -145,6 +147,10 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     private var serverBuffer = ByteQueue()
     /// Who is logged in, by session: one connection may carry several users.
     private var logins: [UInt64: NTLMStateTracker] = [:]
+    /// The NTLM logins that go on, by session.
+    private var ntlmLogins: [UInt64: NTLMLogin] = [:]
+    /// Those that ended with the messages at hand.
+    private var endedLogins: [Transaction] = []
     private var dialectHex: String?
     private var shares: [Tree: String] = [:]
     /// Which of them lead to pipes.
@@ -225,7 +231,9 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         case .closed:
             let remaining = pendingByMessageID.sorted { ($0.value.start, $0.key) < ($1.value.start, $1.key) }.map(\.value)
             pendingByMessageID.removeAll()
-            return remaining.map(unanswered) + unclosed()
+            let unfinished = ntlmLogins.sorted { $0.key < $1.key }.map(\.value) + remaining.compactMap(\.ntlm)
+            ntlmLogins.removeAll()
+            return remaining.map(unanswered) + unfinished.map { $0.transaction(isOK: nil) } + unclosed()
         }
     }
 
@@ -329,7 +337,28 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             }
             clientBuffer.removeFirst(wireLen)
         }
-        return out
+        return out + takeEndedLogins()
+    }
+
+    private mutating func takeEndedLogins() -> [Transaction] {
+        defer { if !endedLogins.isEmpty { endedLogins = [] } }
+        return endedLogins
+    }
+
+    /// The server asks for the next step of a login, or ends it.
+    private mutating func answer(_ login: NTLMLogin, with message: SMB2Message, at now: Duration) {
+        var login = login
+        if case .sessionSetup(let token, _) = message.body { login.read(token, fromServer: true) }
+        // 0xC0000016 asks for more.
+        guard message.status == 0xC000_0016 else {
+            let code = String(format: "0x%08x", message.status)
+            return endedLogins.append(login.transaction(isOK: message.status >> 30 != 3, code: code, at: now))
+        }
+        if let earlier = ntlmLogins.updateValue(login, forKey: message.sessionID) {
+            endedLogins.append(earlier.transaction(isOK: nil))
+        } else if ntlmLogins.count > maxLogins, let other = ntlmLogins.keys.first(where: { $0 != message.sessionID }) {
+            endedLogins.append(ntlmLogins.removeValue(forKey: other)!.transaction(isOK: nil))
+        }
     }
 
     /// Drops the NetBIOS frame at the front when it cannot hold an SMB2
@@ -375,7 +404,7 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             }
             serverBuffer.removeFirst(wireLen)
         }
-        return out
+        return out + takeEndedLogins()
     }
 
     /// Returns the request that made room for this one, if one had to.
@@ -391,6 +420,7 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         let cmdName = Self.commandName(msg.command, raw: msg.commandRaw)
         var detail: String?
         var login: NTLMStateTracker?
+        var ntlm: NTLMLogin?
         var details = ProtocolDetails()
         details.add(protection)
         var file: Int?
@@ -436,6 +466,10 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         switch msg.command.flatMap({ Self.plainCommands.contains($0) ? nil : msg.contents }) {
         case .negotiate(let offer): details.add(offer.contexts)
         case .sessionSetup(let token, let previous, let bindsChannel):
+            if NTLMLogin.message(in: token) != nil {
+                ntlm = ntlmLogins.removeValue(forKey: tree.sessionID) ?? NTLMLogin(carrier: "smb", client: id.client, server: id.server, at: now)
+                ntlm?.read(token, fromServer: false)
+            }
             if let inner = SPNEGOToken.parse(token)?.token ?? (token.starts(with: Data("NTLMSSP".utf8)) ? token : nil) {
                 if case .authenticate? = NTLMMessage.parse(inner) {
                     details.add("login", "ntlm")
@@ -494,6 +528,7 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         {
             pendingByMessageID.removeValue(forKey: oldest.key)
             evicted = unanswered(oldest.value)
+            if let login = oldest.value.ntlm { endedLogins.append(login.transaction(isOK: nil)) }
         }
         pendingByMessageID[msg.messageID] = PendingRequest(
             commandName: cmdName,
@@ -502,6 +537,7 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             detail: detail,
             tree: tree,
             login: login,
+            ntlm: ntlm,
             details: details,
             file: file,
             offset: offset,
@@ -554,6 +590,7 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
                 }
                 logins[msg.sessionID] = login
             }
+            if let ntlm = req?.ntlm { answer(ntlm, with: msg, at: now) }
         }
         let login = logins[msg.sessionID] ?? req?.login ?? req.flatMap { logins[$0.tree.sessionID] }
 

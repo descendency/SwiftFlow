@@ -6,18 +6,20 @@ import SwiftPacketCore
 // CoAP and syslog. DNS, QUIC, DTLS and Kerberos have trackers of their own.
 // ─────────────────────────────────────────────────────────────────────
 
-/// What a datagram of SIP, DHCP, NTP, CoAP or syslog says.
+/// What a datagram of SIP, DHCP, NTP, CoAP, syslog, RADIUS or SNMP says.
 public struct DatagramSample: Sendable {
     public let flowKey: FlowKey
     public let sourceEndpoint: FlowEndpoint
     public let destinationEndpoint: FlowEndpoint
-    /// `sip`, `dhcp`, `ntp`, `coap` or `syslog`.
+    /// `sip`, `dhcp`, `ntp`, `coap`, `syslog`, `radius`, `snmp` or `rdpeudp`.
     public let type: String
     public let bytes: Int
     /// The flow UID. Nil until a consumer stamps it from a `FlowTable`.
     public var uid: String?
     /// Empty for a message that no transaction needs, such as a SIP ACK.
     let messages: [ProtocolMessage]
+    /// Whether the datagram alone proves the protocol. RDP over UDP needs an answer, as in Zeek.
+    var namesService: Bool { type != "rdpeudp" }
 }
 
 extension DecodedSession {
@@ -25,7 +27,8 @@ extension DecodedSession {
     public var datagramSample: DatagramSample? { datagramSample(for: nil) }
 
     func datagramSample(for known: Identity?) -> DatagramSample? {
-        guard hasOverflowLayers, udp != nil, let (type, messages) = datagramMessages,
+        guard let udp,
+            let (type, messages) = (hasOverflowLayers ? datagramMessages : nil) ?? snmpMessages(udp) ?? rdpeudpMessages,
             let identity = known ?? identity
         else { return nil }
         return DatagramSample(
@@ -40,6 +43,7 @@ extension DecodedSession {
             case let dhcp as DHCPv4:
                 // Other bytes are not DHCP.
                 return dhcp.op == 1 || dhcp.op == 2 ? ("dhcp", [ProtocolMessage(dhcp)]) : nil
+            case let radius as RADIUS: return ProtocolMessage(radius).map { ("radius", [$0]) }
             case let ntp as NTP: return ProtocolMessage.messages(of: ntp).map { ("ntp", $0) }
             case let coap as CoAP: return ("coap", [ProtocolMessage(coap)].compactMap { $0 })
             case let syslog as Syslog: return ProtocolMessage(syslog).map { ("syslog", [$0]) }
@@ -50,7 +54,7 @@ extension DecodedSession {
     }
 }
 
-/// Pairs the requests and replies of SIP, DHCP, NTP and CoAP over UDP, and
+/// Pairs the requests and replies of SIP, DHCP, NTP, CoAP, RADIUS and SNMP over UDP, and
 /// reports each syslog message.
 ///
 /// A DHCP server can answer a broadcast from another address, so DHCP is

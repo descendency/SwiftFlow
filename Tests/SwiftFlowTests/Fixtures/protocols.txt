@@ -824,7 +824,8 @@ krb5|TGS-REQ EXAMPLE.TEST|KRB-ERROR(32)|error|name=service-instance offeredEtype
 dhcp|REQUEST 02:00:5e:c0:37:01|NAK|error|option=message-type,parameter-list,client-identifier,host-name,server-identifier,message path=direct state=renewing|
 flow|dhcp|
 # 10.1.0.29:49158 10.2.10.2:445
-flow|smb|
+flow|smb,ntlm|
+ntlm|EXAMPLE\alice|accepted|ok|carrier=smb code=0x00000000 computer=FILES domain=example.test version=2|
 smb|CLOSE|OK (0x00000000)|ok||
 smb|CREATE shared.xlsx|OK (0x00000000)|ok|create=overwrite,lease,durable,maximal-access|
 smb|LOCK|ERR (0xc0000055)|error|lock=shared|
@@ -1027,7 +1028,8 @@ flow|ntp|
 ntp|client v4|kiss RATE|error|leap=unsynchronized mode=client,server|
 ntp|client v4|kiss RMOT|error|leap=unsynchronized mode=client,server|
 # 10.1.0.58:49152 10.2.10.4:445
-flow|smb|smb.oplock=break
+flow|smb,ntlm|smb.oplock=break
+ntlm|EXAMPLE\alice|accepted|ok|carrier=smb code=0x00000000 computer=FILES domain=example.test version=2|
 smb|CLOSE|OK (0x00000000)|ok||
 smb|CREATE shared.txt|OK (0x00000000)|ok|create=open oplock=exclusive|
 smb|LOGOFF|OK (0x00000000)|ok||
@@ -1389,7 +1391,8 @@ flow|redis|
 redis|EXISTS ready|1|ok|type=integer|
 redis|PING|PONG|ok|type=simple-string|
 # 10.1.1.112:49160 10.2.10.4:445
-flow|smb|smb.command=CANCEL
+flow|smb,ntlm|smb.command=CANCEL
+ntlm|EXAMPLE\alice|accepted|ok|carrier=smb code=0x00000000 computer=FILES domain=example.test version=2|
 smb|CHANGE_NOTIFY|ERR (0xc0000120)|error|async=pending,cancelled|
 smb|CHANGE_NOTIFY|OK (0x00000000)|ok|async=pending|
 smb|CLOSE|OK (0x00000000)|ok||
@@ -1681,7 +1684,8 @@ ssh-forward|cancel-tcpip-forward *:40022|OK|ok||
 ssh-forward|tcpip-forward *:0|port 40022|ok||
 ssh|SSH-2.0-OpenSSH_9.9|SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5|ok|cipher=aes128-gcm@openssh.com kex=curve25519-sha256 kexOption=strict|
 # 10.1.1.35:49154 10.2.10.1:445
-flow|smb|
+flow|smb,ntlm|
+ntlm|EXAMPLE\alice|accepted|ok|carrier=smb code=0x00000000 computer=FILES domain=example.test version=2|
 smb|CREATE archive|ERR (0xc00000ba)|error|create=open|
 smb|CREATE a|ERR (0xc000000d)|error|create=open|
 smb|CREATE gone.txt|ERR (0xc0000056)|error|create=open|
@@ -1896,7 +1900,8 @@ redis|MGET {a}1 {a}2|TRYAGAIN Multiple keys request during rehashing of slot|err
 redis|MIGRATE 10.0.0.6 6379 user:1 0 5000 AUTH ***|OK|ok|type=simple-string|
 redis|READONLY|OK|ok|type=simple-string|
 # 10.1.1.67:49156 10.2.10.4:445
-flow|smb|
+flow|smb,ntlm|
+ntlm|EXAMPLE\alice|accepted|ok|carrier=smb code=0x00000000 computer=FILES domain=example.test version=2|
 smb|CLOSE|OK (0x00000000)|ok||
 smb|CLOSE|OK (0x00000000)|ok||
 smb|CREATE archive|OK (0x00000000)|ok|create=open,directory,delete-on-close|
@@ -1931,7 +1936,8 @@ mysql|LOGIN|OK|ok|login=mysql_native_password|
 mysql|SELECT * FROM samples WHERE false|RESULTSET|ok|command=QUERY type=tiny,short,long,float,double,timestamp,longlong,int24,date,time,datetime,year,bit,json,newdecimal,blob,var_string,string,geometry|
 mysql|SELECT * FROM samples|RESULTSET|ok|command=QUERY rows=2 type=tiny,short,long,float,double,timestamp,longlong,int24,date,time,datetime,year,bit,json,newdecimal,blob,var_string,string,geometry|
 # 10.1.1.71:49153 10.2.10.1:445
-flow|smb|
+flow|smb,ntlm|
+ntlm|EXAMPLE\alice|accepted|ok|carrier=smb code=0x00000000 computer=FILES domain=example.test version=2|
 smb|CLOSE|OK (0x00000000)|ok|encryption=aes-128-ccm|reports\new.docx:685:cab53683bc6bf78c2747282d74dc6482846912705f6d14e44fb60494a115084e
 smb|CREATE reports\new.docx|OK (0x00000000)|ok|create=new encryption=aes-128-ccm|
 smb|FLUSH|OK (0x00000000)|ok|encryption=aes-128-ccm|
@@ -1952,7 +1958,8 @@ http|POST /item/10082|415 Unsupported Media Type|error|requestType=text/x-unknow
 http|POST /item/73796|422 Unprocessable Content|error|server=bench/1.0|-:12:3a37782e8974c48eebf2a0517c866ad15641c53b3d31993188796b56aeb79624,-:26:1646c2cb00dbc67240400087c81bcabf333918689510b49c2b9d45aa5aa8f4b8
 http|PUT /item/60818|428 Precondition Required|error|server=bench/1.0|-:12:3a37782e8974c48eebf2a0517c866ad15641c53b3d31993188796b56aeb79624,-:26:7be0a5c0d29af8e88e8430317c5a99321dd3891c4ea5dd58f1a8567f795abd9e
 # 10.1.1.74:49153 10.2.10.4:445
-flow|smb|
+flow|smb,ntlm|
+ntlm|EXAMPLE\alice|accepted|ok|carrier=smb code=0x00000000 computer=FILES domain=example.test version=2|
 smb|CLOSE|OK (0x00000000)|ok||
 smb|CREATE report.txt|OK (0x00000000)|ok|create=open|
 smb|LOGOFF|OK (0x00000000)|ok||

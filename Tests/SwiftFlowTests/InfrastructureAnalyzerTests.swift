@@ -308,6 +308,7 @@ struct InfrastructureAnalyzerTests {
             ])
         #expect(transactions[0].facts.map { $0["function"] } == ["6", "134"])
         #expect(transactions[0].fact("exception") == "2")
+        #expect(transactions[1].fact("register") == "0" && transactions[1].fact("values") == "5")
     }
 
     private func bgp(_ type: UInt8, _ body: [UInt8]) -> [UInt8] {

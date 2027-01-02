@@ -3,7 +3,8 @@
 ///
 /// Unlike ``ProtocolDetails``, which tells what kind of thing happened, it has
 /// the values as they are, and a name keeps the order and the repetitions of
-/// its values. The names are this library's. Passwords are left out.
+/// its values. The names are this library's. Passwords are left out, but not the
+/// `community` of SNMP, since Zeek logs it.
 public struct ProtocolFacts: Sendable, Equatable {
     private struct Item: Sendable, Equatable {
         let name: String

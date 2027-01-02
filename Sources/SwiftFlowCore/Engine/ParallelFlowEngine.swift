@@ -112,6 +112,7 @@ private final class ParallelRun {
     var clock = CaptureClock()
     let router: StackDecoder
     var routingStack = DecodedStack()
+    var directRoutes = DirectTransferRoutes()
 
     init(engine: FlowEngine, bus: FlowEventBus, count: Int, size: Int) throws {
         let c = engine.configuration
@@ -132,6 +133,7 @@ private final class ParallelRun {
             local.quic.maxActiveConnections = share(c.quic.maxActiveConnections)
             local.dtls.maxActiveConnections = share(c.dtls.maxActiveConnections)
             local.datagrams.maxPending = max(1, share(c.datagrams.maxPending))
+            local.dnp3.maxActiveFlows = max(1, share(c.dnp3.maxActiveFlows))
             return FlowWorker(engine: engine, configuration: local, listening: bus.subscriberCount > 0)
         }
     }
@@ -144,7 +146,7 @@ private final class ParallelRun {
         if listening { owners.reserveCapacity(packets.count) }
         for (i, packet) in packets.enumerated() {
             _ = clock.note(nanoseconds: packet.info.timestampNanoseconds)
-            let key = MonitorRoute.hash(packet, scratch: &routingStack, fallback: router)
+            let key = directRoutes.route(packet, MonitorRoute.hash(packet, scratch: &routingStack, fallback: router))
             let lane = Int(key.multipliedFullWidth(by: UInt64(workers.count)).high)
             lanes[lane].append(i)
             if listening { owners.append(lane) }

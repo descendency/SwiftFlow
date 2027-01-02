@@ -21,6 +21,8 @@ public struct DNSMessageView: Sendable {
     public var details = ProtocolDetails()
     /// The header and the first question.
     public var header: DNSHeader?
+    /// Every host of the network got the question, and the one that knows answers from its own address.
+    var isBroadcast = false
 
     public init(
         transactionID: UInt16,
@@ -177,11 +179,14 @@ extension DecodedSession {
     /// ``dnsSample`` reusing an already computed identity.
     func dnsSample(for known: Identity?) -> DNSSample? {
         guard hasOverflowLayers, let dns = overflowLayer(DNS.self), let identity = known ?? identity else { return nil }
+        let isNetBIOS = identity.source.port == DNSMessageView.netBIOSPort || identity.destination.port == DNSMessageView.netBIOSPort
+        // The server of names only asks for more time.
+        if isNetBIOS, dns.opcode == 7 { return nil }
 
         return DNSSample(
             flowKey: identity.key,
             sourceEndpoint: identity.source,
-            message: DNSMessageView(dns: dns),
+            message: isNetBIOS ? DNSMessageView(netBIOS: dns) : DNSMessageView(dns: dns),
             bytes: byteCount
         )
     }
@@ -273,6 +278,8 @@ public struct DNSTransactionTracker: Sendable {
         var isAnswered = false
         /// Whether this entry's key has a question hash.
         var isHashed = false
+        /// The host that answered a broadcast.
+        var answeredBy: FlowEndpoint?
 
         func asks(_ question: String?) -> Bool {
             guard let query, let question else { return true }
@@ -288,6 +295,12 @@ public struct DNSTransactionTracker: Sendable {
     /// Entries of `pending` whose key has a question hash.
     private var hashedCount = 0
     private var sweepClock = SweepClock()
+    /// The last queries that went to every host, by who asked.
+    private var broadcasts = LRUMap<BroadcastKey, Key>()
+    private struct BroadcastKey: Hashable, Sendable {
+        let client: FlowEndpoint
+        let id: UInt16
+    }
 
     public init(configuration: Configuration = Configuration()) {
         self.configuration = configuration
@@ -304,7 +317,7 @@ public struct DNSTransactionTracker: Sendable {
     ) -> [Transaction] {
         var events = sweepExpiredIfDue(at: now)
         let question = sample.message.questionSummary
-        let key = findKey(for: sample)
+        let key = findKey(for: sample) ?? broadcastKey(for: sample)
 
         if sample.message.isResponse {
             guard let key, var request = remove(key) else {
@@ -312,6 +325,7 @@ public struct DNSTransactionTracker: Sendable {
                 return events
             }
             if !request.isAnswered {
+                if request.server != sample.sourceEndpoint { request.answeredBy = sample.sourceEndpoint }
                 events.append(completedEvent(request: request, response: sample, at: now))
             }
             // A zone transfer is one answer in any number of messages.
@@ -342,6 +356,10 @@ public struct DNSTransactionTracker: Sendable {
         }
         var newKey = Key(flow: sample.flowKey, id: sample.message.transactionID)
         if pending.contains(newKey) { newKey.question = Self.hash(question) }
+        if sample.message.isBroadcast {
+            if broadcasts.count >= 4096 { _ = broadcasts.popLRU() }
+            broadcasts.upsert(BroadcastKey(client: sample.sourceEndpoint, id: sample.message.transactionID), value: newKey)
+        }
         let responder =
             sample.flowKey.a == sample.sourceEndpoint ? sample.flowKey.b : sample.flowKey.a
         insert(
@@ -368,6 +386,16 @@ public struct DNSTransactionTracker: Sendable {
         guard hashedCount > 0, question != nil else { return nil }
         key.question = Self.hash(question)
         return pending.contains(key) ? key : nil
+    }
+
+    /// The key of a pending broadcast that `sample` answers.
+    private func broadcastKey(for sample: DNSSample) -> Key? {
+        guard !broadcasts.isEmpty, sample.message.isResponse else { return nil }
+        let client = sample.flowKey.a == sample.sourceEndpoint ? sample.flowKey.b : sample.flowKey.a
+        guard let key = broadcasts[BroadcastKey(client: client, id: sample.message.transactionID)], let request = pending[key],
+            request.asks(sample.message.questionSummary)
+        else { return nil }
+        return key
     }
 
     private mutating func insert(_ request: Pending, for key: Key) {
@@ -473,6 +501,7 @@ public struct DNSTransactionTracker: Sendable {
             buffers: queryBuffer(request.queryName),
             details: request.details.adding(response.message.details)
         )
+        if let host = request.answeredBy { event.details.add("answeredBy", "\(host.address)") }
         event.dnsAnswers = response.message.answers
         var header = response.message.header
         if let query = request.header, query.queryType != nil {

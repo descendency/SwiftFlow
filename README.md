@@ -101,7 +101,10 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
   recovering SNI, ALPN, cipher, `q13d` JA4, `q13` JA4S, and `CYU`), and SSH
   (banners, ignorable pre-KEXINIT packet skipping, HASSH/HASSHServer, and
   `SSH_MSG_KEXDH_REPLY` server host-key fingerprints), SIP, syslog, DHCP, NTP,
-  CoAP, Modbus, BGP and TACACS+ — all emitting the
+  CoAP, RADIUS, SNMP, Modbus, DNP3, RDP, BGP, TACACS+, MQTT, RFB (VNC), IRC with its
+  file transfers, XMPP, Telnet, rlogin, rsh, ONC RPC with
+  the port mapper, MOUNT and NFS, NetBIOS, Ident, Finger, BitTorrent with its
+  trackers, Gnutella, NCP, and the NTLM logins in SMB, HTTP and LDAP — all emitting the
   shared neutral `Transaction` schema with named detection buffers.
 - **Contents of encrypted connections** — `SessionSecrets` reads an
   `SSLKEYLOGFILE` key log with extra lines for SSH, SMB and LDAP, and a keytab
@@ -121,7 +124,9 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
   buffered whole, and so are the attachments of mail; carried as `FileObject`s (uploads and downloads) on the
   transaction. MD5 is the larger part of the hashing cost:
   `AnalyzerRegistry(computesMD5: false)` turns it off. A `FileStore` saves the
-  files to a folder, with limits.
+  files to a folder, with limits. `FileObject.contents` has the headers of a Windows program and the
+  fields of an OCSP message, and `Transaction.ocsp` joins each question about revoked
+  certificates with its answer, or has the answer that a TLS or QUIC server stapled.
 - **`FlowEngine` + `FlowEventBus`** — the one-pass loop supporting both
   composable `AsyncSequence<CapturedPacket>` pipelines (`run(_:bus:)`) and
   SwiftPacket 0.4's zero-copy `PacketSource` borrow loop

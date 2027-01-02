@@ -181,6 +181,10 @@ public struct AnalyzerRegistry: Sendable {
         add(LDAPConnectionAnalyzer.self) { id, _ in .init(connection: id, keyLog: keyLog, serviceKeys: serviceKeys) }
         add(MySQLConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, fileOptions: $1) }
         add(PostgreSQLConnectionAnalyzer.self) { id, _ in .init(connection: id, keyLog: keyLog) }
+        add(IRCConnectionAnalyzer.self) { id, _ in .init(connection: id, keyLog: keyLog) }
+        add(XMPPConnectionAnalyzer.self) { id, _ in .init(connection: id, keyLog: keyLog) }
+        add(RDPConnectionAnalyzer.self) { id, _ in .init(connection: id, keyLog: keyLog) }
+        add(TelnetConnectionAnalyzer.self) { id, _ in .init(connection: id, keyLog: keyLog) }
     }
 
     /// Registers a protocol whose analyzers `make` creates.
@@ -210,11 +214,18 @@ public struct AnalyzerRegistry: Sendable {
         add(SIPConnectionAnalyzer.self, 5061)
         add(SyslogConnectionAnalyzer.self, 6514)
         add(ModbusConnectionAnalyzer.self, 802)
+        add(DNP3ConnectionAnalyzer.self, 19999)
         add(RESPConnectionAnalyzer.self)
         add(MySQLConnectionAnalyzer.self)
         add(PostgreSQLConnectionAnalyzer.self)
         add(SSHConnectionAnalyzer.self)
         add(KerberosConnectionAnalyzer.self)
+        add(MQTTConnectionAnalyzer.self, 8883)
+        add(RFBConnectionAnalyzer.self)
+        add(IRCConnectionAnalyzer.self, 6697)
+        add(XMPPConnectionAnalyzer.self, 5223)
+        add(RDPConnectionAnalyzer.self)
+        add(TelnetConnectionAnalyzer.self, 992)
         return registry
     }()
 
@@ -232,6 +243,9 @@ public struct AnalyzerRegistry: Sendable {
             case "ftp": FTPConnectionAnalyzer(connection: id)
             case "postgresql": PostgreSQLConnectionAnalyzer(connection: id)
             case "sip/2": SIPConnectionAnalyzer(connection: id)
+            case "mqtt": MQTTConnectionAnalyzer(connection: id)
+            case "irc": IRCConnectionAnalyzer(connection: id)
+            case "xmpp-client", "xmpp-server": XMPPConnectionAnalyzer(connection: id)
             default: nil
             }
         return analyzer.map { ConnectionAnalysis(analyzer: $0) } ?? analysis(of: id)

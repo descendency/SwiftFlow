@@ -22,8 +22,10 @@ public struct FlowEngine: Sendable {
         public var quic: QUICConnectionTracker.Configuration
         public var dtls: DTLSConnectionTracker.Configuration
         public var kerberos: KerberosUDPTracker.Configuration
-        /// SIP, DHCP, NTP, CoAP and syslog over UDP.
+        /// SIP, DHCP, NTP, CoAP, syslog, RADIUS and SNMP over UDP.
         public var datagrams: DatagramTracker.Configuration
+        /// DNP3 over UDP. Over TCP it is an ordinary analyzer.
+        public var dnp3: DNP3Tracker.Configuration
         /// Follows the data connections of FTP, and reports each as an
         /// `ftp-data` transaction with its file. Needs an analyzer for FTP.
         /// `nil` turns it off.
@@ -65,6 +67,7 @@ public struct FlowEngine: Sendable {
             dtls: DTLSConnectionTracker.Configuration = .init(),
             kerberos: KerberosUDPTracker.Configuration = .init(),
             datagrams: DatagramTracker.Configuration = .init(),
+            dnp3: DNP3Tracker.Configuration = .init(),
             ftpData: FTPDataChannelTracker.Configuration? = .init(),
             flowExports: FlowExportReader.Configuration? = .init(),
             decoders: DecoderRegistry = .standard,
@@ -81,6 +84,7 @@ public struct FlowEngine: Sendable {
             self.dtls = dtls
             self.kerberos = kerberos
             self.datagrams = datagrams
+            self.dnp3 = dnp3
             self.ftpData = ftpData
             self.flowExports = flowExports
             self.decoders = decoders
@@ -167,7 +171,12 @@ public struct FlowEngine: Sendable {
         var dtlsTracker: DTLSConnectionTracker
         var kerberosTracker: KerberosUDPTracker
         var datagramTracker: DatagramTracker
+        var dnp3Tracker: DNP3Tracker
+        var rpcTracker: RPCDatagramTracker
+        var peerTracker: PeerDatagramTracker
         var ftpTracker: FTPDataChannelTracker?
+        /// The files that IRC clients send to each other.
+        var ircTracker: IRCDataTracker
         var exportReader: FlowExportReader?
         var analyzers: AnalyzerRegistry
         var summary = Summary()
@@ -181,6 +190,7 @@ public struct FlowEngine: Sendable {
             var analysis = ConnectionAnalysis()
             var flow: FlowReference?
             var isFTPData = false
+            var isIRCData = false
             /// The connection goes to a collector of flow records.
             var exports: FlowExportStream?
         }
@@ -215,11 +225,15 @@ public struct FlowEngine: Sendable {
             self.dtlsTracker = DTLSConnectionTracker(configuration: configuration.dtls)
             self.kerberosTracker = KerberosUDPTracker(configuration: configuration.kerberos)
             self.datagramTracker = DatagramTracker(configuration: configuration.datagrams)
+            self.dnp3Tracker = DNP3Tracker(configuration: configuration.dnp3)
+            self.rpcTracker = RPCDatagramTracker(maxPending: configuration.datagrams.maxPending)
+            self.peerTracker = PeerDatagramTracker(maxPending: configuration.datagrams.maxPending)
             self.ftpTracker = configuration.ftpData.map {
                 var ftp = $0
                 ftp.fileOptions = analyzers.fileOptions
                 return FTPDataChannelTracker(configuration: ftp)
             }
+            self.ircTracker = IRCDataTracker(fileOptions: analyzers.fileOptions)
             self.exportReader = configuration.flowExports.map { FlowExportReader(configuration: $0) }
             self.analyzers = analyzers
             self.configuration = configuration
@@ -331,10 +345,45 @@ public struct FlowEngine: Sendable {
             }
 
             if var sample = session.datagramSample(for: identity) {
-                sample.uid = flows.uid(for: sample.flowKey, hash: hash, identifiedAs: sample.type)
+                sample.uid = sample.namesService
+                    ? flows.uid(for: sample.flowKey, hash: hash, identifiedAs: sample.type)
+                    : flows.uid(for: sample.flowKey, hash: hash)
                 for transaction in datagramTracker.observe(sample, at: time.offset) {
                     publishTransaction(
                         transaction, at: time, pendingClosedFlows: &closedFlows)
+                }
+            }
+
+            if var sample = session.dnp3Sample(for: identity) {
+                sample.uid = flows.uid(for: sample.flowKey, hash: hash, identifiedAs: "dnp3")
+                for transaction in dnp3Tracker.observe(sample, at: time.offset) {
+                    publishTransaction(
+                        transaction, at: time, pendingClosedFlows: &closedFlows)
+                }
+            }
+
+            // ONC RPC has no fixed port, so its content tells.
+            if let identity, !session.hasOverflowLayers, let payload = session.udp?.payload,
+                rpcTracker.accepts(payload, from: identity.source, to: identity.destination)
+            {
+                let uid = flows.uid(for: identity.key, hash: hash, identifiedAs: rpcTracker.service(of: payload, from: identity.source))
+                let place = MessagePlace(
+                    transport: .udp, source: identity.source, destination: identity.destination, bytes: session.byteCount,
+                    uid: uid)
+                for transaction in rpcTracker.observe(Data(payload), place, at: time.offset) {
+                    publishTransaction(transaction, at: time, pendingClosedFlows: &closedFlows)
+                }
+            }
+
+            // The datagrams of NetBIOS, and those of BitTorrent on any port.
+            if let identity, !session.hasOverflowLayers, let payload = session.udp?.payload,
+                let message = peerTracker.message(payload, from: identity.source, to: identity.destination)
+            {
+                let place = MessagePlace(
+                    transport: .udp, source: identity.source, destination: identity.destination, bytes: session.byteCount,
+                    uid: flows.uid(for: identity.key, hash: hash, identifiedAs: message.type))
+                for transaction in peerTracker.observe(message, place, at: time.offset) {
+                    publishTransaction(transaction, at: time, pendingClosedFlows: &closedFlows)
                 }
             }
 
@@ -399,6 +448,15 @@ public struct FlowEngine: Sendable {
             for transaction in datagramTracker.flush(at: end.offset) {
                 publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
             }
+            for transaction in dnp3Tracker.flush(at: end.offset) {
+                publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
+            }
+            for transaction in rpcTracker.flush() {
+                publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
+            }
+            for transaction in peerTracker.flush() {
+                publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
+            }
             for transaction in ftpTracker?.flush() ?? [] {
                 publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
             }
@@ -436,6 +494,10 @@ public struct FlowEngine: Sendable {
                 if connection.isFTPData {
                     uid = flows.uid(for: key, hash: hash, identifiedAs: "ftp-data")
                     connection.analysis = ConnectionAnalysis(analyzer: FTPDataAnalyzer(tls: analyzers.tlsAnalyzer(of: id)))
+                } else if ircTracker.isWaiting, ircTracker.open(id, uid: flows.uid(for: key, hash: hash), at: time.offset) {
+                    connection.isIRCData = true
+                    uid = flows.uid(for: key, hash: hash, identifiedAs: IRCDataTracker.service)
+                    connection.analysis = ConnectionAnalysis(analyzer: IRCDataAnalyzer(connection: id))
                 } else {
                     uid = flows.uid(for: key, hash: hash)
                     connection.analysis = analyzers.analysis(of: id)
@@ -474,6 +536,12 @@ public struct FlowEngine: Sendable {
             }
             if connections[slot].isFTPData {
                 followTransfer(slot, event, at: time, pendingClosedFlows: &pendingClosedFlows)
+            }
+            if connections[slot].isIRCData {
+                for transaction in ircTracker.observe(event, at: time.offset) {
+                    publishTransaction(
+                        transaction, of: connections[slot].flow, at: time, pendingClosedFlows: &pendingClosedFlows)
+                }
             }
             if connections[slot].exports != nil {
                 followExports(slot, id, streamEvent, at: time, pendingClosedFlows: &pendingClosedFlows)
@@ -578,6 +646,7 @@ public struct FlowEngine: Sendable {
                 transaction, of: flow, pendingClosedFlows: &pendingClosedFlows)
             summary.transactions += 1
             bus.publish(.transaction(stamped, time))
+            if stamped.type == "irc" { ircTracker.note(stamped, at: time.offset) }
             // The data connection may have closed before its command was answered.
             if stamped.type == "ftp", ftpTracker != nil {
                 for transfer in ftpTracker!.noteControlTransaction(stamped, at: time.offset) {
@@ -634,7 +703,8 @@ public struct FlowEngine: Sendable {
             var stamped = transaction
             stamped.uid = flow?.uid ?? transaction.uid ?? flows.uid(for: key, hash: hash)
             let service = FlowEngine.serviceName(for: transaction.type)
-            if let uid = stamped.uid {
+            // A request for RDP that nobody answers proves no service, as in Zeek. Scanners send them anywhere.
+            if let uid = stamped.uid, !["rdp", "rdpeudp"].contains(service) || transaction.status != .unanswered {
                 stamped.communityID =
                     pendingClosedFlows.noteService(service, uid: uid)
                     ?? flows.noteService(service, for: key, hash: hash, uid: uid)
