@@ -6,6 +6,11 @@ before 1.0, a minor version can change the API.
 ## Unreleased
 
 ### Added
+- MQTT 3.1, 3.1.1 and 5 (`mqtt`): each message is a transaction with the whole flow of its quality of service.
+- RFB (`rfb`): a session of VNC from its versions to its desktop, or to the refusal. The pixels are not read.
+- IRC (`irc`) and XMPP (`xmpp`), with STARTTLS. `AnalyzerRegistry.registerUpgrades(keyLog:)` has them too.
+- The files that IRC clients send to each other (DCC) are `irc-dcc-data` transactions with a file. With several
+  workers, `FlowEngine.runParallel` finds the offers on the ports 6665 to 6669.
 - `FileObject.contents`: the headers of a Windows program, and the fields of an OCSP request or answer,
   in files of every protocol. They are read while the file streams past, from its first 32 KB at most.
 - `Transaction.ocsp`: questions whether certificates were revoked with their answers, from HTTP/1, HTTP/2

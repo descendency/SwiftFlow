@@ -68,6 +68,11 @@ public enum TransactionField: String, Sendable, Hashable, Codable {
     case radiusUser, radiusStation, radiusAddress, radiusTunnel, radiusConnectInfo, radiusMessage, radiusNAS, radiusSession
     /// The management of devices. A community is `<hidden>` unless it is `public` or `private`.
     case snmpVersion, snmpCommunity, snmpUser, snmpOperation, snmpObject, snmpDescription
+    /// Messages and desktops. The payload is the start of a message, or of a will.
+    case mqttClientID, mqttUser, mqttVersion, mqttTopic, mqttPayload
+    case rfbClientVersion, rfbServerVersion, rfbSecurity, rfbDesktop
+    case ircCommand, ircNick, ircUser, ircTarget, ircFilename, ircDataEndpoint, ircControlUID
+    case xmppFrom, xmppTo
 
     // An enum with a raw value hashes and compares by it unless told otherwise.
     // Here that would mean a string for each of a transaction's buffers.
