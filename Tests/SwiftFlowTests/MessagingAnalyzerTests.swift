@@ -214,6 +214,7 @@ struct MessagingAnalyzerTests {
             up("PRIVMSG NickServ :IDENTIFY secret4\r\nNICKSERV IDENTIFY secret5\r\nOPER ann secret6\r\nMODE #a +k secret7\r\n"),
             down(":s 464 ann2 :Wrong\r\n:ann2!a@h MODE #a +k secret7\r\n:s 401 ann2 NickServ :No such nick\r\n"),
             down(":bob!b@h PRIVMSG #a :secret8\r\n:bob!b@h JOIN #a\r\n"), up("NICK ann3\r\n"), down(":ann2!a@h NICK ann3\r\n"),
+            up("LINKS x\r\n"), down(":s 481 ann3 :Denied\r\n"),
             up("WHOIS bob\r\nPART #a\r\nQUIT :bye\r\n"),
             down(":s 311 ann3 bob b h * :B\r\n:s 318 ann3 bob :End\r\n:ann3!a@h PART #a\r\nERROR :Closing\r\n"),
         ])
@@ -224,7 +225,7 @@ struct MessagingAnalyzerTests {
                 "USER ann = 001 Welcome ok", "NICK ann2 = 001 Welcome ok", "JOIN #a *** = JOIN ok",
                 "JOIN #b = 475 Bad key error", "PRIVMSG NickServ = - ok", "NICKSERV *** *** = - ok",
                 "OPER ann *** = 464 Wrong error", "MODE #a +k *** = MODE ok", "401 NickServ No such nick = - error",
-                "PRIVMSG #a = - ok", "NICK ann3 = NICK ok", "WHOIS bob = 318 End ok", "PART #a = PART ok",
+                "PRIVMSG #a = - ok", "NICK ann3 = NICK ok", "LINKS x = 481 Denied error", "WHOIS bob = 318 End ok", "PART #a = PART ok",
                 "QUIT bye = ERROR Closing ok",
             ])
         #expect(!"\(all)".contains("secret"))

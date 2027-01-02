@@ -348,7 +348,7 @@ public struct IRCConnectionAnalyzer: UpgradableAnalyzer {
             case 431, 432, 433, 436, 437, 484: index = pending.firstIndex { $0.verb == "NICK" }
             case 464: index = pending.firstIndex { $0.verb == "OPER" || $0.verb == "PASS" } ?? (pending.isEmpty ? nil : 0)
             case 462: index = pending.firstIndex { $0.verb == "USER" || $0.verb == "PASS" }
-            case 465, 463: index = pending.isEmpty ? nil : 0
+            case 465, 463, 481: index = pending.isEmpty ? nil : 0
             case 491: index = pending.firstIndex { $0.verb == "OPER" }
             case 691: index = pending.firstIndex { $0.verb == "STARTTLS" }
             case 902, 904, 905, 906: index = pending.firstIndex { $0.verb == "AUTHENTICATE" }
