@@ -57,6 +57,8 @@ public enum TransactionField: String, Sendable, Hashable, Codable {
     /// Routers and devices.
     case bgpAS, bgpPeerAS, bgpReason
     case modbusFunction, modbusUnit
+    /// The function, and the addresses of both stations.
+    case dnp3Function, dnp3Master, dnp3Outstation
     case coapHost, coapContentFormat
     case tacacsUser, tacacsPort, tacacsRemoteAddress, tacacsCommand, tacacsMessage
     /// The DNS or NetBIOS name of the server of an NTLM login.
@@ -270,7 +272,7 @@ public struct Transaction: Codable, Sendable {
     public var details = ProtocolDetails()
 
     /// The values of single fields, for each message of SIP, DHCP, NTP and
-    /// Modbus, and together for other protocols. Excluded from Codable too.
+    /// Modbus and DNP3, and together for other protocols. Excluded from Codable too.
     public var facts: [ProtocolFacts] = []
 
     /// Nothing answers this message, and it only ends or confirms something, as

@@ -204,6 +204,11 @@ public struct ModbusConnectionAnalyzer: ProtocolAnalyzer {
         message.facts.add("transaction", number: modbus.transactionID)
         message.facts.add("unit", number: modbus.unitID)
         message.facts.add("function", number: modbus.functionCode)
+        // What a monitor needs to follow the values of holding registers.
+        if modbus.functionCode == 3 {
+            if case .range(let start, _)? = body { message.facts.add("register", number: start) }
+            if case .registers(let values)? = body { message.facts.add("values", values.map(String.init).joined(separator: ",")) }
+        }
         if isRequest {
             message.text = "\(function) unit \(modbus.unitID)"
         } else if case .exception(let exception)? = body {

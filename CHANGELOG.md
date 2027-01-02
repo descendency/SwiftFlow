@@ -6,6 +6,12 @@ before 1.0, a minor version can change the API.
 ## Unreleased
 
 ### Added
+- `DNP3ConnectionAnalyzer` and `DNP3Tracker` read DNP3 over TCP and UDP, on port 20000 and, by the
+  checksum of the first header, on every other: requests with their answers in several parts,
+  confirmations (`isMinor`), unsolicited responses, refusals, and challenges of the secure
+  authentication. `Transaction.details` has the objects, indications, commands and files.
+- A Modbus transaction that reads holding registers has their first number and values in
+  `Transaction.facts`.
 - RADIUS as `radius` transactions: access, accounting and changes of a session, with the user, the
   station, the address and the result. Copies of a request do not count again.
 - SNMP, versions 1, 2c and 3, as `snmp` transactions on any UDP port. A community is `<hidden>`

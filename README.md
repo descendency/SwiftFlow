@@ -101,7 +101,7 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
   recovering SNI, ALPN, cipher, `q13d` JA4, `q13` JA4S, and `CYU`), and SSH
   (banners, ignorable pre-KEXINIT packet skipping, HASSH/HASSHServer, and
   `SSH_MSG_KEXDH_REPLY` server host-key fingerprints), SIP, syslog, DHCP, NTP,
-  CoAP, RADIUS, SNMP, Modbus, BGP, TACACS+ and the NTLM logins in SMB, HTTP
+  CoAP, RADIUS, SNMP, Modbus, DNP3, BGP, TACACS+ and the NTLM logins in SMB, HTTP
   and LDAP — all emitting the
   shared neutral `Transaction` schema with named detection buffers.
 - **Contents of encrypted connections** — `SessionSecrets` reads an

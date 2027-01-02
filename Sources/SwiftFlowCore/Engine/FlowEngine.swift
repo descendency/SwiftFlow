@@ -24,6 +24,8 @@ public struct FlowEngine: Sendable {
         public var kerberos: KerberosUDPTracker.Configuration
         /// SIP, DHCP, NTP, CoAP, syslog, RADIUS and SNMP over UDP.
         public var datagrams: DatagramTracker.Configuration
+        /// DNP3 over UDP. Over TCP it is an ordinary analyzer.
+        public var dnp3: DNP3Tracker.Configuration
         /// Follows the data connections of FTP, and reports each as an
         /// `ftp-data` transaction with its file. Needs an analyzer for FTP.
         /// `nil` turns it off.
@@ -65,6 +67,7 @@ public struct FlowEngine: Sendable {
             dtls: DTLSConnectionTracker.Configuration = .init(),
             kerberos: KerberosUDPTracker.Configuration = .init(),
             datagrams: DatagramTracker.Configuration = .init(),
+            dnp3: DNP3Tracker.Configuration = .init(),
             ftpData: FTPDataChannelTracker.Configuration? = .init(),
             flowExports: FlowExportReader.Configuration? = .init(),
             decoders: DecoderRegistry = .standard,
@@ -81,6 +84,7 @@ public struct FlowEngine: Sendable {
             self.dtls = dtls
             self.kerberos = kerberos
             self.datagrams = datagrams
+            self.dnp3 = dnp3
             self.ftpData = ftpData
             self.flowExports = flowExports
             self.decoders = decoders
@@ -167,6 +171,7 @@ public struct FlowEngine: Sendable {
         var dtlsTracker: DTLSConnectionTracker
         var kerberosTracker: KerberosUDPTracker
         var datagramTracker: DatagramTracker
+        var dnp3Tracker: DNP3Tracker
         var ftpTracker: FTPDataChannelTracker?
         var exportReader: FlowExportReader?
         var analyzers: AnalyzerRegistry
@@ -215,6 +220,7 @@ public struct FlowEngine: Sendable {
             self.dtlsTracker = DTLSConnectionTracker(configuration: configuration.dtls)
             self.kerberosTracker = KerberosUDPTracker(configuration: configuration.kerberos)
             self.datagramTracker = DatagramTracker(configuration: configuration.datagrams)
+            self.dnp3Tracker = DNP3Tracker(configuration: configuration.dnp3)
             self.ftpTracker = configuration.ftpData.map {
                 var ftp = $0
                 ftp.fileOptions = analyzers.fileOptions
@@ -338,6 +344,14 @@ public struct FlowEngine: Sendable {
                 }
             }
 
+            if var sample = session.dnp3Sample(for: identity) {
+                sample.uid = flows.uid(for: sample.flowKey, hash: hash, identifiedAs: "dnp3")
+                for transaction in dnp3Tracker.observe(sample, at: time.offset) {
+                    publishTransaction(
+                        transaction, at: time, pendingClosedFlows: &closedFlows)
+                }
+            }
+
             if exportReader != nil, let udp = session.udp, exportReader!.expects(port: udp.destinationPort),
                 let identity,
                 let message = exportReader!.read(
@@ -397,6 +411,9 @@ public struct FlowEngine: Sendable {
                 publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
             }
             for transaction in datagramTracker.flush(at: end.offset) {
+                publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
+            }
+            for transaction in dnp3Tracker.flush(at: end.offset) {
                 publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
             }
             for transaction in ftpTracker?.flush() ?? [] {
