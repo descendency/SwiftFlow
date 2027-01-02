@@ -35,7 +35,7 @@ struct SFTPReader: Sendable {
         var entries = 0
     }
 
-    private let computesMD5: Bool
+    private let fileOptions: FileOptions
     private var buffers = [ByteQueue(), ByteQueue()]
     private var isBroken = false
     private var calls: [UInt32: Call] = [:]
@@ -45,7 +45,7 @@ struct SFTPReader: Sendable {
     private var room = 16 << 20
     private static let maxCalls = 4096
 
-    init(computesMD5: Bool) { self.computesMD5 = computesMD5 }
+    init(fileOptions: FileOptions) { self.fileOptions = fileOptions }
 
     mutating func read(_ data: Data, side: Int, id: TCPConnectionID, at now: Duration) -> [Transaction] {
         guard !isBroken else { return [] }
@@ -177,8 +177,8 @@ struct SFTPReader: Sendable {
             if case .handle(let handle) = packet.content, files.count < 1024 {
                 files[handle] = OpenFile(
                     path: path, isDirectory: isDirectory, start: call.start, details: call.details,
-                    read: FileAssembler(computesMD5: computesMD5, fromClient: false),
-                    written: FileAssembler(computesMD5: computesMD5, fromClient: true))
+                    read: FileAssembler(fileOptions: fileOptions, fromClient: false),
+                    written: FileAssembler(fileOptions: fileOptions, fromClient: true))
                 return []
             }
             return [

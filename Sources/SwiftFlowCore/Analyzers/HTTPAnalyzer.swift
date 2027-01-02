@@ -74,7 +74,7 @@ struct HTTPDirectionParser: Sendable {
     private var isResyncing = false
     private(set) var capturedHeaderBlock: [UInt8] = []
     private(set) var capturedBody: [UInt8] = []
-    private let computesMD5: Bool
+    private let fileOptions: FileOptions
     /// Streams the full body through SHA-256/MD5 for the files framework
     /// (independent of the inspect-limited `capturedBody`). Both directions
     /// carve: responses are downloads, request bodies are uploads. Created
@@ -85,9 +85,9 @@ struct HTTPDirectionParser: Sendable {
     /// What follows the messages so far.
     var unread: Data { Data(bytes[readOffset...]) }
 
-    init(role: Role, computesMD5: Bool, bodyInspectLimit: Int = 4096) {
+    init(role: Role, fileOptions: FileOptions, bodyInspectLimit: Int = 4096) {
         self.role = role
-        self.computesMD5 = computesMD5
+        self.fileOptions = fileOptions
         self.bodyInspectLimit = bodyInspectLimit
     }
 
@@ -112,7 +112,11 @@ struct HTTPDirectionParser: Sendable {
     /// its body ends at close, otherwise cut short.
     mutating func finishAtClose() -> CompletedHTTPMessage? {
         guard pendingHead != nil else { return nil }
-        if case .untilClose = state {} else { bodyIsIncomplete = true }
+        switch state {
+        case .untilClose: break
+        case .length(let remaining), .chunkData(let remaining): lose(remaining)
+        default: lose(0)
+        }
         return complete()
     }
 
@@ -125,17 +129,17 @@ struct HTTPDirectionParser: Sendable {
             switch state {
             case .length(let remaining) where length < remaining:
                 state = .length(remaining: remaining - length)
-                bodyIsIncomplete = true
+                lose(length)
                 return nil
             case .length(let remaining) where length == remaining:
-                bodyIsIncomplete = true
+                lose(length)
                 return complete()
             case .chunkData(let remaining) where length <= remaining:
                 state = .chunkData(remaining: remaining - length)
-                bodyIsIncomplete = true
+                lose(length)
                 return nil
             case .untilClose:
-                bodyIsIncomplete = true
+                lose(length)
                 return nil
             default:
                 break
@@ -143,12 +147,18 @@ struct HTTPDirectionParser: Sendable {
         }
         var message: CompletedHTTPMessage?
         if pendingHead != nil {
-            bodyIsIncomplete = true
+            if case .length(let remaining) = state { lose(remaining) } else { lose(0) }
             message = complete()
         }
         reset()
         isResyncing = true
         return message
+    }
+
+    private mutating func lose(_ count: Int) {
+        bodyIsIncomplete = true
+        if fileHasher == nil { fileHasher = FileHasher(fileOptions: fileOptions) }
+        fileHasher?.lose(count)
     }
 
     /// Gives up on the body of the current message, whose sender never sent
@@ -322,10 +332,7 @@ struct HTTPDirectionParser: Sendable {
     }
 
     private mutating func complete() -> CompletedHTTPMessage {
-        let file =
-            bodyIsIncomplete
-            ? nil
-            : fileHasher?.finalize(source: "HTTP", fromClient: role == .request)
+        let file = fileHasher?.finalize(source: "HTTP", fromClient: role == .request)
         let message = CompletedHTTPMessage(
             head: pendingHead!,
             byteCount: messageBytes,
@@ -364,14 +371,13 @@ struct HTTPDirectionParser: Sendable {
         consumeFront(count)
     }
 
-    /// Retains the inspected part of the body and hashes all of it, up to the
-    /// first missing byte.
+    /// Retains the inspected part of the body, up to the first missing byte, and
+    /// hashes all of it.
     private mutating func note(body: UnsafeRawBufferPointer) {
-        guard !bodyIsIncomplete else { return }
-        if capturedBody.count < bodyInspectLimit {
+        if !bodyIsIncomplete, capturedBody.count < bodyInspectLimit {
             capturedBody.append(contentsOf: body.prefix(bodyInspectLimit - capturedBody.count))
         }
-        if fileHasher == nil { fileHasher = FileHasher(computesMD5: computesMD5) }
+        if fileHasher == nil { fileHasher = FileHasher(fileOptions: fileOptions) }
         fileHasher?.update(body)
     }
 
@@ -455,7 +461,7 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         let anomalies: [String]
         let headerBlock: [UInt8]
         let body: [UInt8]
-        let file: FileObject?
+        var file: FileObject?
         let requestTime: Duration
         let bytes: Int
         var details: ProtocolDetails
@@ -464,7 +470,7 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     }
 
     private let id: TCPConnectionID
-    private let computesMD5: Bool
+    private let fileOptions: FileOptions
     /// What was delivered before the client's first bytes told HTTP/1.x and
     /// HTTP/2 apart, or `nil` once they did.
     private var opening: [(event: ConnectionStreamEvent, at: Duration)]? = []
@@ -493,16 +499,15 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     private var requestInProgressIsAnswered = false
 
     public init(connection: TCPConnectionID) {
-        self.init(connection: connection, computesMD5: true)
+        self.init(connection: connection, fileOptions: true)
     }
 
-    /// Creates an analyzer that computes files' MD5 only if `computesMD5`; see
-    /// ``AnalyzerRegistry/computesMD5``.
-    public init(connection: TCPConnectionID, computesMD5: Bool) {
+    /// Creates an analyzer that treats files as `fileOptions` says.
+    public init(connection: TCPConnectionID, fileOptions: FileOptions) {
         self.id = connection
-        self.computesMD5 = computesMD5
-        self.requestParser = HTTPDirectionParser(role: .request, computesMD5: computesMD5)
-        self.responseParser = HTTPDirectionParser(role: .response, computesMD5: computesMD5)
+        self.fileOptions = fileOptions
+        self.requestParser = HTTPDirectionParser(role: .request, fileOptions: fileOptions)
+        self.responseParser = HTTPDirectionParser(role: .response, fileOptions: fileOptions)
     }
 
     /// Requests awaiting a response on this connection.
@@ -567,7 +572,7 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         let held = opening ?? []
         opening = nil
         clientOpening = Data()
-        if isHTTP2 { http2 = HTTP2ConnectionAnalyzer(connection: id, computesMD5: computesMD5) }
+        if isHTTP2 { http2 = HTTP2ConnectionAnalyzer(connection: id, fileOptions: fileOptions) }
         guard !held.isEmpty else { return handle(event, at: now) }
         var transactions: [Transaction] = []
         for (event, at) in held { transactions += handle(event, at: at) }
@@ -730,7 +735,7 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             if opensTunnel {
                 tunneled = true
                 if message.head.header("Upgrade")?.lowercased() == "websocket", let event {
-                    var socket = WebSocketRecord(opening: event, at: now)
+                    var socket = WebSocketRecord(opening: event, answer: message.head.headers, at: now)
                     // Frames may share the segment of the answer.
                     socket.receive(responseParser.unread, fromServer: true)
                     socket.receive(requestParser.unread, fromServer: false)
@@ -755,7 +760,10 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         }
         // Most connections end with nothing open, and a request is large to copy.
         if pendingHeadIndex < pending.count { events += pending[pendingHeadIndex...].map(unanswered) }
-        if requestInProgressSince != nil, let request = requestInProgress() { events.append(unanswered(request)) }
+        if requestInProgressSince != nil, var request = requestInProgress() {
+            request.file = requestParser.finishAtClose()?.file
+            events.append(unanswered(request))
+        }
         pending.removeAll()
         pendingHeadIndex = 0
         return events

@@ -40,7 +40,7 @@ struct SSHSessionReader: Sendable {
     }
 
     private let id: TCPConnectionID
-    private let computesMD5: Bool
+    private let fileOptions: FileOptions
     private(set) var notes = ProtocolDetails()
     private var login: Login?
     private var forwards: [[Forward]] = [[], []]
@@ -51,7 +51,7 @@ struct SSHSessionReader: Sendable {
     private static let maxChannels = 1024
     private static let maxForwards = 256
 
-    init(id: TCPConnectionID, computesMD5: Bool) { (self.id, self.computesMD5) = (id, computesMD5) }
+    init(id: TCPConnectionID, fileOptions: FileOptions) { (self.id, self.fileOptions) = (id, fileOptions) }
 
     mutating func read(_ message: SSHMessage, side: Int, bytes: Int, at now: Duration) -> [Transaction] {
         switch message {
@@ -126,9 +126,9 @@ struct SSHSessionReader: Sendable {
                 return []
             }
         case .channelRequest(let recipient, let name, let wantsReply, let request):
-            let computesMD5 = computesMD5
+            let fileOptions = fileOptions
             _ = change(recipient, side) { channel in
-                channel.ask(name, request, computesMD5: computesMD5)
+                channel.ask(name, request, fileOptions: fileOptions)
                 if wantsReply, channel.asked[side].count < 64 { channel.asked[side].append(name) }
                 return []
             }
@@ -286,7 +286,7 @@ extension SSHSessionReader.Login {
 }
 
 extension SSHSessionReader.Channel {
-    fileprivate mutating func ask(_ request: String, _ content: SSHChannelRequest, computesMD5: Bool) {
+    fileprivate mutating func ask(_ request: String, _ content: SSHChannelRequest, fileOptions: FileOptions) {
         details.add("request", request)
         switch content {
         case .terminal(let type, let size, _): details.add("terminal", "\(type) \(size.columns)x\(size.rows)")
@@ -294,10 +294,10 @@ extension SSHSessionReader.Channel {
         case .shell: name += " shell"
         case .execute(let command):
             name += " exec \(command)"
-            scp = SCPReader(command: command, computesMD5: computesMD5)
+            scp = SCPReader(command: command, fileOptions: fileOptions)
         case .subsystem(let subsystem):
             name += " subsystem \(subsystem)"
-            if subsystem == "sftp" { sftp = SFTPReader(computesMD5: computesMD5) }
+            if subsystem == "sftp" { sftp = SFTPReader(fileOptions: fileOptions) }
         case .signal(let signal): details.add("signal", signal)
         case .exitStatus(let code): outcome = ("exit \(code)", code == 0)
         case .exitSignal(let signal, _, let text):
@@ -317,14 +317,14 @@ extension SSHSessionReader.Channel {
 private struct SCPReader: Sendable {
     /// The side that sends the files.
     private let sender: Int
-    private let computesMD5: Bool
+    private let fileOptions: FileOptions
     private var buffer = ByteQueue()
     private var current: (name: String, size: UInt64, place: UInt64, content: FileAssembler)?
     private(set) var files: [FileObject] = []
     private var isBroken = false
     private static let maxFiles = 1024
 
-    init?(command: String, computesMD5: Bool) {
+    init?(command: String, fileOptions: FileOptions) {
         let words = command.split(separator: " ")
         guard let program = words.first, program == "scp" || program.hasSuffix("/scp") else { return nil }
         let options = words.dropFirst().filter { $0.hasPrefix("-") }
@@ -333,7 +333,7 @@ private struct SCPReader: Sendable {
         } else {
             return nil
         }
-        self.computesMD5 = computesMD5
+        self.fileOptions = fileOptions
     }
 
     mutating func read(_ data: Data, side: Int) {
@@ -364,7 +364,7 @@ private struct SCPReader: Sendable {
                 guard let (message, size) = try SCPMessage.parse(buffer.unread) else { return }
                 buffer.removeFirst(size)
                 if case .file(_, let size, let name) = message {
-                    current = (name, size, 0, FileAssembler(computesMD5: computesMD5, fromClient: false))
+                    current = (name, size, 0, FileAssembler(fileOptions: fileOptions, fromClient: false))
                 }
             } catch {
                 (isBroken, buffer) = (true, ByteQueue())

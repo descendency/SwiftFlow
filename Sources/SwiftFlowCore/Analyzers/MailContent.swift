@@ -10,9 +10,9 @@ struct MailCapture: Sendable {
     private var reader: MailReader
     private var isIncomplete = false
 
-    init(computesMD5: Bool) {
-        hasher = FileHasher(computesMD5: computesMD5)
-        reader = MailReader(computesMD5: computesMD5)
+    init(fileOptions: FileOptions) {
+        hasher = FileHasher(fileOptions: fileOptions)
+        reader = MailReader(fileOptions: fileOptions)
     }
 
     mutating func append(_ data: Data) {
@@ -36,15 +36,24 @@ struct MailCapture: Sendable {
     /// Part of the message was lost. What follows has no known place.
     mutating func lose() { isIncomplete = true }
 
+    typealias Contents = (files: [FileObject], details: ProtocolDetails, facts: ProtocolFacts)
+    private static let fields = [
+        ("date", "Date"), ("from", "From"), ("to", "To"), ("cc", "Cc"), ("replyTo", "Reply-To"), ("messageID", "Message-ID"),
+        ("inReplyTo", "In-Reply-To"), ("subject", "Subject"), ("originatingAddress", "X-Originating-IP"),
+        ("received", "Received"), ("userAgent", "User-Agent"), ("userAgent", "X-Mailer"), ("userAgent", "X-User-Agent"),
+    ]
+
     /// The message as a file, its attachments, and what its header says.
     /// `isWhole` is false for a part that the client asked for.
-    func finish(source: String, fromClient: Bool, isWhole: Bool = true) -> (files: [FileObject], details: ProtocolDetails) {
+    func finish(source: String, fromClient: Bool, isWhole: Bool = true) -> Contents {
         var files: [FileObject] = []
         var details = ProtocolDetails()
+        var facts = ProtocolFacts()
         var capture = self
         capture.readBytes()
         capture.reader.finish()
-        guard capture.hasher.totalBytes > 0, let message = capture.reader.message else { return (files, details) }
+        guard capture.hasher.totalBytes > 0, let message = capture.reader.message else { return (files, details, facts) }
+        for (name, field) in Self.fields { facts.add(name, message.values(of: field)) }
         let isComplete = isWhole && !isIncomplete
         if isComplete, var file = capture.hasher.finalize(source: source, fromClient: fromClient) {
             file.mimeType = "message/rfc822"
@@ -69,7 +78,7 @@ struct MailCapture: Sendable {
             details.add("attachment", part.name)
             files.append(file)
         }
-        return (files, details)
+        return (files, details, facts)
     }
 }
 

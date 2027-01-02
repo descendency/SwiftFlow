@@ -9,7 +9,7 @@ import SwiftPacketCore
 /// too. Those that it seals need the key of the service or of the user, see
 /// ``SessionSecrets``.
 public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
-    public static let defaultPorts: [UInt16] = [389]
+    public static let defaultPorts: [UInt16] = [389, 3268]
 
     private struct PendingOp: Sendable {
         let opName: String
@@ -21,6 +21,7 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
         let bindDN: String?
         var searchEntries: Int = 0
         var details: ProtocolDetails
+        var facts: ProtocolFacts
     }
 
     private let id: TCPConnectionID
@@ -88,6 +89,7 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
                 if case .bind(_, _, .sasl(_, let token?))? = msg.body { read(token) }
                 if case .unbindRequest = msg.operation {
                     notes.add("ldap.operation", "UNBIND")
+                    out.append(unansweredByDesign(msg, "UNBIND", at: now))
                     continue
                 }
                 if case .other(tag: 16) = msg.operation {
@@ -99,6 +101,7 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
                     {
                         out.append(unanswered(abandoned))
                     }
+                    out.append(unansweredByDesign(msg, "ABANDON", at: now))
                     continue
                 }
                 if pendingByID.count < 512 {
@@ -109,7 +112,8 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
                         start: now,
                         bytesOut: msg.bytesConsumed,
                         bindDN: requestedDN,
-                        details: ProtocolDetails(request: msg))
+                        details: ProtocolDetails(request: msg),
+                        facts: ProtocolFacts(request: msg, entry: detail))
                     if msg.isStartTLS { startTLSID = msg.messageID }
                 }
             }
@@ -156,6 +160,9 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
                 if case .bindResult(_, let token?)? = msg.body { read(token) }
                 let (resultCode, diag) = Self.extractResult(msg.operation, content: content)
                 req.details.add(answer: msg)
+                req.facts.add("result", number: resultCode)
+                if !diag.isEmpty { req.facts.add("diagnostic", diag) }
+                if req.opName == "SEARCH" { req.facts.add("entries", number: req.searchEntries) }
                 if let requested = req.bindDN, resultCode == 0 { bindDN = requested }
                 var buffers: [TransactionField: [UInt8]] = [
                     .ldapOperation: Array(req.opName.utf8),
@@ -194,7 +201,8 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
                         bytesOut: req.bytesOut,
                         bytesIn: msg.bytesConsumed,
                         buffers: buffers,
-                        details: req.details))
+                        details: req.details,
+                        facts: [req.facts]))
 
                 if req.isStartTLS && resultCode == 0 {
                     upgradedTLS = .takingOver(
@@ -221,6 +229,16 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
         }
     }
 
+    /// A message that no server answers.
+    private func unansweredByDesign(_ message: LDAPMessage, _ name: String, at now: Duration) -> Transaction {
+        var transaction = Transaction(
+            type: "ldap", transport: .tcp, client: id.client, server: id.server, start: now, latency: nil,
+            status: .ok, query: name, response: nil, bytesOut: message.bytesConsumed, bytesIn: 0,
+            buffers: [.ldapOperation: Array(name.utf8)], facts: [ProtocolFacts(request: message, entry: nil)])
+        transaction.isMinor = true
+        return transaction
+    }
+
     private mutating func read(_ token: Data) {
         login.read(token)
         notes.add("ldap.principal", login.user)
@@ -240,7 +258,8 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
             bytesOut: req.bytesOut,
             bytesIn: 0,
             buffers: [.ldapOperation: Array(req.opName.utf8)],
-            details: req.details)
+            details: req.details,
+            facts: [req.facts])
     }
 
     /// The content of the operation in the message at the front, for the
@@ -317,6 +336,37 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
                 text = String(decoding: message.content, as: UTF8.self)
             }
             return (code.content.reduce(0) { $0 << 8 | Int($1) }, text)
+        }
+    }
+}
+
+extension ProtocolFacts {
+    /// `entry` is the name that an operation other than a search is about.
+    fileprivate init(request: LDAPMessage, entry: String?) {
+        self.init()
+        add("message", number: request.messageID)
+        switch request.body {
+        case .bind(let version, let name, let credentials):
+            add("version", number: version)
+            add("object", name)
+            switch credentials {
+            case .simple(let password):
+                add("login", "simple")
+                // Only that there is one.
+                if !password.isEmpty { add("hasPassword", flag: true) }
+            case .sasl(let mechanism, _):
+                add("login", "sasl")
+                add("mechanism", mechanism)
+            case .other(let tag, _): add("login", number: tag)
+            }
+        case .search(let search):
+            add("base", search.base)
+            add("scope", number: search.scope.rawValue)
+            add("aliases", number: search.aliasHandling)
+            add("filter", search.filter.description)
+            add("attribute", search.attributes)
+        case .extended(let oid, _): add("object", oid)
+        default: add("object", entry)
         }
     }
 }

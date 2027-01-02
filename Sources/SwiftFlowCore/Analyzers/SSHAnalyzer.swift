@@ -39,10 +39,10 @@ public struct SSHConnectionAnalyzer: ProtocolAnalyzer {
 
     public init(connection: TCPConnectionID) { self.init(connection: connection, keyLog: nil) }
 
-    public init(connection: TCPConnectionID, keyLog: SSHKeyLog?, computesMD5: Bool = true) {
+    public init(connection: TCPConnectionID, keyLog: SSHKeyLog?, fileOptions: FileOptions = FileOptions()) {
         id = connection
         self.connection = SSHConnection(keyLog: keyLog ?? SSHKeyLog())
-        session = keyLog.map { _ in SSHSessionReader(id: connection, computesMD5: computesMD5) }
+        session = keyLog.map { _ in SSHSessionReader(id: connection, fileOptions: fileOptions) }
     }
 
     public var connectionDetails: ProtocolDetails {

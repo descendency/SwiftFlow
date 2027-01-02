@@ -1,6 +1,12 @@
 import Foundation
 import SwiftPacketCore
 
+#if canImport(CryptoKit)
+    import CryptoKit
+#else
+    import Crypto
+#endif
+
 extension CertificateInfo.Extras {
     init(_ certificate: X509Certificate) {
         subject = certificate.subject.rfc2253
@@ -13,6 +19,8 @@ extension CertificateInfo.Extras {
             case .dns: break
             }
         }
+        md5 = Insecure.MD5.hash(data: certificate.der).map { ($0 < 16 ? "0" : "") + String($0, radix: 16) }.joined()
+        byteCount = certificate.der.count
         pathLength = certificate.basicConstraintsPathLength
         switch certificate.publicKeyAlgorithmOID {
         case "1.2.840.113549.1.1.1":

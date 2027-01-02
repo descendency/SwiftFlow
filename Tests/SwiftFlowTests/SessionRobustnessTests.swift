@@ -353,7 +353,7 @@ struct SessionRobustnessTests {
         #expect(out.map(\.status) == [.error, .ok])
     }
 
-    @Test("Bodies that did not finish are not reported as files")
+    @Test("Bodies that did not finish are files without a hash")
     func http2PartialBodies() {
         let part = frame(0, 0, 1, Data("part".utf8))
         let out = play(
@@ -364,7 +364,7 @@ struct SessionRobustnessTests {
                 .server(frame(0, 0, 3, Data("part".utf8))), .close,
             ])
         #expect(out.map(\.query) == ["GET /up", "GET /down"])
-        #expect(out.allSatisfy { $0.files.isEmpty })
+        #expect(out.allSatisfy { $0.files.count == 1 && $0.files[0].missingBytes == 0 && $0.files[0].sha256.isEmpty })
     }
 
     @Test("Streams dropped to stay within the limit are still reported")

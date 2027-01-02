@@ -29,6 +29,9 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer
         var error: String?
         var bytesIn = 0
         var details = ProtocolDetails()
+        var rows = 0
+        /// What the answer says, for ``ProtocolFacts``.
+        var answer = ""
     }
 
     private struct Statement: Sendable {
@@ -52,6 +55,8 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer
     private var startupDone = false
     /// Nothing more to read: a cancel request, or GSSAPI encryption.
     private var isOpaque = false
+    private var askedForEncryption: (at: Duration, bytes: Int)?
+    private var applicationName: String?
     private var dbUser: String?
     private var dbName: String?
     private var serverVersion: String?
@@ -234,6 +239,7 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer
             later.add("pgsql.message", "CancelRequest")
         case 80_877_103:
             requestedEncryption = .tls
+            askedForEncryption = (now, length)
             later.add("pgsql.message", "SSLRequest")
         case 80_877_104:
             requestedEncryption = .gss
@@ -249,7 +255,8 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer
             if case let .startup(_, _, parameters, _)? = PostgreSQLFramer.parseStartup(message) {
                 dbUser = parameters["user"]
                 dbName = parameters["database"] ?? dbUser
-                request.details.add("client", parameters["application_name"])
+                applicationName = parameters["application_name"]
+                request.details.add("client", applicationName)
                 request.details.add("replication", parameters["replication"])
             }
             login = request
@@ -265,6 +272,7 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer
             if !out.isEmpty || (upgradedTLS != nil) != isInside { return out }
         }
 
+        var out: [Transaction] = []
         while let frame = client.next(
             header: { Self.header($0, types: Self.clientTypes) },
             wanted: { [isReplicating, loginMethod] in
@@ -317,6 +325,11 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer
                 add(.execute, statement?.sql ?? "EXECUTE \(name)", isSQL: statement != nil, statement?.number ?? 0)
                 if statement?.isBinary == true { pending.modifyLast { $0.details.add("format", "binary") } }
             case UInt8(ascii: "S"): add(.sync, "", isSQL: false)
+            case UInt8(ascii: "X"):
+                var facts = ProtocolFacts()
+                facts.add("frontend", "terminate")
+                facts.add("applicationName", applicationName)
+                out.append(minor("TERMINATE", facts, start: now, bytesOut: frame.bytes))
             case UInt8(ascii: "d") where isReplicating:
                 if frame.body.first == UInt8(ascii: "r") { later.add("pgsql.replication", "status") }
             case UInt8(ascii: "p"):
@@ -330,7 +343,7 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer
                 break
             }
         }
-        return []
+        return out
     }
 
     private static func remember(_ statement: Statement, as name: String, in names: inout [String: Statement]) {
@@ -357,13 +370,22 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer
             if reply == UInt8(ascii: "S") || reply == UInt8(ascii: "G") || reply == UInt8(ascii: "N") {
                 server.buffer.removeFirst(1)
             }
+            if encryption == .tls, let asked = askedForEncryption {
+                askedForEncryption = nil
+                var facts = ProtocolFacts()
+                facts.add("frontend", "ssl_request")
+                facts.add("backend", "ssl_reply")
+                facts.add("answer", String(UnicodeScalar(reply)))
+                out.append(
+                    minor("SSLREQUEST", facts, start: asked.at, bytesOut: asked.bytes, isRefused: reply != UInt8(ascii: "S")))
+            }
             switch (encryption, reply) {
             case (.tls, UInt8(ascii: "S")):
-                return upgradeToTLS(at: now)
+                return out + upgradeToTLS(at: now)
             case (.gss, UInt8(ascii: "G")):
                 later.add("pgsql.encryption", "gss")
                 isOpaque = true
-                return []
+                return out
             default:
                 // Declined; the client goes on in cleartext.
                 later.add("pgsql.encryption", encryption == .tls ? "tls-declined" : "gss-declined")
@@ -450,6 +472,7 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer
                 return finish()
             default: break
             }
+        case UInt8(ascii: "D"): pending.modifyFirst { $0.rows += 1 }
         case UInt8(ascii: "V") where front == .function: answer(frame, "FunctionCallResponse", at: now)
         case UInt8(ascii: "G"), UInt8(ascii: "H"), UInt8(ascii: "W"):
             isReplicating = frame.type == UInt8(ascii: "W")
@@ -498,6 +521,7 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer
             request.error = text
             request.bytesIn += frame.bytes
             request.details.add("error", code)
+            request.answer += (request.answer.isEmpty ? "" : ",") + Self.list(frame)
         }
         if var request = login {
             login = nil
@@ -523,10 +547,17 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer
     private static let methods: [UInt32: String] = [
         2: "kerberos-v5", 3: "password", 5: "md5", 7: "gss", 9: "sspi", 10: "sasl",
     ]
+    private static let steps: [UInt32: String] = [
+        2: "KerberosV5", 3: "CleartextPassword", 5: "MD5Password", 7: "GSSAPI", 8: "GSSAPIContinue", 9: "SSPI", 10: "SASL",
+        11: "SASLContinue", 12: "SASLFinal",
+    ]
     private mutating func noteLogin(_ frame: FrameStream.Frame, at now: Duration) -> [Transaction] {
         let code = Self.number(frame.body)
         guard code == 0 else {
             if let method = Self.methods[code] { loginMethod = method }
+            if login?.answer.utf8.count ?? .max < 256 {
+                login!.answer += (login!.answer.isEmpty ? "" : ",") + (Self.steps[code] ?? "UnknownAuthId\(code)")
+            }
             return []
         }
         return acceptLogin(frame, at: now)
@@ -547,6 +578,19 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer
             fields[field[field.startIndex]] = String(decoding: field.dropFirst(), as: UTF8.self)
         }
         return fields
+    }
+    private static let fieldNames: [Character: String] = [
+        "S": "SeverityLocalized", "V": "Severity", "C": "Code", "M": "Message", "D": "Detail", "H": "Hint", "P": "Position",
+        "p": "InternalPosition", "q": "InternalQuery", "W": "Where", "s": "Schema", "t": "Table", "c": "Column", "d": "Data",
+        "n": "Constraint", "F": "File", "L": "Line", "R": "Routine",
+    ]
+    /// The fields of an error in their order, with their names.
+    private static func list(_ frame: FrameStream.Frame) -> String {
+        frame.body.split(separator: 0).compactMap { field in
+            fieldNames[Character(UnicodeScalar(field[field.startIndex]))].map {
+                "\($0)=\(String(decoding: field.dropFirst(), as: UTF8.self))"
+            }
+        }.joined(separator: ",")
     }
     /// The types and the formats in a description of rows.
     private static func columns(_ body: Data) -> ProtocolDetails {
@@ -584,6 +628,35 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer
             bytesOut: request.bytesOut,
             bytesIn: request.bytesIn,
             buffers: buffers,
-            details: request.details)
+            details: request.details,
+            facts: [facts(of: request)])
+    }
+
+    private func facts(of request: Request) -> ProtocolFacts {
+        var facts = ProtocolFacts()
+        let isLogin = request.kind == .sync
+        facts.add("frontend", isLogin ? "startup" : request.kind == .query ? "simple_query" : "\(request.kind)")
+        if !isLogin { facts.add("argument", request.text) }
+        if request.error != nil {
+            facts.add("backend", isLogin && request.answer.contains(",SeverityLocalized") ? "auth_request,error" : "error")
+        } else if isLogin, request.response != nil {
+            facts.add("backend", "auth_ok")
+        }
+        if !request.answer.isEmpty { facts.add("answer", request.answer) }
+        facts.add("applicationName", applicationName)
+        if request.kind == .query || request.kind == .execute { facts.add("rows", number: request.rows) }
+        return facts
+    }
+
+    private func minor(
+        _ name: String, _ facts: ProtocolFacts, start: Duration, bytesOut: Int, isRefused: Bool = false
+    ) -> Transaction {
+        var transaction = Transaction(
+            type: "pgsql", transport: .tcp, client: id.client, server: id.server, start: start, latency: nil,
+            status: isRefused ? .error : .ok, query: name, response: nil, bytesOut: bytesOut, bytesIn: 0, facts: [facts])
+        if let dbUser { transaction.buffers[.dbUser] = Array(dbUser.utf8) }
+        if let dbName { transaction.buffers[.dbName] = Array(dbName.utf8) }
+        transaction.isMinor = true
+        return transaction
     }
 }

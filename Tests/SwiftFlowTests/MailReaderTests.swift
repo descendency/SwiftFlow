@@ -8,7 +8,7 @@ import Testing
 struct MailReaderTests {
     /// What the reader finds if `data` arrives in pieces.
     private func parts(_ data: Data, step: () -> Int) -> [String] {
-        var reader = MailReader(computesMD5: false)
+        var reader = MailReader(fileOptions: false)
         var rest = data[...]
         while !rest.isEmpty {
             let count = step()
@@ -25,7 +25,7 @@ struct MailReaderTests {
     /// What `MIMEEntity` finds in the whole message.
     private func expected(_ data: Data) -> [String] {
         MIMEEntity(data).allParts.map { part in
-            var hasher = FileHasher(computesMD5: false)
+            var hasher = FileHasher(fileOptions: false)
             if part.parts.isEmpty, part.isAttachment || part.fileName != nil { hasher.update(part.body) }
             let file = hasher.finalize(source: "", fromClient: true)
             return "\(part.contentType.value) \(part.transferEncoding) \(part.fileName ?? "-") \(file?.totalBytes ?? 0) \(file?.sha256 ?? "-")"
@@ -88,9 +88,9 @@ struct MailReaderTests {
 
     @Test func largeAttachment() throws {
         let content = Data((0..<6 << 20).map { UInt8(truncatingIfNeeded: $0 &* 31 >> 3) })
-        var capture = MailCapture(computesMD5: true)
+        var capture = MailCapture(fileOptions: true)
         capture.append(Data("Subject: large\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: application/zip; name=l.zip\r\nContent-Transfer-Encoding: base64\r\n\r\n".utf8))
-        var hasher = FileHasher(computesMD5: true)
+        var hasher = FileHasher(fileOptions: true)
         hasher.update(content)
         let text = content.base64EncodedData(options: [.lineLength76Characters, .endLineWithCarriageReturn])
         for start in stride(from: 0, to: text.count, by: 1448) { capture.append(text[start..<min(start + 1448, text.count)]) }

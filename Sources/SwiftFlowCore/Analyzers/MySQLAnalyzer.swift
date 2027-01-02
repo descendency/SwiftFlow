@@ -26,6 +26,11 @@ public struct MySQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer, Fil
         var error: String?
         var rows = 0
         var results = 0
+        var affectedRows = 0
+        /// The message of ``error`` alone.
+        var reason: String?
+        /// What the command is about, without its name.
+        var argument: String?
         var file: FileObject?
     }
 
@@ -75,7 +80,7 @@ public struct MySQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer, Fil
 
     private let id: TCPConnectionID
     private let keyLog: SSLKeyLog?
-    private let computesMD5: Bool
+    private let fileOptions: FileOptions
     private var client = FrameStream(headerBytes: 4, isAligned: false)
     private var server = FrameStream(headerBytes: 4, isAligned: false)
     private var serverVersion: String?
@@ -114,15 +119,15 @@ public struct MySQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer, Fil
         self.init(connection: connection, keyLog: nil)
     }
     public init(connection: TCPConnectionID, keyLog: SSLKeyLog?) {
-        self.init(connection: connection, keyLog: keyLog, computesMD5: true)
+        self.init(connection: connection, keyLog: keyLog, fileOptions: true)
     }
-    init(connection: TCPConnectionID, computesMD5: Bool) {
-        self.init(connection: connection, keyLog: nil, computesMD5: computesMD5)
+    init(connection: TCPConnectionID, fileOptions: FileOptions) {
+        self.init(connection: connection, keyLog: nil, fileOptions: fileOptions)
     }
-    init(connection: TCPConnectionID, keyLog: SSLKeyLog?, computesMD5: Bool) {
+    init(connection: TCPConnectionID, keyLog: SSLKeyLog?, fileOptions: FileOptions) {
         self.id = connection
         self.keyLog = keyLog
-        self.computesMD5 = computesMD5
+        self.fileOptions = fileOptions
     }
 
     public var connectionDetails: ProtocolDetails {
@@ -264,7 +269,8 @@ public struct MySQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer, Fil
                 isSealingPassword = true
             }
         }
-        return []
+        defer { unanswerable = [] }
+        return unanswerable
     }
 
     /// The client asked for the public key of the server, to seal the password.
@@ -309,6 +315,7 @@ public struct MySQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer, Fil
         guard ![1, 24, 25].contains(code) else {
             // The server does not answer these.
             later.add("mysql.command", name)
+            if code != 24 { note(unanswerable: code, name, frame, at: now) }
             if code == 25 { statements[Self.number(rest)] = nil }
             return
         }
@@ -316,7 +323,11 @@ public struct MySQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer, Fil
         var isSQL = false
         var details = ProtocolDetails()
         details.add("command", name)
-        func words(_ value: some CustomStringConvertible) -> String { "\(name) \(value)" }
+        var argument: String?
+        func words(_ value: some CustomStringConvertible) -> String {
+            argument = "\(value)"
+            return "\(name) \(value)"
+        }
         switch code {
         case 3:
             text = statement(rest, &details)
@@ -347,10 +358,10 @@ public struct MySQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer, Fil
             }
         default: break
         }
-        pending.append(
-            Request(
-                kind: .command(code), text: text ?? name, isSQL: isSQL, start: now, bytesOut: frame.bytes,
-                details: details))
+        var request = Request(
+            kind: .command(code), text: text ?? name, isSQL: isSQL, start: now, bytesOut: frame.bytes, details: details)
+        request.argument = argument
+        pending.append(request)
     }
 
     /// The first four bytes as a number.
@@ -628,7 +639,7 @@ public struct MySQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer, Fil
             return finish()
         case 0xFB where awaited == .reply:
             uploadName = String(decoding: body.dropFirst(), as: UTF8.self)
-            upload = FileHasher(computesMD5: computesMD5)
+            upload = FileHasher(fileOptions: fileOptions)
             pending.modifyFirst { [uploadName] in $0.details.add("localFile", uploadName) }
             awaited = .upload
         case 0xFE where frame.bytes < 13:
@@ -670,6 +681,7 @@ public struct MySQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer, Fil
         let status = UInt16(numbers & 0xFFFF)
         rest = rest.dropFirst(4)
         pending.modifyFirst {
+            $0.affectedRows += affected
             if affected > 0 { $0.details.add("affectedRows", String(affected)) }
             if last > 0 { $0.details.add("lastInsertID", String(last)) }
         }
@@ -728,6 +740,7 @@ public struct MySQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer, Fil
 
     private static func fail(_ request: inout Request, _ body: Data) {
         request.error = errorText(body)
+        request.reason = reason(body)
         request.details.add("error", String(number(body.dropFirst().prefix(2))))
     }
 
@@ -797,14 +810,42 @@ public struct MySQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer, Fil
             bytesIn: response == nil ? 0 : request.bytesIn,
             buffers: buffers,
             details: details,
-            files: request.file.map { [$0] } ?? [])
+            files: request.file.map { [$0] } ?? [],
+            facts: [facts(of: request)])
+    }
+
+    private func facts(of request: Request) -> ProtocolFacts {
+        var facts = ProtocolFacts()
+        if case .command(let code) = request.kind { facts.add("command", number: code) }
+        facts.add("argument", request.kind == .login ? username : request.isSQL ? request.text : request.argument)
+        if request.error == nil { facts.add("affectedRows", number: request.affectedRows) }
+        facts.add("rows", number: request.rows)
+        facts.add("error", request.reason)
+        return facts
+    }
+
+    /// The commands that no server answers.
+    private var unanswerable: [Transaction] = []
+    private mutating func note(unanswerable code: UInt8, _ name: String, _ frame: FrameStream.Frame, at now: Duration) {
+        guard unanswerable.count < 1024 else { return }
+        var transaction = makeTransaction(Request(kind: .command(code), text: name, start: now, bytesOut: frame.bytes))
+        transaction = Transaction(
+            type: "mysql", transport: .tcp, client: id.client, server: id.server, start: now, latency: nil, status: .ok,
+            query: name, response: nil, bytesOut: frame.bytes, bytesIn: 0, buffers: transaction.buffers,
+            facts: transaction.facts)
+        transaction.isMinor = true
+        unanswerable.append(transaction)
     }
 
     private static func errorText(_ payload: Data) -> String {
         // 0xFF, the code, '#' and the SQL state, and the message.
         guard payload.count >= 3 else { return "ERR" }
         let code = number(payload.dropFirst().prefix(2))
-        let text = payload.dropFirst(payload.count >= 9 && payload.dropFirst(3).first == UInt8(ascii: "#") ? 9 : 3)
-        return text.isEmpty ? "ERR(\(code))" : "ERR(\(code)): \(String(decoding: text, as: UTF8.self))"
+        let text = reason(payload)
+        return text.isEmpty ? "ERR(\(code))" : "ERR(\(code)): \(text)"
+    }
+    private static func reason(_ payload: Data) -> String {
+        let hasState = payload.count >= 9 && payload.dropFirst(3).first == UInt8(ascii: "#")
+        return String(decoding: payload.dropFirst(hasState ? 9 : 3), as: UTF8.self)
     }
 }

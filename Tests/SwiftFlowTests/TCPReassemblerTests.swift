@@ -21,7 +21,8 @@ struct TCPReassemblerTests {
         ack: Bool = false,
         fin: Bool = false,
         rst: Bool = false,
-        payload: String = ""
+        payload: String = "",
+        acknowledging: UInt32? = nil
     ) -> TCPSegmentView {
         TCPSegmentView(
             key: key,
@@ -29,10 +30,11 @@ struct TCPReassemblerTests {
             destination: fromClient ? server : client,
             sequence: seq,
             syn: syn,
-            ack: ack,
+            ack: ack || acknowledging != nil,
             fin: fin,
             rst: rst,
-            payload: Data(payload.utf8)
+            payload: Data(payload.utf8),
+            acknowledgment: acknowledging
         )
     }
 
@@ -73,6 +75,23 @@ struct TCPReassemblerTests {
         #expect(text(events, .clientToServer) == "")  // gap: nothing yet
         events += reassembler.observe(segment(fromClient: true, seq: 1001, payload: "hello"), at: t(2))
         #expect(text(events, .clientToServer) == "helloworld")
+    }
+
+    @Test("What the receiver has, but the capture missed, holds nothing back")
+    func acknowledgedGap() {
+        var reassembler = TCPReassembler()
+        var events = reassembler.observe(segment(fromClient: true, seq: 1000, syn: true), at: t0)
+        events += reassembler.observe(segment(fromClient: true, seq: 1006, payload: "world"), at: t(1))
+        events += reassembler.observe(segment(fromClient: false, seq: 1, payload: "a", acknowledging: 1001), at: t(2))
+        #expect(text(events, .clientToServer) == "")  // may still come
+        let last = reassembler.observe(segment(fromClient: false, seq: 2, payload: "b", acknowledging: 1011), at: t(3))
+        #expect(text(last, .clientToServer) == "world")
+        // The gap and what followed it come before the answer.
+        guard last.count == 3, case .gap(_, .clientToServer, 5) = last[0], case .data(_, .serverToClient, _) = last[2]
+        else {
+            Issue.record("\(last)")
+            return
+        }
     }
 
     @Test("Pure retransmissions are not delivered twice")

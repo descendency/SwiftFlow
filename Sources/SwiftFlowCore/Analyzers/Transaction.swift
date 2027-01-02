@@ -152,6 +152,8 @@ public struct CertificateInfo: Codable, Sendable, Equatable {
         public var exponent: String?, curve: String?
         public var uris: [String] = [], emails: [String] = [], addresses: [String] = []
         public var pathLength: Int?
+        /// The MD5 of the whole certificate, and its size in bytes.
+        public var md5 = "", byteCount = 0
 
         public init() {}
     }
@@ -260,6 +262,15 @@ public struct Transaction: Codable, Sendable {
     /// More facts, by name. Excluded from Codable like `buffers`.
     public var details = ProtocolDetails()
 
+    /// The values of single fields, for each message of SIP, DHCP, NTP and
+    /// Modbus, and together for other protocols. Excluded from Codable too.
+    public var facts: [ProtocolFacts] = []
+
+    /// Nothing answers this message, and it only ends or confirms something, as
+    /// the ACK of SIP and the UNBIND of LDAP do. ``FlowEngine`` leaves it out
+    /// unless ``FlowEngine/Configuration/minorTransactions`` is set.
+    public var isMinor = false
+
     /// The server's certificate chain, leaf first. TLS 1.3 and QUIC
     /// encrypt it, so they need a key log. Excluded from Codable like `buffers`.
     public var certificates: [CertificateInfo] = []
@@ -296,8 +307,10 @@ public struct Transaction: Codable, Sendable {
         uid: String? = nil,
         buffers: [TransactionField: [UInt8]] = [:],
         details: ProtocolDetails = ProtocolDetails(),
-        files: [FileObject] = []
+        files: [FileObject] = [],
+        facts: [ProtocolFacts] = []
     ) {
+        self.facts = facts
         self.files = files
         self.type = type
         self.transport = transport

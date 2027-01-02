@@ -33,7 +33,7 @@ struct MovedFileTests {
             let length = Int.random(in: 1...3000, using: &numbers)
             let source = (0..<length).map { _ in UInt8.random(in: 0...255, using: &numbers) }
             var content = [UInt8?](repeating: nil, count: length)
-            var assembler = FileAssembler(computesMD5: false, fromClient: fromClient)
+            var assembler = FileAssembler(fileOptions: false, fromClient: fromClient)
             let all = 1 << 20
             var room = all
             var told = 0
@@ -82,7 +82,7 @@ struct MovedFileTests {
     func large() {
         let block = Data((0..<(1 << 20)).map { UInt8(truncatingIfNeeded: $0 >> 3) })
         func run(_ places: [Int], room: inout Int) -> FileObject? {
-            var assembler = FileAssembler(computesMD5: false, fromClient: true)
+            var assembler = FileAssembler(fileOptions: false, fromClient: true)
             for place in places { assembler.add(block, at: UInt64(place << 20), room: &room) }
             return assembler.finalize(source: "TEST")
         }
@@ -106,7 +106,7 @@ struct MovedFileTests {
     func places() {
         var room = 1 << 20
         for fromClient in [false, true] {
-            var assembler = FileAssembler(computesMD5: false, fromClient: fromClient)
+            var assembler = FileAssembler(fileOptions: false, fromClient: fromClient)
             assembler.add(Data([1, 2]), at: .max - 1, room: &room)
             assembler.add(Data([1]), at: .max, room: &room)
             assembler.add(Data([1, 2]), at: .max - 2, room: &room)

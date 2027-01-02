@@ -168,7 +168,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     public static func claims(_ data: Data) -> Bool { matchesContent(data) }
 
     /// Applies to the files in decrypted HTTP.
-    private let computesMD5: Bool
+    private let fileOptions: FileOptions
     private let id: TCPConnectionID
     private let keyLog: SSLKeyLog?
     private var clientParser = TLSDirectionParser()
@@ -244,22 +244,21 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         self.init(connection: connection, keyLog: nil)
     }
 
-    init(connection: TCPConnectionID, computesMD5: Bool) {
-        self.init(connection: connection, keyLog: nil, computesMD5: computesMD5)
+    init(connection: TCPConnectionID, fileOptions: FileOptions) {
+        self.init(connection: connection, keyLog: nil, fileOptions: fileOptions)
     }
 
     /// Creates a TLS analyzer with optional offline decryption secrets.
-    /// `computesMD5` applies to files in decrypted HTTP; see
-    /// ``AnalyzerRegistry/computesMD5``.
+    /// `fileOptions` applies to files in decrypted HTTP.
     /// `contents` analyzes what is inside, and defaults to every protocol of
     /// this library.
     public init(
-        connection: TCPConnectionID, keyLog: SSLKeyLog?, computesMD5: Bool = true,
+        connection: TCPConnectionID, keyLog: SSLKeyLog?, fileOptions: FileOptions = FileOptions(),
         contents: AnalyzerRegistry? = nil
     ) {
         self.id = connection
         self.keyLog = keyLog
-        self.computesMD5 = computesMD5
+        self.fileOptions = fileOptions
         self.contents = contents
     }
 
@@ -534,7 +533,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             inner = inner ?? ConnectionAnalysis()
             return []
         }
-        let contents = contents ?? (computesMD5 ? .everything : .everythingWithoutMD5)
+        let contents = contents ?? .everything.with(fileOptions)
         if inner == nil {
             guard case .data = event else { return [] }
             inner = contents.analysis(of: id, negotiated: serverHello?.alpnProtocol ?? hiddenProtocol)

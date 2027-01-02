@@ -87,8 +87,7 @@ public struct DatagramTracker: Sendable {
 // MARK: - SIP (RFC 3261)
 
 extension ProtocolMessage {
-    /// Nil for an ACK, which nothing answers and which belongs to the INVITE,
-    /// and for a message without the fields that every one must have.
+    /// Nil for a message without the fields that every one must have.
     init?(_ sip: SIP) {
         guard let sequence = sip.sequence, let call = sip.callID else { return nil }
         self.init(type: "sip", role: .request, id: "\(call) \(sequence.number) \(sequence.method)")
@@ -97,7 +96,12 @@ extension ProtocolMessage {
         details = ProtocolDetails(sip)
         switch sip.kind {
         case .request(let method, let uri, _):
-            guard method != "ACK" else { return nil }
+            if method == "ACK" {
+                role = .report
+                isMinor = true
+            }
+            facts.add("method", method)
+            facts.add("uri", Self.withoutPassword(uri))
             text = "\(method) \(Self.withoutPassword(uri))"
             // A phone can ring for three minutes.
             if method == "INVITE" { timeout = .seconds(240) }
@@ -111,8 +115,20 @@ extension ProtocolMessage {
             text = reason.isEmpty ? "\(code)" : "\(code) \(reason)"
             isError = code >= 400
             set(.sipServer, sip.header("Server"))
+            facts.add("code", number: code)
+            facts.add("reason", reason)
+            facts.add("warning", sip.header("Warning"))
         }
+        facts.add("callID", call)
+        facts.add("from", sip.from.map(Self.withoutPassword))
+        facts.add("to", sip.to.map(Self.withoutPassword))
+        facts.add("via", sip.values(of: "Via"))
+        for (name, header) in Self.sipFacts { facts.add(name, sip.header(header)) }
     }
+    private static let sipFacts = [
+        ("sequence", "CSeq"), ("date", "Date"), ("replyTo", "Reply-To"), ("subject", "Subject"),
+        ("userAgent", "User-Agent"), ("contentLength", "Content-Length"), ("contentType", "Content-Type"),
+    ]
 
     /// An address can have a password between its user and its host.
     private static func withoutPassword(_ uri: String) -> String {
@@ -143,7 +159,8 @@ extension ProtocolMessage {
                 (byte < 16 ? "0" : "") + String(byte, radix: 16)
             }.joined(separator: ":")
             text = "\(name) \(hardware)"
-            instance = name
+            // A client whose request was refused asks for another address.
+            instance = "\(name) \(dhcp.requestedAddress?.description ?? "")"
             // No server answers a client that gives its address back.
             if kind == 4 || kind == 7 { role = .report }
             set(.dhcpHostName, dhcp.hostname)
@@ -159,7 +176,18 @@ extension ProtocolMessage {
             instance = name
             if address.rawValue != 0 { set(.dhcpAddress, address.description) }
             set(.dhcpLeaseSeconds, dhcp.leaseTime.map(String.init))
+            if address.rawValue != 0 { facts.add("address", address.description) }
+            facts.add("leaseTime", number: dhcp.leaseTime)
+            if case .text(let domain)? = dhcp.optionValue(15) { facts.add("domain", domain) }
         }
+        facts.add("transaction", number: dhcp.transactionID)
+        facts.add("type", name)
+        facts.add("hardware", dhcp.clientMAC?.description)
+        if case .identifier(1, let bytes)? = dhcp.optionValue(61) { facts.add("identifier", MACAddress(bytes)?.description) }
+        facts.add("hostName", dhcp.hostname)
+        if case .clientFQDN(_, let name)? = dhcp.optionValue(81) { facts.add("fqdn", name) }
+        facts.add("requestedAddress", dhcp.requestedAddress?.description)
+        if case .text(let message)? = dhcp.optionValue(56) { facts.add("message", message) }
     }
 }
 
@@ -172,9 +200,14 @@ extension ProtocolMessage {
         if let control = ntp.control {
             var message = ProtocolMessage(control)
             message.details = ProtocolDetails(ntp)
+            message.facts = facts(of: ntp, control)
             return [message]
         }
-        if let message = ntp.privateMessage { return [ProtocolMessage(message)] }
+        if let content = ntp.privateMessage {
+            var message = ProtocolMessage(content)
+            message.facts = facts(of: ntp, content)
+            return [message]
+        }
         var reply = ProtocolMessage(type: "ntp", role: .reply, id: "time")
         reply.instance = String(ntp.transmitTimestamp)
         reply.set(.ntpStratum, String(ntp.stratum))
@@ -195,6 +228,7 @@ extension ProtocolMessage {
         request.text = "\(ntp.modeName) v\(ntp.version)"
         request.details = ProtocolDetails(ntp)
         reply.details = request.details
+        request.facts = facts(of: ntp)
         switch ntp.mode {
         case 1:
             // The next message of a peer answers the one before.
@@ -203,13 +237,70 @@ extension ProtocolMessage {
             reply.isReportedAlone = false
             return [reply, request]
         case 3: return [request]
-        case 2, 4: return [reply]
+        case 2, 4:
+            reply.facts = request.facts
+            return [reply]
         case 5:
             request.role = .report
             request.fields = reply.fields
             return [request]
         default: return nil
         }
+    }
+
+    private static func facts(of ntp: NTP) -> ProtocolFacts {
+        var facts = ProtocolFacts()
+        facts.add("kind", "time")
+        facts.add("version", number: ntp.version)
+        facts.add("mode", number: ntp.mode)
+        facts.add("stratum", number: ntp.stratum)
+        // In seconds, like all that follow.
+        facts.add("poll", number: exp2(Double(ntp.poll)))
+        facts.add("precision", number: exp2(Double(ntp.precision)))
+        facts.add("rootDelay", number: Double(ntp.rootDelay) / 65_536)
+        facts.add("rootDispersion", number: Double(ntp.rootDispersion) / 65_536)
+        facts.add("reference", ntp.kissCode ?? ntp.referenceClock ?? ntp.referenceAddress?.description)
+        facts.add("referenceNumber", number: ntp.referenceID)
+        for (name, time) in [
+            ("referenceTime", ntp.referenceTimestamp), ("originTime", ntp.originTimestamp),
+            ("receiveTime", ntp.receiveTimestamp), ("transmitTime", ntp.transmitTimestamp),
+        ] where time != 0 {
+            // Since 1970. NTP counts from 1900, and starts again in 2036.
+            let seconds = Double(time >> 32) + Double(time & 0xFFFF_FFFF) / 4_294_967_296
+            facts.add(name, number: seconds - 2_208_988_800 + (time >> 63 == 0 ? 4_294_967_296 : 0))
+        }
+        facts.add("extensions", number: ntp.extensions.count)
+        return facts
+    }
+    private static func facts(of ntp: NTP, _ control: NTP.Control) -> ProtocolFacts {
+        var facts = ProtocolFacts()
+        facts.add("kind", "control")
+        facts.add("version", number: ntp.version)
+        facts.add("operation", number: control.opcode)
+        facts.add("sequence", number: control.sequence)
+        facts.add("status", number: control.status)
+        facts.add("association", number: control.associationID)
+        facts.add("isResponse", flag: control.isResponse)
+        facts.add("isError", flag: control.isError)
+        facts.add("hasMore", flag: control.hasMore)
+        if !control.data.isEmpty { facts.add("data", String(decoding: control.data, as: UTF8.self)) }
+        if case .code(let key, let digest)? = ntp.authenticator {
+            facts.add("key", number: key)
+            facts.add("digest", digest.map { ($0 < 16 ? "0" : "") + String($0, radix: 16) }.joined())
+        }
+        return facts
+    }
+    private static func facts(of ntp: NTP, _ message: NTP.Private) -> ProtocolFacts {
+        var facts = ProtocolFacts()
+        facts.add("kind", "private")
+        facts.add("version", number: ntp.version)
+        facts.add("request", number: message.requestCode)
+        facts.add("sequence", number: message.sequence)
+        facts.add("implementation", number: message.implementation)
+        facts.add("isAuthenticated", flag: message.isAuthenticated)
+        facts.add("error", number: message.errorCode)
+        facts.add("items", number: message.itemCount)
+        return facts
     }
 
     private init(_ control: NTP.Control) {
@@ -313,5 +404,6 @@ extension ProtocolMessage {
         set(.syslogProgram, contents.appName)
         set(.syslogMessage, contents.text)
         details = ProtocolDetails(contents)
+        facts.add("message", syslog.message)
     }
 }

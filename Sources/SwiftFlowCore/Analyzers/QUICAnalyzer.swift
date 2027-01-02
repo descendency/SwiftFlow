@@ -349,9 +349,9 @@ public struct QUICConnectionTracker: Sendable {
         /// The secrets of connections to open. Their HTTP/3 requests and DNS
         /// questions are then reported as well.
         public var keyLog: SSLKeyLog?
-        /// Whether files inside HTTP/3 get an MD5. ``FlowEngine`` takes this
-        /// from its ``AnalyzerRegistry``.
-        public var computesMD5 = true
+        /// What to do with files inside HTTP/3. ``FlowEngine`` takes this from
+        /// its ``AnalyzerRegistry``.
+        public var fileOptions = FileOptions()
 
         public init(
             inactivityTimeout: Duration = .seconds(60),
@@ -682,7 +682,7 @@ public struct QUICConnectionTracker: Sendable {
             contents: configuration.keyLog.map {
                 QUICContents(
                     keyLog: $0, client: sample.sourceEndpoint, server: sample.destinationEndpoint,
-                    computesMD5: configuration.computesMD5)
+                    fileOptions: configuration.fileOptions)
             },
             emitted: false
         )

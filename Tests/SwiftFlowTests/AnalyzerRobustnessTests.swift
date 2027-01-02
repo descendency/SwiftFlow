@@ -585,6 +585,49 @@ struct AnalyzerRobustnessTests {
         #expect(files(first + pieces(write(2, 12_000_000))) == ["WRITE ok 0", "ECHO ok 0", "FILE  unanswered 6000000 without hash"])
     }
 
+    // MARK: Facts
+
+    @Test("A mail message has its envelope and headers as facts")
+    func mailFacts() {
+        let transactions = play(
+            SMTPConnectionAnalyzer(connection: Self.id),
+            [
+                .s("220 mx"), .c("MAIL FROM:<a@b>"), .s("250 ok"), .c("RCPT TO:<c@d>"), .s("250 ok"),
+                .c("DATA"), .s("354 go"),
+                .c("From: Ann <a@b>", "To: c@d, e@f", "Subject: Hi", "Message-ID: <1@b>", "", "text", "."),
+                .s("250 queued"), .close,
+            ])
+        let message = transactions.first { $0.fact("subject") != nil }
+        #expect(message?.query == "DATA_END")
+        #expect(message?.fact("from") == "Ann <a@b>")
+        #expect(message?.facts.first?.all("to").joined(separator: "|").contains("e@f") == true)
+        #expect(message?.fact("messageID") == "<1@b>")
+    }
+
+    @Test("FTP facts have the password of a guest only")
+    func ftpFacts() {
+        func passwords(_ user: String) -> [String?] {
+            play(
+                FTPConnectionAnalyzer(connection: Self.id),
+                [.s("220 ftp"), .c("USER \(user)"), .s("331 password"), .c("PASS me@here"), .s("230 in"), .close]
+            ).filter { $0.fact("command") == "PASS" }.map { $0.fact("argument") }
+        }
+        #expect(passwords("anonymous") == ["me@here"])
+        #expect(passwords("ann") == [nil])
+    }
+
+    @Test("A typed Redis command keeps its quoted words together, and hides a quoted password")
+    func redisQuotes() {
+        let transactions = play(
+            RESPConnectionAnalyzer(connection: Self.id),
+            [.c("SET key \"a b\""), .s("+OK"), .c("AUTH 'my secret'"), .s("+OK"), .close])
+        #expect(transactions.map(\.query) == ["SET key \"a b\"", "AUTH ***"])
+        #expect(transactions.first?.facts.first?.all("argument") == ["SET", "key", "\"a b\""])
+        #expect(RESPConnectionAnalyzer.matchesContent(Data("*2\r\n$3\r\nGET".utf8)))
+        #expect(!RESPConnectionAnalyzer.matchesContent(Data("* 2 EXISTS\r\n".utf8)))
+        #expect(!RESPConnectionAnalyzer.matchesContent(Data("*".utf8)))
+    }
+
     // MARK: LDAP
 
     private func ber(_ tag: UInt8, _ body: [UInt8]) -> [UInt8] { [tag, UInt8(body.count)] + body }
@@ -596,7 +639,7 @@ struct AnalyzerRobustnessTests {
     @Test("LDAP writes report their entry and result")
     func ldapWrites() {
         let entry = ber(4, Array("cn=x".utf8))
-        let transactions = play(
+        let all = play(
             LDAPConnectionAnalyzer(connection: Self.id),
             [
                 .client(ldap(1, ber(0x66, entry + ber(0x30, [])))), .server(ldap(1, result(0x67, 50, "denied"))),
@@ -604,6 +647,9 @@ struct AnalyzerRobustnessTests {
                 .client(ldap(3, ber(0x6E, entry + ber(0x30, [])))), .server(ldap(3, result(0x6F, 6))),
                 .client(ldap(4, ber(0x68, entry))), .client(ldap(5, [0x50, 1, 4])), .close,
             ])
+        // Nothing answers an abandoned operation, so only who asks for it gets it.
+        #expect(all.filter(\.isMinor).map(\.query) == ["ABANDON"])
+        let transactions = all.filter { !$0.isMinor }
         #expect(
             summary(transactions) == [
                 "MODIFY cn=x = error(50: denied)", "DELETE cn=y = success", "COMPARE cn=x = compareTrue",

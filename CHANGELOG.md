@@ -18,6 +18,12 @@ before 1.0, a minor version can change the API.
   without content is `D` too, as in Zeek.
 - A TLS handshake is reported once both sides have changed keys, not when the server has sent its
   certificate. Its time and latency are as before.
+- **Breaking:** the analyzers of files take `fileOptions:` in place of `computesMD5:`.
+  `AnalyzerRegistry(computesMD5:)` still works.
+- A body of HTTP or a transfer of FTP with a gap, or cut off by the end of the connection, is
+  reported as a file with `missingBytes` and without hashes. Before, it was not reported.
+- A DHCP request for another address, after the server refused the first, is a transaction of its own.
+  Before, it was lost.
 
 ### Added
 - `Transaction.dnsHeader` with the numbers of a DNS exchange: ID, flags, operation, class and codes.
@@ -25,11 +31,23 @@ before 1.0, a minor version can change the API.
 - `CertificateInfo.extras`: names as in RFC 2253, kind of key, exponent, curve, other alternative
   names and path length.
 - `FileObject.sha1`. `AnalyzerRegistry.computesMD5` turns it off together with MD5.
+- `FileStore` saves files to a folder as they pass, with limits for each file and for all of them.
+  `FileObject` has `saved`, `start` and `duration`.
+- `Transaction.facts`: the values of the protocol by name, such as the headers of a mail, the options of
+  DHCP or the numbers of an NTP packet. They cover SMTP, FTP, SMB, SIP, DHCP, NTP, Modbus, syslog,
+  WebSocket, Kerberos, LDAP, MySQL, PostgreSQL and Redis.
+- `FlowEngine.Configuration.minorTransactions` reports messages that have no answer and end something,
+  such as the ACK of SIP, the unbind of LDAP or the quit of MySQL. `Transaction.isMinor` marks them.
+- Redis is recognized on every port. LDAP is read on port 3268, the global catalog, too.
+- `CertificateInfo.Extras.md5` and `byteCount`.
 - The fields `tlsHistory`, `httpVersion`, `quicInitialID`, `quicClientID` and `quicServerID`.
 
 ### Fixed
 - The acknowledgment of the last FIN is part of the connection. Packet and byte counts left it out,
   so most closed connections had one packet too few. The duration still ends with the last FIN.
+- Bytes that the receiver acknowledged, but that the capture missed, are a gap at once. Before, all
+  that followed waited for the end of the connection or for a full buffer, and records were lost.
+- A Redis password with spaces, typed in quotes, is hidden completely. Its second word was shown.
 
 ## 0.20.0
 

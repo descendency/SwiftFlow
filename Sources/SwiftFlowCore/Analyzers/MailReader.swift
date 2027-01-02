@@ -46,10 +46,10 @@ struct MailReader: Sendable {
     /// The first byte to come starts a line.
     private var isLineStart = true
     private let depth: Int
-    private let computesMD5: Bool
+    private let fileOptions: FileOptions
 
-    init(computesMD5: Bool, depth: Int = 0) {
-        self.computesMD5 = computesMD5
+    init(fileOptions: FileOptions, depth: Int = 0) {
+        self.fileOptions = fileOptions
         self.depth = depth
     }
 
@@ -177,7 +177,7 @@ struct MailReader: Sendable {
             next.index = parts.count
             parts.append(Part(type: type.value, transferEncoding: entity.transferEncoding, name: name, content: nil))
             if entity.isAttachment || name != nil {
-                next.content = PartContent(transferEncoding: entity.transferEncoding, computesMD5: computesMD5)
+                next.content = PartContent(transferEncoding: entity.transferEncoding, fileOptions: fileOptions)
             }
         }
         var startsMessage = false
@@ -186,7 +186,7 @@ struct MailReader: Sendable {
                 next.mark = Array("--\(boundary)".utf8)
             } else if type.value == "message/rfc822" || type.value == "message/global" {
                 if entity.transferEncoding == "base64" {
-                    next.enclosed = [MailReader(computesMD5: computesMD5, depth: depth + open.count + 1)]
+                    next.enclosed = [MailReader(fileOptions: fileOptions, depth: depth + open.count + 1)]
                 } else {
                     startsMessage = true
                 }
@@ -233,8 +233,8 @@ private struct PartContent: Sendable {
     /// The last line break. It is not in the part if a boundary follows.
     private var lineBreak = Data()
 
-    init(transferEncoding: String, computesMD5: Bool) {
-        hasher = FileHasher(computesMD5: computesMD5)
+    init(transferEncoding: String, fileOptions: FileOptions) {
+        hasher = FileHasher(fileOptions: fileOptions)
         switch transferEncoding {
         case "base64": encoding = .base64(MIMEText.Base64Decoder())
         case "quoted-printable": encoding = .quotedPrintable(Data())

@@ -127,7 +127,7 @@ struct RESPReader: Sendable {
             let line = UnsafeRawBufferPointer(rebasing: bytes[(position + 1)..<max(position + 1, lineEnd)])
             let consumed = lineEnd + 2 - position
             if readsCommands, open.isEmpty, marker != UInt8(ascii: "*"), !Self.markers.contains(marker) {
-                let words = bytes[position..<lineEnd].split(separator: 0x20)
+                let words = Self.words(UnsafeRawBufferPointer(rebasing: bytes[position..<lineEnd]))
                 position += consumed
                 guard let command = words.first else { continue }  // an empty line is ignored
                 guard command.count <= 32,
@@ -236,6 +236,28 @@ struct RESPReader: Sendable {
         value = Value()
         isFlatStrings = true
         isAttribute = false
+    }
+
+    /// The words of a command as somebody types it. Quotes keep spaces
+    /// together and stay, since they tell how the word was sent.
+    private static func words(_ line: UnsafeRawBufferPointer) -> [Slice<UnsafeRawBufferPointer>] {
+        var (words, start, quote, isEscaped): ([Slice<UnsafeRawBufferPointer>], Int?, UInt8?, Bool) = ([], nil, nil, false)
+        for (index, byte) in line.enumerated() {
+            if isEscaped {
+                isEscaped = false
+            } else if let open = quote {
+                if byte == UInt8(ascii: "\\") { isEscaped = true } else if byte == open { quote = nil }
+            } else if byte == 0x20 || byte == 0x09 {
+                if let first = start { words.append(line[first..<index]) }
+                start = nil
+                continue
+            } else if byte == UInt8(ascii: "\"") || byte == UInt8(ascii: "'") {
+                quote = byte
+            }
+            if start == nil { start = index }
+        }
+        if let first = start { words.append(line[first...]) }
+        return words
     }
 
     private static func lineEnd(_ bytes: UnsafeRawBufferPointer, from start: Int) -> Int? {

@@ -234,6 +234,20 @@ public struct TCPReassembler: Sendable {
             let id = connection.id
             let slot = connection.slot
             if segment.fin { connection.isEnding = true }
+            if let number = segment.acknowledgment {
+                // Before the data of this segment, which may answer what waited.
+                if segment.source == id.client {
+                    if connection.serverStream.isWaiting {
+                        connection.serverStream.noteAcknowledged(number) {
+                            Connection.append($0, id, slot, .serverToClient, to: &output)
+                        }
+                    }
+                } else if connection.clientStream.isWaiting {
+                    connection.clientStream.noteAcknowledged(number) {
+                        Connection.append($0, id, slot, .clientToServer, to: &output)
+                    }
+                }
+            }
             if segment.source == id.client {
                 connection.clientSent = true
                 connection.clientStream.process(

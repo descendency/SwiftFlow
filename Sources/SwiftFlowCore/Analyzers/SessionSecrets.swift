@@ -90,10 +90,10 @@ extension AnalyzerRegistry {
         registerTLS(keyLog: secrets.tls)
         registerUpgrades(
             keyLog: secrets.tls, serviceKeys: ServiceKeys(kerberos: secrets.kerberos, ntlm: secrets.ntlm))
-        let (smb, computesMD5) = (secrets.smb, computesMD5)
-        add(SMB2ConnectionAnalyzer.self) { .init(connection: $0, sessionKeys: smb, computesMD5: computesMD5) }
+        let smb = secrets.smb
+        add(SMB2ConnectionAnalyzer.self) { .init(connection: $0, sessionKeys: smb, fileOptions: $1) }
         let ssh = secrets.ssh
-        add(SSHConnectionAnalyzer.self) { .init(connection: $0, keyLog: ssh, computesMD5: computesMD5) }
+        add(SSHConnectionAnalyzer.self) { .init(connection: $0, keyLog: ssh, fileOptions: $1) }
         if let tacacs = secrets.tacacs { registerTACACS(secret: Data(tacacs.utf8)) }
     }
 }
