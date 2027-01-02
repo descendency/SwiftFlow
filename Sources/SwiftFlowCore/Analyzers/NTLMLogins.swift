@@ -99,6 +99,8 @@ struct NTLMLogins: Sendable {
 
     /// Whether a login is going on.
     var isOpen: Bool { login != nil }
+    /// Whether the client has sent its proof, and nothing tells yet how the login ended.
+    var hasProof: Bool { login?.hasProof == true }
 
     /// Notes a token of the client. Anything but NTLM changes nothing. Returns
     /// the login that a new one leaves unfinished.

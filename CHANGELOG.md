@@ -3,6 +3,16 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## Unreleased
+
+### Added
+- `DCERPCConnectionAnalyzer` (port 135, and every port by content) reports the calls of DCE-RPC as `dcerpc`, with the
+  names of interface and operation, and each bind with what the server accepts or refuses. Fragments are joined. The
+  calls in named pipes of SMB are reported too, by writes and reads and by transactions.
+
+### Changed
+- A connection of SMB can have `dcerpc` beside `smb` among its services.
+
 ## 0.22.0
 
 ### Added

@@ -84,6 +84,8 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         var details = ProtocolDetails()
         /// The open file that it is about, and the place in it.
         var file: Int?
+        /// The open pipe that it is about.
+        var pipe: Int?
         var offset: UInt64 = 0
         /// How many bytes it writes there.
         var count = 0
@@ -149,8 +151,9 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     private var logins: [UInt64: NTLMStateTracker] = [:]
     /// The NTLM logins that go on, by session.
     private var ntlmLogins: [UInt64: NTLMLogin] = [:]
-    /// Those that ended with the messages at hand.
-    private var endedLogins: [Transaction] = []
+    /// Those that ended with the messages at hand, and the calls in pipes.
+    private var inner: [Transaction] = []
+    private var calls: RemoteCallPipes<SMB2FileID>
     private var dialectHex: String?
     private var shares: [Tree: String] = [:]
     /// Which of them lead to pipes.
@@ -195,6 +198,7 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         self.id = connection
         self.fileOptions = fileOptions
         self.connection = SMB2Connection(sessionKeys: sessionKeys)
+        calls = RemoteCallPipes(client: connection.client, server: connection.server)
     }
 
     public var connectionDetails: ProtocolDetails { later }
@@ -233,12 +237,13 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             pendingByMessageID.removeAll()
             let unfinished = ntlmLogins.sorted { $0.key < $1.key }.map(\.value) + remaining.compactMap(\.ntlm)
             ntlmLogins.removeAll()
-            return remaining.map(unanswered) + unfinished.map { $0.transaction(isOK: nil) } + unclosed()
+            return remaining.map(unanswered) + unfinished.map { $0.transaction(isOK: nil) } + unclosed() + calls.finish()
         }
     }
 
     /// Some message is missing, which may hold a part of any open file.
     private mutating func loseFileData(fromClient: Bool) {
+        calls.lose(from: fromClient ? .clientToServer : .serverToClient)
         for file in openFiles.keys {
             if fromClient { openFiles[file]?.written.lose() } else { openFiles[file]?.read.lose() }
         }
@@ -307,8 +312,9 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             }
             let wireLen = unframed.bytesConsumed
             var tree = Tree(sessionID: 0, treeID: 0)
-            /// The file that an earlier request of this packet opens.
+            /// The file or the pipe that an earlier request of this packet opens.
             var created: Int?
+            var createdPipe: Int?
             switch connection.receive(unframed.payload, fromServer: false) {
             case .oldNegotiate:
                 // A client that also speaks SMB1 may ask in that protocol first,
@@ -324,10 +330,10 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
                     // did, and may not repeat the IDs.
                     if msg.flags & 4 == 0 {
                         tree = Tree(sessionID: msg.sessionID, treeID: msg.treeID)
-                        created = nil
+                        (created, createdPipe) = (nil, nil)
                     }
                     if let evicted = ingestClientMessage(
-                        msg, item.protection, tree: tree, created: &created, wireBytes: wireLen, at: now)
+                        msg, item.protection, tree: tree, created: &created, createdPipe: &createdPipe, wireBytes: wireLen, at: now)
                     {
                         out.append(evicted)
                     }
@@ -337,12 +343,12 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             }
             clientBuffer.removeFirst(wireLen)
         }
-        return out + takeEndedLogins()
+        return out + takeInner()
     }
 
-    private mutating func takeEndedLogins() -> [Transaction] {
-        defer { if !endedLogins.isEmpty { endedLogins = [] } }
-        return endedLogins
+    private mutating func takeInner() -> [Transaction] {
+        defer { if !inner.isEmpty { inner = [] } }
+        return inner
     }
 
     /// The server asks for the next step of a login, or ends it.
@@ -352,12 +358,12 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         // 0xC0000016 asks for more.
         guard message.status == 0xC000_0016 else {
             let code = String(format: "0x%08x", message.status)
-            return endedLogins.append(login.transaction(isOK: message.status >> 30 != 3, code: code, at: now))
+            return inner.append(login.transaction(isOK: message.status >> 30 != 3, code: code, at: now))
         }
         if let earlier = ntlmLogins.updateValue(login, forKey: message.sessionID) {
-            endedLogins.append(earlier.transaction(isOK: nil))
+            inner.append(earlier.transaction(isOK: nil))
         } else if ntlmLogins.count > maxLogins, let other = ntlmLogins.keys.first(where: { $0 != message.sessionID }) {
-            endedLogins.append(ntlmLogins.removeValue(forKey: other)!.transaction(isOK: nil))
+            inner.append(ntlmLogins.removeValue(forKey: other)!.transaction(isOK: nil))
         }
     }
 
@@ -404,12 +410,12 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             }
             serverBuffer.removeFirst(wireLen)
         }
-        return out + takeEndedLogins()
+        return out + takeInner()
     }
 
     /// Returns the request that made room for this one, if one had to.
     private mutating func ingestClientMessage(
-        _ msg: SMB2Message, _ protection: SMB2Connection.Protection, tree: Tree, created: inout Int?,
+        _ msg: SMB2Message, _ protection: SMB2Connection.Protection, tree: Tree, created: inout Int?, createdPipe: inout Int?,
         wireBytes: Int, at now: Duration
     ) -> Transaction? {
         // CANCEL has no response and reuses the ID of the request it cancels.
@@ -424,6 +430,7 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         var details = ProtocolDetails()
         details.add(protection)
         var file: Int?
+        var pipe: Int?
         var offset: UInt64 = 0
         var (count, size) = (0, UInt64?.none)
         var (actions, newName) = ([String](), String?.none)
@@ -486,24 +493,36 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             details.add(request)
             file = open(request.name)
             created = file
+            if pipes.contains(tree) {
+                pipe = calls.open(request.name)
+                createdPipe = pipe
+            }
             actions = request.deletesOnClose ? ["open", "delete"] : ["open"]
         case .read(let id, let place, _):
-            (file, offset) = (find(id), place)
+            pipe = id.isPrevious ? createdPipe : calls.find(id)
+            (file, offset) = (pipe == nil ? find(id) : nil, place)
             actions = ["read"]
         case .write(let id, let place, let data):
-            (file, offset, count) = (find(id), place, data.count)
+            pipe = id.isPrevious ? createdPipe : handles[id] == nil ? calls.find(id, sending: data) : nil
+            (file, offset, count) = (pipe == nil ? find(id) : nil, place, data.count)
             actions = ["write"]
+            if let pipe { calls.read(data, pipe, from: .clientToServer, at: now, into: &inner) }
             if let file { openFiles[file]?.written.add(data, at: place, room: &room) }
-            if pipes.contains(tree), case .pipe(let call)? = SMB2ControlData.parse(data, code: Self.pipeCode, isReply: false) {
+            if pipe != nil || pipes.contains(tree), case .pipe(let call)? = SMB2ControlData.parse(data, code: Self.pipeCode, isReply: false) {
                 details.add(call)
             }
         case .close(let id):
             file = id.isPrevious ? created : handles[id]
+            pipe = id.isPrevious ? createdPipe : calls.find(id)
             actions = ["close"]
         case .lock(_, let locks): details.add("lock", locks.lazy.map { "\($0.kind)" })
-        case .control(_, let code, let input):
+        case .control(let id, let code, let input):
             details.add("ioctl", Self.controlName(code))
             control = input
+            if code == Self.pipeCode {
+                pipe = id.isPrevious ? createdPipe : calls.find(id, sending: input)
+                if let pipe { calls.read(input, pipe, from: .clientToServer, at: now, into: &inner) }
+            }
         case .queryInfo(_, let asked, _, _): level = asked
         case .setInfo(let id, let asked, _, let data):
             let information = SMB2Information.parse(data, asked)
@@ -528,7 +547,7 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         {
             pendingByMessageID.removeValue(forKey: oldest.key)
             evicted = unanswered(oldest.value)
-            if let login = oldest.value.ntlm { endedLogins.append(login.transaction(isOK: nil)) }
+            if let login = oldest.value.ntlm { inner.append(login.transaction(isOK: nil)) }
         }
         pendingByMessageID[msg.messageID] = PendingRequest(
             commandName: cmdName,
@@ -540,6 +559,7 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             ntlm: ntlm,
             details: details,
             file: file,
+            pipe: pipe,
             offset: offset,
             count: count,
             size: size,
@@ -635,6 +655,7 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
                 handles[answer.file] = file
                 openFiles[file]?.note(answer)
             }
+            if let pipe = req?.pipe { calls.confirm(pipe, as: answer.file) }
             details.add("size", answer.size > 0 ? String(answer.size) : nil)
             if let file = req?.file, answer.size > 0 {
                 openFiles[file]?.read.expect(answer.size)
@@ -642,11 +663,13 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             }
         case .readReply(let data):
             if let file = req?.file { openFiles[file]?.read.add(data, at: req!.offset, room: &room) }
+            if let pipe = req?.pipe { calls.read(data, pipe, from: .serverToClient, at: now, into: &inner) }
         case .output(let data):
             if let level = req?.level {
                 details.add("info", Self.informationName(SMB2Information.parse(data, level), isChange: false))
             }
-        case .controlReply(_, let code, _):
+        case .controlReply(_, let code, let output):
+            if let pipe = req?.pipe { calls.read(output, pipe, from: .serverToClient, at: now, into: &inner) }
             if let input = req?.control, case .pipe(let call)? = SMB2ControlData.parse(input, code: code, isReply: false) {
                 details.add(call)
             }
@@ -670,6 +693,8 @@ public struct SMB2ConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             }
             if handles.count > 2 * maxFiles { handles = handles.filter { openFiles[$0.value] != nil } }
         }
+
+        if let pipe = req?.pipe, msg.command == .close || msg.command == .create && msg.status >> 30 == 3 { inner += calls.close(pipe) }
 
         let statusHex = String(format: "0x%08x", msg.status)
         var buffers: [TransactionField: [UInt8]] = [
