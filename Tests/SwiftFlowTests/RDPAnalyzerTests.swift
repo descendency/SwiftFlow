@@ -220,9 +220,9 @@ struct RDPAnalyzerTests {
     private func frame(_ payload: Data, fromServer: Bool = false) -> [UInt8] {
         func be(_ value: Int) -> [UInt8] { [UInt8(value >> 8), UInt8(value & 0xFF)] }
         let ports = fromServer ? be(3389) + be(50000) : be(50000) + be(3389)
-        let udp: [UInt8] = ports + be(payload.count + 8) + [0, 0] + [UInt8](payload)
+        let udp: [UInt8] = joined(ports, be(payload.count + 8), [0, 0], [UInt8](payload))
         let (client, server): ([UInt8], [UInt8]) = ([10, 0, 0, 2], [10, 0, 0, 9])
-        var ip: [UInt8] = [0x45, 0] + be(udp.count + 20) + [0, 0, 0x40, 0, 64, 17, 0, 0]
+        var ip: [UInt8] = joined([0x45, 0], be(udp.count + 20), [0, 0, 0x40, 0, 64, 17, 0, 0])
         ip += fromServer ? server + client : client + server
         ip.replaceSubrange(10..<12, with: be(Int(PcapFixture.internetChecksum16(ip))))
         return [2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 8, 0] + ip + udp

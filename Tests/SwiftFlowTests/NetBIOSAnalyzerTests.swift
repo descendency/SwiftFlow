@@ -10,8 +10,9 @@ func datagramRun(_ datagrams: [(from: UInt8, UInt16, to: UInt8, UInt16, [UInt8])
 ) {
     func be(_ value: Int) -> [UInt8] { [UInt8(value >> 8), UInt8(value & 0xFF)] }
     let frames = datagrams.map { item -> [UInt8] in
-        let udp = be(Int(item.1)) + be(Int(item.3)) + be(item.4.count + 8) + [0, 0] + item.4
-        var ip: [UInt8] = [0x45, 0] + be(udp.count + 20) + [0, 0, 0x40, 0, 64, 17, 0, 0, 10, 0, 0, item.from, 10, 0, 0, item.to]
+        let udp = joined(be(Int(item.1)), be(Int(item.3)), be(item.4.count + 8), [0, 0], item.4)
+        var ip: [UInt8] = joined(
+            [0x45, 0], be(udp.count + 20), [0, 0, 0x40, 0, 64, 17, 0, 0, 10, 0, 0, item.from, 10, 0, 0, item.to])
         ip.replaceSubrange(10..<12, with: be(Int(PcapFixture.internetChecksum16(ip))))
         return [2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 8, 0] + ip + udp
     }
@@ -39,20 +40,25 @@ func field(_ transaction: Transaction?, _ name: TransactionField) -> String? {
 @Suite("NetBIOS and NCP")
 struct NetBIOSAnalyzerTests {
     private func name(_ text: String, _ suffix: UInt8) -> [UInt8] {
-        let bytes = Array(text.utf8) + [UInt8](repeating: 0x20, count: 15 - text.utf8.count) + [suffix]
-        return [32] + bytes.flatMap { [0x41 + $0 >> 4, 0x41 + $0 & 15] } + [0]
+        let bytes = joined(Array(text.utf8), [UInt8](repeating: 0x20, count: 15 - text.utf8.count), [suffix])
+        let encoded: [UInt8] = bytes.flatMap { (byte: UInt8) -> [UInt8] in [0x41 + byte >> 4, 0x41 + byte & 15] }
+        return joined([32], encoded, [0])
     }
     private func query(_ id: UInt8, _ encoded: [UInt8], type: UInt8 = 32, flags: [UInt8] = [1, 0x10]) -> [UInt8] {
-        [0, id] + flags + [0, 1, 0, 0, 0, 0, 0, 0] + encoded + [0, type, 0, 1]
+        joined([0, id], flags, [0, 1, 0, 0, 0, 0, 0, 0], encoded, [0, type, 0, 1])
     }
     private func answer(_ id: UInt8, _ encoded: [UInt8], type: UInt8 = 32, flags: [UInt8] = [0x85, 0], _ data: [UInt8]) -> [UInt8] {
-        [0, id] + flags + [0, 0, 0, 1, 0, 0, 0, 0] + encoded + [0, type, 0, 1, 0, 0, 1, 0x2C, 0, UInt8(data.count)] + data
+        joined(
+            [0, id], flags, [0, 0, 0, 1, 0, 0, 0, 0], encoded, [0, type, 0, 1, 0, 0, 1, 0x2C, 0, UInt8(data.count)],
+            data)
     }
 
     @Test("A broadcast is answered by the owner of the name")
     func names() async throws {
         let (files, printer) = (name("FILES", 0x20), name("PRINTER", 0x20))
-        let status: [UInt8] = [2] + Array("FILES          ".utf8) + [0x20, 4, 0] + Array("WORKGROUP      ".utf8) + [0, 0x84, 0, 2, 0, 0, 0, 0, 9]
+        let status: [UInt8] = joined(
+            [2], Array("FILES          ".utf8), [0x20, 4, 0], Array("WORKGROUP      ".utf8),
+            [0, 0x84, 0, 2, 0, 0, 0, 0, 9])
         let (transactions, services) = try await datagramRun([
             (2, 137, 255, 137, query(1, files)), (2, 137, 255, 137, query(1, files)),
             (9, 137, 2, 137, answer(1, files, [0, 0, 10, 0, 0, 9])),
@@ -86,10 +92,14 @@ struct NetBIOSAnalyzerTests {
     func datagrams() async throws {
         func little(_ value: Int) -> [UInt8] { [UInt8(value & 0xFF), UInt8(value >> 8)] }
         let host: [UInt8] =
-            [15, 0, 0x60, 0xEA, 0, 0] + Array("FILES".utf8) + [UInt8](repeating: 0, count: 11) + [6, 1, 3, 0x90, 0x80, 0, 15, 1, 0x55, 0xAA]
-            + Array("File server\0".utf8)
-        var content: [UInt8] = [0xFF, 0x53, 0x4D, 0x42, 0x25] + [UInt8](repeating: 0, count: 27) + [17] + little(0) + little(host.count)
-        content += [UInt8](repeating: 0, count: 18) + little(host.count) + little(86) + [3, 0, 1, 0, 1, 0, 2, 0] + little(17 + host.count)
+            joined(
+                [15, 0, 0x60, 0xEA, 0, 0], Array("FILES".utf8), [UInt8](repeating: 0, count: 11),
+                [6, 1, 3, 0x90, 0x80, 0, 15, 1, 0x55, 0xAA], Array("File server\0".utf8))
+        var content: [UInt8] = joined(
+            [0xFF, 0x53, 0x4D, 0x42, 0x25], [UInt8](repeating: 0, count: 27), [17], little(0), little(host.count))
+        content += joined(
+            [UInt8](repeating: 0, count: 18), little(host.count), little(86), [3, 0, 1, 0, 1, 0, 2, 0],
+            little(17 + host.count))
         content += Array("\\MAILSLOT\\BROWSE\0".utf8) + host
         let names = name("FILES", 0x20) + name("WORKGROUP", 0x1E)
         let datagram: [UInt8] = [0x11, 0x0A, 0, 1, 10, 0, 0, 9, 0, 138, 0, UInt8(names.count + content.count), 0, 0] + names + content

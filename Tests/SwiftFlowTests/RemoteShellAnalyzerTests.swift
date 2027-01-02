@@ -58,7 +58,7 @@ struct RemoteShellAnalyzerTests {
             (.serverToClient, [255, 253, 24, 255, 253, 31, 255, 251, 1, 255, 253, 39]),
             (.clientToServer, [255, 251, 24, 255, 251, 31, 255, 253, 1, 255, 251, 39, 255, 250, 31, 0, 80, 0, 24, 255, 240]),
             (.clientToServer, [255, 250, 24, 0] + Array("XTERM".utf8) + [255, 240]),
-            (.clientToServer, [255, 250, 39, 0, 0] + Array("DISPLAY".utf8) + [1] + Array("x:0".utf8) + [255, 240]),
+            (.clientToServer, joined([255, 250, 39, 0, 0], Array("DISPLAY".utf8), [1], Array("x:0".utf8), [255, 240])),
             server("Ubuntu 22.04\r\nhost login: "), client("alixe\u{7F}\u{7F}ce"), server("alixe\u{8} \u{8}\u{8} \u{8}ce"),
             client("\r\0"), server("\r\nPassword: "), client("s3cret1\r\0"), server("\r\n\r\nLogin incorrect\r\nhost login: "),
             client("bob\r\n"), server("bob\r\nPassword: "), client("s3cret2\r\n"),
@@ -115,7 +115,7 @@ struct RemoteShellAnalyzerTests {
 
     @Test("An option tells the name, and the server asks only for the password")
     func telnetNamedLogin() {
-        let variables: [UInt8] = [255, 250, 39, 0, 0] + Array("USER".utf8) + [1] + Array("alice".utf8) + [255, 240]
+        let variables: [UInt8] = joined([255, 250, 39, 0, 0], Array("USER".utf8), [1], Array("alice".utf8), [255, 240])
         let transactions = telnet(
             (.clientToServer, variables), server("Password: "), client("s3cret\r\n"), server("\r\nWelcome\r\n$ "))
         #expect(lines(transactions) == ["LOGIN alice = accepted ok"])

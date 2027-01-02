@@ -144,9 +144,10 @@ struct RemoteProcedureAnalyzerTests {
     func datagrams() async throws {
         func frame(_ payload: [UInt8], _ sourcePort: UInt16, _ port: UInt16, isReply: Bool = false) -> [UInt8] {
             func be(_ value: Int) -> [UInt8] { [UInt8(value >> 8), UInt8(value & 0xFF)] }
-            let udp = be(Int(sourcePort)) + be(Int(port)) + be(payload.count + 8) + [0, 0] + payload
+            let udp = joined(be(Int(sourcePort)), be(Int(port)), be(payload.count + 8), [0, 0], payload)
             let (a, b): ([UInt8], [UInt8]) = ([10, 0, 0, 2], [10, 0, 0, 9])
-            var ip: [UInt8] = [0x45, 0] + be(udp.count + 20) + [0, 0, 0x40, 0, 64, 17, 0, 0] + (isReply ? b + a : a + b)
+            var ip: [UInt8] = joined(
+                [0x45, 0], be(udp.count + 20), [0, 0, 0x40, 0, 64, 17, 0, 0], (isReply ? b + a : a + b))
             ip.replaceSubrange(10..<12, with: be(Int(PcapFixture.internetChecksum16(ip))))
             return [2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 8, 0] + ip + udp
         }

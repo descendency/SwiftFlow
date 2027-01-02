@@ -28,11 +28,13 @@ struct AccessAnalyzerTests {
         func item(_ id: UInt8, _ text: String) -> [UInt8] { [id, 0, UInt8(text.count * 2), 0] + utf16(text) }
         let target = utf16("CORP")
         let information =
-            item(2, "CORP") + item(1, "FILES") + item(4, "corp.test") + item(3, "files.corp.test") + item(5, "root.test")
-            + [0, 0, 0, 0]
-        return Array("NTLMSSP\0".utf8) + [2, 0, 0, 0] + field(target, at: 48) + [1, 0, 0x80, 0]
-            + [UInt8](repeating: 7, count: 8) + [UInt8](repeating: 0, count: 8)
-            + field(information, at: 48 + target.count) + target + information
+            joined(
+                item(2, "CORP"), item(1, "FILES"), item(4, "corp.test"), item(3, "files.corp.test"),
+                item(5, "root.test"), [0, 0, 0, 0])
+        return joined(
+            Array("NTLMSSP\0".utf8), [2, 0, 0, 0], field(target, at: 48), [1, 0, 0x80, 0],
+            [UInt8](repeating: 7, count: 8), [UInt8](repeating: 0, count: 8),
+            field(information, at: 48 + target.count), target, information)
     }
     private func proof(_ domain: String, _ user: String, _ host: String) -> [UInt8] {
         let (domain, user, host) = (utf16(domain), utf16(user), utf16(host))
@@ -262,7 +264,9 @@ struct AccessAnalyzerTests {
             0x30,
             ber(2, [version]) + ber(4, Array(community.utf8))
                 + ber(
-                    kind, ber(2, [id]) + ber(2, [error]) + ber(2, [error == 0 ? 0 : 1]) + ber(0x30, bindings.flatMap { ber(0x30, $0) })))
+                    kind, joined(
+                        ber(2, [id]), ber(2, [error]), ber(2, [error == 0 ? 0 : 1]),
+                        ber(0x30, bindings.flatMap { ber(0x30, $0) }))))
     }
 
     @Test("SNMP is found on any port, and hides a community that can be a secret", arguments: [161, 4161] as [UInt16])
@@ -297,13 +301,19 @@ struct AccessAnalyzerTests {
     @Test("SNMP version 3 tells the user, and its reports answer requests")
     func snmp3() throws {
         func message(_ id: UInt8, flags: UInt8, user: String, _ data: [UInt8]) -> [UInt8] {
-            let security = ber(0x30, ber(4, [0x80, 1]) + ber(2, [1]) + ber(2, [2]) + ber(4, Array(user.utf8)) + ber(4, []) + ber(4, []))
+            let security = ber(0x30, joined(
+                ber(4, [0x80, 1]), ber(2, [1]), ber(2, [2]), ber(4, Array(user.utf8)), ber(4, []), ber(4, [])))
             return ber(
                 0x30,
-                ber(2, [3]) + ber(0x30, ber(2, [id]) + ber(2, [0x7F]) + ber(4, [flags]) + ber(2, [3])) + ber(4, security) + data)
+                joined(
+                    ber(2, [3]), ber(0x30, joined(ber(2, [id]), ber(2, [0x7F]), ber(4, [flags]), ber(2, [3]))),
+                    ber(4, security), data))
         }
         func plain(_ kind: UInt8, _ binding: [UInt8]) -> [UInt8] {
-            ber(0x30, ber(4, [0x80, 1]) + ber(4, []) + ber(kind, ber(2, [0]) + ber(2, [0]) + ber(2, [0]) + ber(0x30, binding)))
+            ber(0x30, joined(
+                ber(4, [0x80, 1]), ber(4, []),
+                ber(kind, joined(
+                ber(2, [0]), ber(2, [0]), ber(2, [0]), ber(0x30, binding)))))
         }
         func counter(_ number: UInt8) -> [UInt8] {
             ber(0x30, ber(6, [0x2B, 6, 1, 6, 3, 15, 1, 1, number, 0]) + ber(0x41, [1]))

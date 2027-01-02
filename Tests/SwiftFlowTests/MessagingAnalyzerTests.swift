@@ -45,7 +45,7 @@ struct MessagingAnalyzerTests {
     private func text(_ value: String) -> [UInt8] { [0, UInt8(value.utf8.count)] + Array(value.utf8) }
     private func packet(_ first: UInt8, _ body: [UInt8]) -> [UInt8] { [first, UInt8(body.count)] + body }
     private func connect(_ version: UInt8 = 4, _ flags: UInt8 = 2, _ more: [UInt8] = []) -> [UInt8] {
-        packet(0x10, text("MQTT") + [version, flags, 0, 60] + (version > 4 ? [0] : []) + text("me") + more)
+        packet(0x10, joined(text("MQTT"), [version, flags, 0, 60], (version > 4 ? [0] : []), text("me"), more))
     }
 
     @Test("MQTT reports each message with the whole flow of its quality of service")
@@ -59,7 +59,7 @@ struct MessagingAnalyzerTests {
                 up(packet(0x62, [0, 2])), down(packet(0x70, [0, 2])),
                 // The same number from the other side is another message.
                 down(packet(0x32, text("t/3") + [0, 1])), up(packet(0x40, [0, 1])),
-                up(packet(0x82, [0, 3] + text("a/#") + [1] + text("b") + [0])), down(packet(0x90, [0, 3, 1, 0x80])),
+                up(packet(0x82, joined([0, 3], text("a/#"), [1], text("b"), [0]))), down(packet(0x90, [0, 3, 1, 0x80])),
                 up(packet(0xA2, [0, 4] + text("b"))), down(packet(0xB0, [0, 4])), up([0xC0, 0]), down([0xD0, 0]),
                 up(packet(0x32, text("t/4") + [0, 9])), up([0xE0, 0]),
             ])
@@ -355,9 +355,9 @@ struct MessagingAnalyzerTests {
             let (from, to) = isClient ? (client, server) : (server, client)
             var tcp = be(Int(from.port)) + be(Int(to.port)) + be(next[isClient]!, 4) + be(next[!isClient]!, 4)
             tcp += [0x50, flags, 0xFF, 0xFF, 0, 0, 0, 0] + text
-            let sum = PcapFixture.internetChecksum16(from.address + to.address + [0, 6] + be(tcp.count) + tcp)
+            let sum = PcapFixture.internetChecksum16(joined(from.address, to.address, [0, 6], be(tcp.count), tcp))
             tcp.replaceSubrange(16..<18, with: be(Int(sum)))
-            var ip: [UInt8] = [0x45, 0] + be(tcp.count + 20) + [0, 0, 0x40, 0, 64, 6, 0, 0] + from.address + to.address
+            var ip: [UInt8] = joined([0x45, 0], be(tcp.count + 20), [0, 0, 0x40, 0, 64, 6, 0, 0], from.address, to.address)
             ip.replaceSubrange(10..<12, with: be(Int(PcapFixture.internetChecksum16(ip))))
             out.append([2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 8, 0] + ip + tcp)
             next[isClient]! += text.count + (flags & 3 != 0 ? 1 : 0)

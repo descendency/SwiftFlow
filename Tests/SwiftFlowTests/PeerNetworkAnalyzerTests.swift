@@ -38,7 +38,7 @@ struct PeerNetworkAnalyzerTests {
     private let hash = (1...20).map { UInt8($0) }
     private let hashText = "0102030405060708090a0b0c0d0e0f1011121314"
     private func hello(_ id: String, _ hash: [UInt8]? = nil) -> [UInt8] {
-        [19] + Array("BitTorrent protocol".utf8) + [0, 0, 0, 0, 0, 16, 0, 1] + (hash ?? self.hash) + Array(id.utf8)
+        joined([19], Array("BitTorrent protocol".utf8), [0, 0, 0, 0, 0, 16, 0, 1], (hash ?? self.hash), Array(id.utf8))
     }
     private func message(_ type: UInt8, _ content: [UInt8] = []) -> [UInt8] {
         let count = content.count + 1

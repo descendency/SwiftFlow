@@ -179,9 +179,10 @@ struct DNP3AnalyzerTests {
     func datagrams(workers: Int) async throws {
         func frame(_ payload: [UInt8], fromMaster: Bool, _ port: Int) -> [UInt8] {
             func be(_ value: Int) -> [UInt8] { [UInt8(value >> 8), UInt8(value & 0xFF)] }
-            let udp = (fromMaster ? be(5000) + be(port) : be(port) + be(5000)) + be(payload.count + 8) + [0, 0] + payload
+            let udp = joined(
+                (fromMaster ? be(5000) + be(port) : be(port) + be(5000)), be(payload.count + 8), [0, 0], payload)
             let (a, b): ([UInt8], [UInt8]) = fromMaster ? ([10, 0, 0, 2], [10, 0, 0, 9]) : ([10, 0, 0, 9], [10, 0, 0, 2])
-            var ip: [UInt8] = [0x45, 0] + be(udp.count + 20) + [0, 0, 0x40, 0, 64, 17, 0, 0] + a + b
+            var ip: [UInt8] = joined([0x45, 0], be(udp.count + 20), [0, 0, 0x40, 0, 64, 17, 0, 0], a, b)
             ip.replaceSubrange(10..<12, with: be(Int(PcapFixture.internetChecksum16(ip))))
             return [2, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 8, 0] + ip + udp
         }
