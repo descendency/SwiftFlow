@@ -3,6 +3,17 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## Unreleased
+
+### Added
+- `RDPConnectionAnalyzer` reads Remote Desktop on port 3389, and elsewhere by its first message:
+  who asks, the protection that the server picks or why it refuses, and with RDP's own encryption
+  the settings of both sides and the certificates. After a switch to TLS or CredSSP the connection
+  goes on as `tls`. With a key log, the record also has what is inside: the settings, the user, and
+  why a login failed. `registerUpgrades` and `register(secrets:)` register it with the secrets.
+- RDP over UDP is recognized by its handshake, as the service and the transaction type `rdpeudp`.
+- The fields `rdpCookie`, `rdpSecurity`, `rdpClientName`, `rdpClientBuild`, `rdpEncryption` and `rdpUser`.
+
 ## 0.21.0
 
 ### Changed

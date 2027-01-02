@@ -58,6 +58,8 @@ public enum TransactionField: String, Sendable, Hashable, Codable {
     case bgpAS, bgpPeerAS, bgpReason
     case modbusFunction, modbusUnit
     case coapHost, coapContentFormat
+    /// Remote desktops. The cookie is often the start of the user's name.
+    case rdpCookie, rdpSecurity, rdpClientName, rdpClientBuild, rdpEncryption, rdpUser
     case tacacsUser, tacacsPort, tacacsRemoteAddress, tacacsCommand, tacacsMessage
 
     // An enum with a raw value hashes and compares by it unless told otherwise.

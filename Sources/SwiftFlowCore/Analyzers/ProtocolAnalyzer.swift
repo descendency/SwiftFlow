@@ -181,6 +181,7 @@ public struct AnalyzerRegistry: Sendable {
         add(LDAPConnectionAnalyzer.self) { id, _ in .init(connection: id, keyLog: keyLog, serviceKeys: serviceKeys) }
         add(MySQLConnectionAnalyzer.self) { .init(connection: $0, keyLog: keyLog, fileOptions: $1) }
         add(PostgreSQLConnectionAnalyzer.self) { id, _ in .init(connection: id, keyLog: keyLog) }
+        add(RDPConnectionAnalyzer.self) { id, _ in .init(connection: id, keyLog: keyLog) }
     }
 
     /// Registers a protocol whose analyzers `make` creates.
@@ -215,6 +216,7 @@ public struct AnalyzerRegistry: Sendable {
         add(PostgreSQLConnectionAnalyzer.self)
         add(SSHConnectionAnalyzer.self)
         add(KerberosConnectionAnalyzer.self)
+        add(RDPConnectionAnalyzer.self)
         return registry
     }()
 

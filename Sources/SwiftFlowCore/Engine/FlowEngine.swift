@@ -331,7 +331,9 @@ public struct FlowEngine: Sendable {
             }
 
             if var sample = session.datagramSample(for: identity) {
-                sample.uid = flows.uid(for: sample.flowKey, hash: hash, identifiedAs: sample.type)
+                sample.uid = sample.namesService
+                    ? flows.uid(for: sample.flowKey, hash: hash, identifiedAs: sample.type)
+                    : flows.uid(for: sample.flowKey, hash: hash)
                 for transaction in datagramTracker.observe(sample, at: time.offset) {
                     publishTransaction(
                         transaction, at: time, pendingClosedFlows: &closedFlows)
@@ -634,7 +636,7 @@ public struct FlowEngine: Sendable {
             var stamped = transaction
             stamped.uid = flow?.uid ?? transaction.uid ?? flows.uid(for: key, hash: hash)
             let service = FlowEngine.serviceName(for: transaction.type)
-            if let uid = stamped.uid {
+            if let uid = stamped.uid, service != "rdpeudp" || transaction.status != .unanswered {
                 stamped.communityID =
                     pendingClosedFlows.noteService(service, uid: uid)
                     ?? flows.noteService(service, for: key, hash: hash, uid: uid)
