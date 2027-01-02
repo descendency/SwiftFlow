@@ -3,6 +3,19 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## Unreleased
+
+### Changed
+- **Breaking:** `Flow.service` has every protocol of a connection, in the order in which they were
+  recognized: `smtp,ssl` after STARTTLS, `http,websocket`, or `ssl,http2` with the secrets. Before,
+  the last one replaced the others. `Flow.services` is the list. MySQL and PostgreSQL connections
+  that switch to TLS at once have `mysql,ssl` and `pgsql,ssl`.
+- The parts of an SSH connection that secrets open have the service `ssh`, no longer `ssh-channel`
+  or similar.
+
+### Fixed
+- Packets that a switch mirrors with ERSPAN type I have flows.
+
 ## 0.19.0
 
 ### Added

@@ -813,6 +813,8 @@ extension TLSConnectionAnalyzer {
 /// A protocol that can switch its connection to TLS, as with `STARTTLS`. With a
 /// key log it goes on to read what is inside.
 protocol UpgradableAnalyzer: ProtocolAnalyzer {
+    /// The name of the protocol among the services of a flow.
+    static var service: String { get }
     var upgradedTLS: TLSConnectionAnalyzer? { get set }
     /// Reads an event of the protocol itself, before or inside TLS.
     mutating func read(_ event: ConnectionStreamEvent, at now: Duration) -> [Transaction]

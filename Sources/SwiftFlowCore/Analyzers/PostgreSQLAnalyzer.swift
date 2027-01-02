@@ -74,6 +74,7 @@ public struct PostgreSQLConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer
     private var clientMessages = MessageSet()
     private var serverMessages = MessageSet()
     private var later = ProtocolDetails()
+    static let service = "pgsql"
     var upgradedTLS: TLSConnectionAnalyzer?
 
     public init(connection: TCPConnectionID) {

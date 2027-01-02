@@ -53,6 +53,10 @@ public struct FlowTable {
         let responder: FlowEndpoint
         let transport: TransportProtocol
         var service: String?
+        /// Only the port suggests `service` so far.
+        var isServiceGuessed = true
+        /// The service noted last, which is usually noted again.
+        var lastService: String?
         var details: ProtocolDetails?
         let firstSeen: Date
         var lastSeen: Date
@@ -85,6 +89,12 @@ public struct FlowTable {
         var tunnel: TunnelInfo?
         /// Kept once a transaction has needed it.
         var communityID: String?
+
+        mutating func note(_ name: String) {
+            guard name != lastService else { return }
+            service = Flow.services(isServiceGuessed ? nil : service, adding: name)
+            (isServiceGuessed, lastService) = (false, name)
+        }
     }
 
     private struct ClosedFlow {
@@ -152,7 +162,7 @@ public struct FlowTable {
     mutating func uid(for key: FlowKey, hash: UInt32, identifiedAs service: String) -> String? {
         var uid: String?
         flows.modify(key, hash: hash) { entry in
-            if entry.service == nil { entry.service = service }
+            if entry.isServiceGuessed { entry.note(service) }
             uid = entry.uid
         }
         return uid ?? recentlyClosed.read(key, hash: hash) { $0.uid }
@@ -160,9 +170,10 @@ public struct FlowTable {
 
     /// Records an analyzer-derived service (e.g. `http`, `ssl`) on an open
     /// flow, so its record reflects the real protocol rather than the port
-    /// heuristic. A no-op once closed.
+    /// heuristic. Further services are added to the first, as in `smtp,ssl`.
+    /// A no-op once closed.
     public mutating func noteService(_ service: String, for key: FlowKey) {
-        flows.modify(key) { $0.service = service }
+        flows.modify(key) { $0.note(service) }
     }
 
     /// ``noteService(_:for:)`` for the flow with this exact UID, leaving a
@@ -175,7 +186,7 @@ public struct FlowTable {
         var communityID: String?
         flows.modify(key, hash: hash) { entry in
             guard entry.uid == uid else { return }
-            entry.service = service
+            entry.note(service)
             if entry.communityID == nil {
                 entry.communityID = Self.communityID(of: entry, seed: seed)
             }
@@ -216,25 +227,26 @@ public struct FlowTable {
 
     /// ``observe(_:)`` for a caller that has the key's hash already.
     mutating func observe(_ packet: FlowPacket, hash: UInt32) -> [Flow] {
+        if !closedWithGuess.isEmpty { closedWithGuess.removeAll() }
         var emitted = expireIfDue(before: packet.timestamp)
         let isFromA = packet.source == packet.key.a
 
         var outcome = account(packet, hash, fromA: isFromA)
         if case .superseded? = outcome {
-            if let entry = flows.remove(packet.key, hash: hash) { emitted.append(record(for: entry)) }
+            if let entry = flows.remove(packet.key, hash: hash) { emitted.append(closingRecord(for: entry)) }
             outcome = nil
         } else if outcome == nil, isStraggler(packet, hash, fromA: isFromA) {
             return emitted
         }
         if outcome == nil {
-            if let evicted = open(packet, hash) { emitted.append(record(for: evicted)) }
+            if let evicted = open(packet, hash) { emitted.append(closingRecord(for: evicted)) }
             outcome = account(packet, hash, fromA: isFromA)
         }
         if case .terminated? = outcome, let entry = flows.remove(packet.key, hash: hash) {
             recordClosed(
                 key: packet.key, hash: hash, uid: entry.uid, initiator: entry.initiator,
                 sequence: packet.sequence == nil ? nil : entry.sequence, at: packet.timestamp)
-            emitted.append(record(for: entry))
+            emitted.append(closingRecord(for: entry))
         }
         return emitted
     }
@@ -363,6 +375,7 @@ public struct FlowTable {
     /// Expires flows that have been inactive longer than `inactivityTimeout`
     /// as of `now`. Useful for driving timeout sweeps on quiet live captures.
     public mutating func expireIdle(at now: Date) -> [Flow] {
+        closedWithGuess.removeAll()
         sweepClock.noteSweep(at: now.timeIntervalSinceReferenceDate)
         return expire(before: now)
     }
@@ -541,7 +554,7 @@ public struct FlowTable {
         _ = recentlyClosed.removeIdle(longerThan: closeLinger, disorder: disorder) {
             now.timeIntervalSince($0.closedAt)
         }
-        return expired.map(record(for:)).sorted { $0.start < $1.start }
+        return expired.map { closingRecord(for: $0) }.sorted { $0.start < $1.start }
     }
 
     private mutating func recordClosed(
@@ -555,6 +568,15 @@ public struct FlowTable {
         recentlyClosed.upsert(
             key, hash: hash,
             value: ClosedFlow(uid: uid, initiator: initiator, closedAt: now, sequence: sequence))
+    }
+
+    /// The closed flows of the last call whose service only the port suggests.
+    private(set) var closedWithGuess: Set<String> = []
+
+    /// The record of a flow that leaves the table.
+    private mutating func closingRecord(for entry: Entry) -> Flow {
+        if entry.isServiceGuessed, entry.service != nil { closedWithGuess.insert(entry.uid) }
+        return record(for: entry)
     }
 
     private func record(for entry: Entry) -> Flow {

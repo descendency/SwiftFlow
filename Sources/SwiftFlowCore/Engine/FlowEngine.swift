@@ -107,17 +107,21 @@ public struct FlowEngine: Sendable {
     /// have noted their service on them.
     private struct ClosedFlows {
         private(set) var flows: [Flow]
+        /// Those whose service only the port suggests.
+        private var guessed: Set<String>
         /// Positions by UID, built once there are enough records that scanning
         /// them for every transaction adds up: a single packet can time out
         /// thousands of connections.
         private var indexByUID: [String: Int]?
 
-        init(_ flows: [Flow] = []) { self.flows = flows }
+        init(_ flows: [Flow] = [], guessed: Set<String> = []) { (self.flows, self.guessed) = (flows, guessed) }
 
         /// Returns the flow's Community ID, `nil` when it is not here.
         mutating func noteService(_ service: String, uid: String) -> String? {
             guard let index = index(of: uid) else { return nil }
-            flows[index] = flows[index].withService(service)
+            let earlier = guessed.remove(uid) == nil ? flows[index].service : nil
+            let services = Flow.services(earlier, adding: service)
+            if services != flows[index].service { flows[index] = flows[index].withService(services) }
             return flows[index].communityID
         }
 
@@ -227,7 +231,8 @@ public struct FlowEngine: Sendable {
             // Every table that knows this packet's connection uses its key.
             let hash = identity.map { LRUMap<FlowKey, Bool>.hash($0.key) } ?? 0
             if let identity, let sample = session.flowPacket(for: identity) {
-                closedFlows = ClosedFlows(flows.observe(sample, hash: hash))
+                let closed = flows.observe(sample, hash: hash)
+                if !closed.isEmpty { closedFlows = ClosedFlows(closed, guessed: flows.closedWithGuess) }
             }
             if identity == nil, let reason = session.unreadReason { summary.unread.add(reason) }
 
@@ -444,6 +449,15 @@ public struct FlowEngine: Sendable {
             let transactions = analyzers.advance(
                 &connections[slot].analysis, of: id, with: streamEvent, at: time.offset)
             for transaction in transactions {
+                // The switch to TLS can come before any transaction of the protocol.
+                if transaction.type == "tls", let flow = connections[slot].flow, let uid = flow.uid,
+                    let outer = connections[slot].analysis.analyzer as? any UpgradableAnalyzer
+                {
+                    let service = type(of: outer).service
+                    if pendingClosedFlows.noteService(service, uid: uid) == nil {
+                        _ = flows.noteService(service, for: flow.key, hash: flow.hash, uid: uid)
+                    }
+                }
                 publishTransaction(
                     transaction, of: connections[slot].flow, at: time,
                     pendingClosedFlows: &pendingClosedFlows)
@@ -695,7 +709,12 @@ public struct FlowEngine: Sendable {
 
     /// The `conn.log`-style service label for an analyzer type.
     static func serviceName(for type: String) -> String {
-        type == "tls" ? "ssl" : type
+        switch type {
+        case "tls": "ssl"
+        // Parts of one SSH connection.
+        case "ssh-auth", "ssh-channel", "ssh-forward": "ssh"
+        default: type
+        }
     }
 
     /// A `content_gap` weird for a reassembly gap the reassembler gave up
