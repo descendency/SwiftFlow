@@ -20,20 +20,27 @@ public struct FileObject: Codable, Sendable, Equatable {
     public var fromClient: Bool
     /// The sniffed MIME type, or nil if unrecognized.
     public var mimeType: String?
-    /// Total body bytes seen — the whole body, even past any detection
-    /// inspect limit; the hashes cover all of it.
+    /// The size of the whole file, even past any detection inspect limit. The
+    /// hashes cover all of it.
     public var totalBytes: Int
-    /// Empty when MD5 was turned off (``AnalyzerRegistry/computesMD5``).
+    /// How many of its bytes were not moved, or not seen. SMB and SFTP may move
+    /// any part of a file. `nil` if all of it was seen.
+    public var missingBytes: Int?
+    /// Empty when MD5 was turned off (``AnalyzerRegistry/computesMD5``), and
+    /// for the same reasons as ``sha256``.
     public var md5: String
+    /// Empty when the hash is not known: a part is missing, or the parts came
+    /// so far out of order that they would have needed too much memory.
     public var sha256: String
     /// The name that the protocol gives, as for an attachment.
     public var name: String?
 
     public init(
         fuid: String, source: String, fromClient: Bool, mimeType: String?,
-        totalBytes: Int, md5: String, sha256: String, name: String? = nil
+        totalBytes: Int, md5: String, sha256: String, name: String? = nil, missingBytes: Int? = nil
     ) {
         self.name = name
+        self.missingBytes = missingBytes
         self.fuid = fuid
         self.source = source
         self.fromClient = fromClient
@@ -65,7 +72,7 @@ struct FileHasher: @unchecked Sendable {
     /// `nil` when MD5 is turned off.
     private var md5: Insecure.MD5?
     private(set) var totalBytes = 0
-    private var prefix: [UInt8] = []
+    private(set) var prefix: [UInt8] = []
     private let prefixLimit = 512
 
     init(computesMD5: Bool) {
@@ -120,52 +127,243 @@ struct FileHasher: @unchecked Sendable {
     }
 }
 
-/// Puts the parts of one file in order and hashes it.
+/// Puts the parts of one file together, in whatever order they come, and hashes
+/// it.
+///
+/// What is read goes into the hash at once if it is in order, and waits
+/// otherwise. What is written is kept until the end while the file is small,
+/// since programs often write its first bytes again at the end.
 struct FileAssembler: Sendable {
+    private let fromClient: Bool
     private var hasher: FileHasher
+    /// How far the hash is.
     private var next: UInt64 = 0
-    /// The parts that arrived ahead of their turn.
-    private var waiting: [UInt64: Data] = [:]
-    private(set) var waitingBytes = 0
-    /// A part is missing or was replaced.
+    /// The parts that arrived ahead of their turn, by where they start.
+    private var waiting: [(start: UInt64, data: Data)] = []
+    /// The start of a file that is written.
+    private var kept: Data?
+    private var heldBytes = 0
+    /// What was moved.
+    private var seen = ByteRanges()
+    /// The size that the protocol told.
+    private var size: UInt64?
+    /// The hash does not hold what the file does, or nobody knows.
     private var isBroken = false
+    /// Some message of the connection is missing.
+    private var isUncertain = false
+    private static let keptLimit: UInt64 = 4 << 20
 
-    init(computesMD5: Bool) { hasher = FileHasher(computesMD5: computesMD5) }
+    init(computesMD5: Bool, fromClient: Bool) {
+        hasher = FileHasher(computesMD5: computesMD5)
+        self.fromClient = fromClient
+        kept = fromClient ? Data() : nil
+    }
 
-    /// Takes the part that starts at `offset`. `room` is how much may wait.
-    mutating func add(_ data: Data, at offset: UInt64, room: inout Int, isWrite: Bool = false) {
-        guard !isBroken, !data.isEmpty else { return }
-        guard offset <= next else {
-            guard data.count <= room, waiting[offset] == nil else { return lose(&room) }
-            waiting[offset] = Data(data)
-            waitingBytes += data.count
-            room -= data.count
-            return
+    /// Takes the part that starts at `start`. `room` is how many bytes the files
+    /// of the connection may still hold.
+    mutating func add(_ data: Data, at start: UInt64, room: inout Int) {
+        guard !data.isEmpty, let end = Self.end(start, data.count) else { return }
+        seen.insert(start..<end)
+        guard !isBroken else { return }
+        if kept != nil {
+            if end <= Self.keptLimit, keep(data, at: Int(start), room: &room) { return }
+            spill(&room)
         }
-        guard offset == next else {
+        if start > next { return wait(data, at: start, room: &room) }
+        if start < next {
             // Reading a part again brings nothing new, writing one may.
-            if isWrite { isBroken = true }
-            return
+            if fromClient { return stop(&room) }
+            guard end > next else { return }
+            hash(data.dropFirst(Int(next - start)))
+        } else {
+            hash(data)
         }
+        drain(&room)
+    }
+
+    /// Takes back a part that the server did not accept.
+    mutating func fail(_ start: UInt64, _ count: Int, _ room: inout Int) {
+        guard let end = Self.end(start, count), start < end else { return }
+        seen.remove(start..<end)
+        if kept == nil { stop(&room) }
+    }
+
+    /// Notes how large the file was when it was opened.
+    mutating func expect(_ size: UInt64) { self.size = max(size, self.size ?? 0) }
+
+    /// Notes a change of the size, which cuts off what was written behind it.
+    mutating func setSize(_ size: UInt64, _ room: inout Int) {
+        self.size = size
+        guard seen.end > size else { return }
+        seen.remove(size..<seen.end)
+        if kept != nil {
+            let count = kept!.count
+            kept = Data(kept!.prefix(Int(clamping: size)))
+            hold(kept!.count - count, &room)
+        } else if fromClient {
+            stop(&room)
+        }
+    }
+
+    /// Notes that a message is missing, which may have held any part.
+    mutating func lose() { isUncertain = true }
+
+    /// Gives back what it holds.
+    func release(_ room: inout Int) { room += heldBytes }
+
+    /// The file, with hashes if all of it was seen. `nil` if nothing was moved.
+    func finalize(source: String) -> FileObject? {
+        guard seen.count > 0 else { return nil }
+        let total = max(size ?? 0, seen.end)
+        let missing = total - seen.count
+        var hasher = hasher
+        var isKnown = missing == 0 && !isBroken
+        // A lost message can hide the end of a file, or a change to it.
+        if isUncertain, fromClient || size == nil { isKnown = false }
+        if let kept {
+            hasher.update(kept.prefix(Int(clamping: missing == 0 ? total : seen.head)))
+        } else if UInt64(hasher.totalBytes) != total {
+            isKnown = false
+        }
+        var file = FileObject(
+            fuid: FileUID.generate(), source: source, fromClient: fromClient,
+            mimeType: seen.head > 0 ? MIMESniffer.sniff(hasher.prefix) : nil,
+            totalBytes: Int(clamping: total), md5: "", sha256: "",
+            missingBytes: missing > 0 ? Int(clamping: missing) : nil)
+        if isKnown, let whole = hasher.finalize(source: source, fromClient: fromClient) {
+            (file.md5, file.sha256) = (whole.md5, whole.sha256)
+        }
+        return file
+    }
+
+    private static func end(_ start: UInt64, _ count: Int) -> UInt64? {
+        let (end, isTooFar) = start.addingReportingOverflow(UInt64(count))
+        return isTooFar ? nil : end
+    }
+
+    private mutating func hold(_ count: Int, _ room: inout Int) {
+        heldBytes += count
+        room -= count
+    }
+
+    private mutating func hash(_ data: Data) {
         hasher.update(data)
         next += UInt64(data.count)
-        while let part = waiting.removeValue(forKey: next) {
-            hasher.update(part)
-            next += UInt64(part.count)
-            waitingBytes -= part.count
-            room += part.count
+    }
+
+    private mutating func keep(_ data: Data, at start: Int, room: inout Int) -> Bool {
+        let more = start + data.count - kept!.count
+        guard more <= room else { return false }
+        if start == kept!.count {
+            kept!.append(data)
+        } else {
+            if more > 0 { kept!.append(Data(count: more)) }
+            kept!.replaceSubrange(start..<(start + data.count), with: data)
+        }
+        if more > 0 { hold(more, &room) }
+        return true
+    }
+
+    /// The file is too large to keep. From here on, it is hashed in order.
+    private mutating func spill(_ room: inout Int) {
+        guard let content = kept else { return }
+        kept = nil
+        hold(-content.count, &room)
+        for range in seen.ranges where range.lowerBound < content.count {
+            let part = content[Int(range.lowerBound)..<min(Int(clamping: range.upperBound), content.count)]
+            if range.lowerBound == 0 { hash(part) } else { wait(part, at: range.lowerBound, room: &room) }
         }
     }
 
-    /// Notes that a part is missing.
-    mutating func lose(_ room: inout Int) {
-        room += waitingBytes
-        (isBroken, waiting, waitingBytes) = (true, [:], 0)
+    private mutating func wait(_ data: Data, at start: UInt64, room: inout Int) {
+        guard !isBroken else { return }
+        guard data.count <= room else { return stop(&room) }
+        let place = waiting.firstIndex { $0.start >= start } ?? waiting.count
+        // Two parts for one place may differ if the client writes.
+        if fromClient {
+            let overlaps =
+                place < waiting.count && waiting[place].start < start + UInt64(data.count)
+                || place > 0 && waiting[place - 1].start + UInt64(waiting[place - 1].data.count) > start
+            if overlaps { return stop(&room) }
+        } else if place < waiting.count, waiting[place].start == start, waiting[place].data.count >= data.count {
+            return
+        }
+        waiting.insert((start, Data(data)), at: place)
+        hold(data.count, &room)
     }
 
-    /// The whole file, or `nil` if a part is missing.
-    func finalize(source: String, fromClient: Bool) -> FileObject? {
-        isBroken || !waiting.isEmpty ? nil : hasher.finalize(source: source, fromClient: fromClient)
+    private mutating func drain(_ room: inout Int) {
+        var count = 0
+        while count < waiting.count, waiting[count].start <= next {
+            let part = waiting[count]
+            let known = next - part.start
+            if known < UInt64(part.data.count) { hash(part.data.dropFirst(Int(known))) }
+            hold(-part.data.count, &room)
+            count += 1
+        }
+        waiting.removeFirst(count)
+    }
+
+    /// Gives up on the hash.
+    private mutating func stop(_ room: inout Int) {
+        (isBroken, waiting, kept) = (true, [], nil)
+        hold(-heldBytes, &room)
+    }
+}
+
+/// Which bytes of a file were moved.
+struct ByteRanges: Sendable {
+    /// In order, and with a gap between each two.
+    private(set) var ranges: [Range<UInt64>] = []
+    private(set) var count: UInt64 = 0
+    /// More gaps than this are not told apart, and what would make another is
+    /// not counted.
+    private static let limit = 4096
+
+    var end: UInt64 { ranges.last?.upperBound ?? 0 }
+    /// How far the file goes without a gap.
+    var head: UInt64 { ranges.first.map { $0.lowerBound == 0 ? $0.upperBound : 0 } ?? 0 }
+
+    mutating func insert(_ new: Range<UInt64>) {
+        if let last = ranges.last, last.upperBound == new.lowerBound {
+            ranges[ranges.count - 1] = last.lowerBound..<new.upperBound
+            count += UInt64(new.count)
+            return
+        }
+        let first = place { $0.upperBound < new.lowerBound }
+        let after = place { $0.lowerBound <= new.upperBound }
+        guard first < after || ranges.count < Self.limit else { return }
+        var joined = new
+        for range in ranges[first..<after] {
+            joined = min(joined.lowerBound, range.lowerBound)..<max(joined.upperBound, range.upperBound)
+            count -= UInt64(range.count)
+        }
+        count += UInt64(joined.count)
+        ranges.replaceSubrange(first..<after, with: [joined])
+    }
+
+    mutating func remove(_ old: Range<UInt64>) {
+        let first = place { $0.upperBound <= old.lowerBound }
+        let after = place { $0.lowerBound < old.upperBound }
+        guard first < after else { return }
+        var rest: [Range<UInt64>] = []
+        for range in ranges[first..<after] {
+            count -= UInt64(range.count)
+            if range.lowerBound < old.lowerBound { rest.append(range.lowerBound..<old.lowerBound) }
+            if range.upperBound > old.upperBound { rest.append(old.upperBound..<range.upperBound) }
+        }
+        for range in rest { count += UInt64(range.count) }
+        ranges.replaceSubrange(first..<after, with: rest)
+    }
+
+    /// How many ranges `isBefore` holds for. They come first.
+    private func place(_ isBefore: (Range<UInt64>) -> Bool) -> Int {
+        var (low, high) = (0, ranges.count)
+        while low < high {
+            let middle = (low + high) / 2
+            if isBefore(ranges[middle]) { low = middle + 1 } else { high = middle }
+        }
+        return low
     }
 }
 

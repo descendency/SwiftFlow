@@ -11,6 +11,7 @@ struct GeneratedTraffic {
         struct Item: Decodable {
             let kind, request, outcome: String
             let response: String?
+            let fields: [String: String]?
             var line: String { "\(kind)|\(request)|\(response ?? "")|\(outcome)" }
         }
         let name: String
