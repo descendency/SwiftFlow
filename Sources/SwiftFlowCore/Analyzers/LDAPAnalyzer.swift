@@ -38,6 +38,7 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
     private var clientLayer = SASLLayer()
     private var serverLayer = SASLLayer()
     private var login = ServiceLogin(ServiceKeys())
+    private var ntlmLogins: NTLMLogins
     /// Facts that belong to no operation with an answer.
     private var notes = ProtocolDetails()
 
@@ -46,13 +47,13 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
     }
 
     public init(connection: TCPConnectionID) {
-        self.id = connection
-        self.keyLog = nil
+        self.init(connection: connection, keyLog: nil)
     }
 
     public init(connection: TCPConnectionID, keyLog: SSLKeyLog?) {
         self.id = connection
         self.keyLog = keyLog
+        ntlmLogins = NTLMLogins(carrier: Self.service, client: connection.client, server: connection.server)
     }
 
     init(connection: TCPConnectionID, keyLog: SSLKeyLog?, serviceKeys: ServiceKeys) {
@@ -87,6 +88,11 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
                 var requestedDN: String?
                 if case let .bindRequest(_, dn, _) = msg.operation { requestedDN = dn }
                 if case .bind(_, _, .sasl(_, let token?))? = msg.body { read(token) }
+                if case .bind(_, _, let credentials)? = msg.body, let token = credentials.token,
+                    let unfinished = ntlmLogins.ask(token, at: now)
+                {
+                    out.append(unfinished)
+                }
                 if case .unbindRequest = msg.operation {
                     notes.add("ldap.operation", "UNBIND")
                     out.append(unansweredByDesign(msg, "UNBIND", at: now))
@@ -203,6 +209,13 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
                         buffers: buffers,
                         details: req.details,
                         facts: [req.facts]))
+                if req.opName == "BIND", case .bindResult(let result, let token)? = msg.body,
+                    let login = ntlmLogins.answer(
+                        token ?? Self.challenge(in: content), goesOn: result.code == 14, isOK: result.code == 0,
+                        code: String(result.code), at: now)
+                {
+                    out.append(login)
+                }
 
                 if req.isStartTLS && resultCode == 0 {
                     upgradedTLS = .takingOver(
@@ -225,8 +238,16 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
         case .closed:
             let remaining = pendingByID.sorted { ($0.value.start, $0.key) < ($1.value.start, $1.key) }.map(\.value)
             pendingByID.removeAll()
-            return remaining.map(unanswered)
+            return remaining.map(unanswered) + [ntlmLogins.finish()].compactMap { $0 }
         }
+    }
+
+    /// Microsoft's own way to log in has the challenge in place of the matched name.
+    private static func challenge(in result: Data) -> Data? {
+        guard let code = BERGuard.first(in: result), let matched = BERGuard.first(in: result[code.content.endIndex...]),
+            matched.content.starts(with: NTLMMessage.signature)
+        else { return nil }
+        return Data(matched.content)
     }
 
     /// A message that no server answers.
@@ -336,6 +357,18 @@ public struct LDAPConnectionAnalyzer: ProtocolAnalyzer, UpgradableAnalyzer {
                 text = String(decoding: message.content, as: UTF8.self)
             }
             return (code.content.reduce(0) { $0 << 8 | Int($1) }, text)
+        }
+    }
+}
+
+extension LDAPCredentials {
+    /// What can be a message of a login other than a password.
+    fileprivate var token: Data? {
+        switch self {
+        case .simple: nil
+        case .sasl(_, let token): token
+        // The steps of Microsoft's own way (MS-ADTS section 5.1.1.1.3).
+        case .other(let tag, let token): tag == 10 || tag == 11 ? token : nil
         }
     }
 }

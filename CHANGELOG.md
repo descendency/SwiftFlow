@@ -3,6 +3,19 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
+## Unreleased
+
+### Added
+- RADIUS as `radius` transactions: access, accounting and changes of a session, with the user, the
+  station, the address and the result. Copies of a request do not count again.
+- SNMP, versions 1, 2c and 3, as `snmp` transactions on any UDP port. A community is `<hidden>`
+  unless it is `public` or `private`. `Transaction.facts` has it.
+- NTLM logins as `ntlm` transactions beside those of SMB, HTTP and LDAP, with the user, the names of
+  the server and the result. `Flow.service` names them too. LDAP is also read where it logs in Microsoft's own way.
+
+### Changed
+- `TransactionField` has more cases: `ntlmServer`, and those that start with `radius` and `snmp`.
+
 ## 0.21.0
 
 ### Changed

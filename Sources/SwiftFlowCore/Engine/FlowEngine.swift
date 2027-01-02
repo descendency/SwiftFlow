@@ -22,7 +22,7 @@ public struct FlowEngine: Sendable {
         public var quic: QUICConnectionTracker.Configuration
         public var dtls: DTLSConnectionTracker.Configuration
         public var kerberos: KerberosUDPTracker.Configuration
-        /// SIP, DHCP, NTP, CoAP and syslog over UDP.
+        /// SIP, DHCP, NTP, CoAP, syslog, RADIUS and SNMP over UDP.
         public var datagrams: DatagramTracker.Configuration
         /// Follows the data connections of FTP, and reports each as an
         /// `ftp-data` transaction with its file. Needs an analyzer for FTP.
