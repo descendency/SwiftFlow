@@ -11,13 +11,15 @@ public struct DatagramSample: Sendable {
     public let flowKey: FlowKey
     public let sourceEndpoint: FlowEndpoint
     public let destinationEndpoint: FlowEndpoint
-    /// `sip`, `dhcp`, `ntp`, `coap`, `syslog`, `radius` or `snmp`.
+    /// `sip`, `dhcp`, `ntp`, `coap`, `syslog`, `radius`, `snmp` or `rdpeudp`.
     public let type: String
     public let bytes: Int
     /// The flow UID. Nil until a consumer stamps it from a `FlowTable`.
     public var uid: String?
     /// Empty for a message that no transaction needs, such as a SIP ACK.
     let messages: [ProtocolMessage]
+    /// Whether the datagram alone proves the protocol. RDP over UDP needs an answer, as in Zeek.
+    var namesService: Bool { type != "rdpeudp" }
 }
 
 extension DecodedSession {
@@ -25,7 +27,8 @@ extension DecodedSession {
     public var datagramSample: DatagramSample? { datagramSample(for: nil) }
 
     func datagramSample(for known: Identity?) -> DatagramSample? {
-        guard let udp, let (type, messages) = (hasOverflowLayers ? datagramMessages : nil) ?? snmpMessages(udp),
+        guard let udp,
+            let (type, messages) = (hasOverflowLayers ? datagramMessages : nil) ?? snmpMessages(udp) ?? rdpeudpMessages,
             let identity = known ?? identity
         else { return nil }
         return DatagramSample(

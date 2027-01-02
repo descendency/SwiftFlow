@@ -60,6 +60,8 @@ public enum TransactionField: String, Sendable, Hashable, Codable {
     /// The function, and the addresses of both stations.
     case dnp3Function, dnp3Master, dnp3Outstation
     case coapHost, coapContentFormat
+    /// Remote desktops. The cookie is often the start of the user's name.
+    case rdpCookie, rdpSecurity, rdpClientName, rdpClientBuild, rdpEncryption, rdpUser
     case tacacsUser, tacacsPort, tacacsRemoteAddress, tacacsCommand, tacacsMessage
     /// The DNS or NetBIOS name of the server of an NTLM login.
     case ntlmServer
