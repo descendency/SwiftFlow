@@ -241,8 +241,28 @@ struct RDPAnalyzerTests {
             default: break
             }
         }
-        _ = try await FlowEngine(analyzers: AnalyzerRegistry()).run(replay(frames, every: 1), bus: bus)
+        var registry = AnalyzerRegistry()
+        registry.register(RDPConnectionAnalyzer.self)
+        _ = try await FlowEngine(analyzers: registry).run(replay(frames, every: 1), bus: bus)
         return (box.transactions, box.flows)
+    }
+
+    @Test("A connection is named once the server answers")
+    func service() async throws {
+        let (ask, answer) = ([UInt8](request("ann", 3)), [UInt8](confirm(0)))
+        func frame(_ seq: UInt32, _ ack: UInt32, _ flags: PcapFixture.TCPFlags, _ payload: [UInt8] = [], fromServer: Bool = false) -> [UInt8] {
+            PcapFixture.tcpFrame(fromClient: !fromServer, seq: seq, ack: ack, flags: flags, payload: payload)
+        }
+        let start = [frame(1, 0, .init(syn: true)), frame(7, 2, .init(syn: true, ack: true), fromServer: true), frame(2, 8, .init(ack: true, psh: true), ask)]
+        let end = UInt32(2 + ask.count)
+        let silent = try await records(start + [frame(8, end, .init(ack: true, rst: true), fromServer: true)])
+        #expect(silent.0.map(\.status) == [.unanswered])
+        // Only the port suggests a service.
+        #expect(silent.1.map(\.service) == ["http"])
+        #expect(silent.0.first?.communityID != nil)
+        let open = try await records(start + [frame(8, end, .init(ack: true, psh: true), answer, fromServer: true)])
+        #expect(open.0.map(\.type) == ["rdp"])
+        #expect(open.1.map(\.service) == ["rdp"])
     }
 
     @Test("RDP over UDP is named once the server answers")

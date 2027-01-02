@@ -636,7 +636,8 @@ public struct FlowEngine: Sendable {
             var stamped = transaction
             stamped.uid = flow?.uid ?? transaction.uid ?? flows.uid(for: key, hash: hash)
             let service = FlowEngine.serviceName(for: transaction.type)
-            if let uid = stamped.uid, service != "rdpeudp" || transaction.status != .unanswered {
+            // A request for RDP that nobody answers proves no service, as in Zeek. Scanners send them anywhere.
+            if let uid = stamped.uid, !["rdp", "rdpeudp"].contains(service) || transaction.status != .unanswered {
                 stamped.communityID =
                     pendingClosedFlows.noteService(service, uid: uid)
                     ?? flows.noteService(service, for: key, hash: hash, uid: uid)
