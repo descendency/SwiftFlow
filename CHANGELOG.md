@@ -3,7 +3,7 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
-## Unreleased
+## 0.21.0
 
 ### Changed
 - A TCP connection in which both sides have sent something stays open for 5 silent minutes, as in
