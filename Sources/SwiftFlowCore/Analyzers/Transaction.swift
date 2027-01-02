@@ -64,6 +64,15 @@ public enum TransactionField: String, Sendable, Hashable, Codable {
     /// ONC RPC: the version of the program, the number of the user and the name of the host in the credential,
     /// the file or directory, and the program that the port mapper is asked for.
     case rpcVersion, rpcUser, rpcHost, rpcPath, rpcProgram
+    /// The names of both sides of a NetBIOS session or datagram.
+    case netbiosSource, netbiosDestination
+    /// The user of a connection and the system, and the user and the hosts that Finger is asked for.
+    case identUser, identSystem, fingerUser, fingerHost
+    /// The hash of a torrent, and the ID and the program of the peer that asks.
+    case bitTorrentHash, bitTorrentPeer, bitTorrentClient
+    case gnutellaAgent, gnutellaQuery
+    /// The number of a function of NetWare, and the user that logs in.
+    case ncpFunction, ncpUser
 
     // An enum with a raw value hashes and compares by it unless told otherwise.
     // Here that would mean a string for each of a transaction's buffers.

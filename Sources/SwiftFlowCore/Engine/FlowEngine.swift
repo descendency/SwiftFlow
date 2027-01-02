@@ -168,6 +168,7 @@ public struct FlowEngine: Sendable {
         var kerberosTracker: KerberosUDPTracker
         var datagramTracker: DatagramTracker
         var rpcTracker: RPCDatagramTracker
+        var peerTracker: PeerDatagramTracker
         var ftpTracker: FTPDataChannelTracker?
         var exportReader: FlowExportReader?
         var analyzers: AnalyzerRegistry
@@ -217,6 +218,7 @@ public struct FlowEngine: Sendable {
             self.kerberosTracker = KerberosUDPTracker(configuration: configuration.kerberos)
             self.datagramTracker = DatagramTracker(configuration: configuration.datagrams)
             self.rpcTracker = RPCDatagramTracker(maxPending: configuration.datagrams.maxPending)
+            self.peerTracker = PeerDatagramTracker(maxPending: configuration.datagrams.maxPending)
             self.ftpTracker = configuration.ftpData.map {
                 var ftp = $0
                 ftp.fileOptions = analyzers.fileOptions
@@ -353,6 +355,18 @@ public struct FlowEngine: Sendable {
                 }
             }
 
+            // The datagrams of NetBIOS, and those of BitTorrent on any port.
+            if let identity, !session.hasOverflowLayers, let payload = session.udp?.payload,
+                let message = peerTracker.message(payload, from: identity.source, to: identity.destination)
+            {
+                let place = MessagePlace(
+                    transport: .udp, source: identity.source, destination: identity.destination, bytes: session.byteCount,
+                    uid: flows.uid(for: identity.key, hash: hash, identifiedAs: message.type))
+                for transaction in peerTracker.observe(message, place, at: time.offset) {
+                    publishTransaction(transaction, at: time, pendingClosedFlows: &closedFlows)
+                }
+            }
+
             if exportReader != nil, let udp = session.udp, exportReader!.expects(port: udp.destinationPort),
                 let identity,
                 let message = exportReader!.read(
@@ -415,6 +429,9 @@ public struct FlowEngine: Sendable {
                 publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
             }
             for transaction in rpcTracker.flush() {
+                publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
+            }
+            for transaction in peerTracker.flush() {
                 publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
             }
             for transaction in ftpTracker?.flush() ?? [] {

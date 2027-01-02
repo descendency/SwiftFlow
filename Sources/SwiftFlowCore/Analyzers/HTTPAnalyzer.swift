@@ -731,7 +731,10 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             input = Data()
             let opensTunnel = message.head.opensTunnel(forRequestMethod: methodAwaitingResponse)
             let event = pairResponse(message, at: now)
-            if let event { events.append(event) }
+            if let event {
+                events.append(event)
+                if let tracker = event.trackerTransaction(answer: message) { events.append(tracker) }
+            }
             if opensTunnel {
                 tunneled = true
                 if message.head.header("Upgrade")?.lowercased() == "websocket", let event {
@@ -757,9 +760,15 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             let event = pairResponse(message, at: now)
         {
             events.append(event)
+            if let tracker = event.trackerTransaction(answer: message) { events.append(tracker) }
         }
         // Most connections end with nothing open, and a request is large to copy.
-        if pendingHeadIndex < pending.count { events += pending[pendingHeadIndex...].map(unanswered) }
+        if pendingHeadIndex < pending.count {
+            for request in pending[pendingHeadIndex...] {
+                let event = unanswered(request)
+                events += [event, event.trackerTransaction(answer: nil)].compactMap { $0 }
+            }
+        }
         if requestInProgressSince != nil, var request = requestInProgress() {
             request.file = requestParser.finishAtClose()?.file
             events.append(unanswered(request))
