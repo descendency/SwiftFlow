@@ -3,7 +3,7 @@
 Notable changes to SwiftFlow. Versions follow [Semantic Versioning](https://semver.org);
 before 1.0, a minor version can change the API.
 
-## Unreleased
+## 0.20.0
 
 ### Changed
 - **Breaking:** `Flow.service` has every protocol of a connection, in the order in which they were
