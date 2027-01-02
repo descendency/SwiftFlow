@@ -13,11 +13,13 @@ struct QUICContents: Sendable {
     private let server: FlowEndpoint
 
     private let keyLog: SSLKeyLog
+    let fileOptions: FileOptions
     /// Whether the key log opens the handshake. `nil` before the ClientHello.
     private var opensHandshake: Bool?
     private var clientFinished = false
     /// The server's certificates, which are encrypted.
     private(set) var certificates: [X509Certificate] = []
+    private(set) var stapled = StapledAnswers()
     /// The alert with which the client refused the handshake.
     private(set) var refusal: String?
 
@@ -45,6 +47,7 @@ struct QUICContents: Sendable {
         self.keyLog = keyLog
         self.client = client
         self.server = server
+        self.fileOptions = fileOptions
         connection = QUICConnection(keyLog: keyLog)
         exchanges = WebExchanges(
             type: "http3", transport: .udp, client: client, server: server,
@@ -137,6 +140,7 @@ struct QUICContents: Sendable {
         case .certificate(_, let entries) where fromServer,
             .compressedCertificate(_, _, let entries) where fromServer:
             if certificates.isEmpty { certificates = entries.compactMap(\.certificate) }
+            if stapled.all.isEmpty { stapled.add(entries) }
         case .finished where !fromServer: clientFinished = true
         default: break
         }

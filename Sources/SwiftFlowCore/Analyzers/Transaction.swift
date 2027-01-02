@@ -295,6 +295,10 @@ public struct Transaction: Codable, Sendable {
     /// hashed and type-sniffed by the file carver. Excluded from Codable.
     public var files: [FileObject] = []
 
+    /// Questions and answers about revoked certificates, in HTTP or stapled to a handshake. Excluded from
+    /// Codable.
+    public var ocsp: [OCSPExchange] = []
+
     private enum CodingKeys: String, CodingKey {
         case type, transport, client, server, start
         case latency, status, query, response, bytesOut, bytesIn, uid

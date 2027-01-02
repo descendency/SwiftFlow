@@ -884,6 +884,9 @@ public struct QUICConnectionTracker: Sendable {
         transaction.details.add("version", state.versionName)
         if let hidden = state.contents?.handshakeDetails { transaction.details.add(hidden) }
         transaction.noteCertificates(state.contents?.certificates ?? [])
+        if let contents = state.contents {
+            transaction.noteStapled(contents.stapled.all, contents.fileOptions, at: state.answeredAt ?? state.start)
+        }
         return transaction
     }
 

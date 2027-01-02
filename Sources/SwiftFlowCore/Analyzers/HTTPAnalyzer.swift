@@ -816,6 +816,7 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             details: request.details
         )
         event.files = [request.file].compactMap { $0 }
+        event.noteOCSP(method: request.method, path: request.target)
         return event
     }
 
@@ -918,6 +919,7 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
                 details: details
             )
             event.files = [message.file].compactMap { $0 }
+            event.noteOCSP(method: nil, path: nil)
             return event
         }
 
@@ -948,6 +950,7 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             details: details
         )
         event.files = [request.file, message.file].compactMap { $0 }
+        event.noteOCSP(method: request.method, path: request.target)
         return event
     }
 }

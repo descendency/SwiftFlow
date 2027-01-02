@@ -6,6 +6,14 @@ before 1.0, a minor version can change the API.
 ## Unreleased
 
 ### Added
+- `FileObject.contents`: the headers of a Windows program, and the fields of an OCSP request or answer,
+  in files of every protocol. They are read while the file streams past, from its first 32 KB at most.
+- `Transaction.ocsp`: questions whether certificates were revoked with their answers, from HTTP/1, HTTP/2
+  and HTTP/3 with `GET` or `POST`, and the answers that servers staple to TLS and QUIC handshakes.
+
+### Fixed
+- The MIME type of a file with a missing part came from bytes behind the gap if the part was among the
+  first 512 bytes.
 - `DNP3ConnectionAnalyzer` and `DNP3Tracker` read DNP3 over TCP and UDP, on port 20000 and, by the
   checksum of the first header, on every other: requests with their answers in several parts,
   confirmations (`isMinor`), unsolicited responses, refusals, and challenges of the secure

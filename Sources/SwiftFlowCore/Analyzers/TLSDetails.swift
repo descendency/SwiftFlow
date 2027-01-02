@@ -7,6 +7,7 @@ struct TLSHandshakeOutline: Sendable {
     private(set) var details = ProtocolDetails()
     /// The messages in order, by their letters in ``TransactionField/tlsHistory``.
     private(set) var history = ""
+    private(set) var stapled = StapledAnswers()
     private var sides = [Side(), Side()]
     private var clientHello: TLSHandshakeHello?
     private var hasServerHello = false
@@ -101,7 +102,10 @@ struct TLSHandshakeOutline: Sendable {
         case 4: details.add("handshake", "new-session-ticket")
         case 11 where side == 0: details.addClientCertificate(isEmpty: message.count < 8)
         case 12: noteKeyExchange(message.dropFirst(4))
-        case 22: details.add("certificate", "ocsp-stapling")
+        case 22:
+            details.add("certificate", "ocsp-stapling")
+            var reader = TLSHandshakeReader()
+            for case .certificateStatus(let status) in reader.receive(message) where side == 1 { stapled.add(status) }
         default: break
         }
     }

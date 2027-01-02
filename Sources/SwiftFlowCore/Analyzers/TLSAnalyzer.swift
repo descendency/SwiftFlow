@@ -178,6 +178,8 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
     private var clientHelloTime: Duration?
     private var serverHello: TLSServerHello?
     private var certificates: [X509Certificate] = []
+    /// The OCSP answers in the encrypted part of the handshake.
+    private var hiddenStapled = StapledAnswers()
     /// The server's flight is complete enough to report: certificates
     /// arrived, a non-handshake record followed the hello, or the
     /// negotiated version is 1.3 (whose certificates are encrypted).
@@ -505,6 +507,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         case .certificate(_, let entries) where !fromClient,
             .compressedCertificate(_, _, let entries) where !fromClient:
             if certificates.isEmpty { certificates = entries.compactMap(\.certificate) }
+            if !emitted { hiddenStapled.add(entries) }
         case .finished:
             if fromClient { clientFinished = true } else { serverFinished = true }
         case .clientHello(let hello) where fromClient:
@@ -691,6 +694,7 @@ public struct TLSConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
         event.details = details
         reported = event.details
         event.noteCertificates(certificates)
+        event.noteStapled(outline.stapled.all + hiddenStapled.all, fileOptions, at: now)
         return event
     }
 
