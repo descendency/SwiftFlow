@@ -6,6 +6,24 @@ before 1.0, a minor version can change the API.
 ## Unreleased
 
 ### Added
+- `TelnetConnectionAnalyzer` (port 23) and `RloginConnectionAnalyzer` (513) report each login with its
+  result, and never a password. Telnet connections without a login are one `SESSION`. Their details
+  have the options of both sides. Kerberos and NTLM proofs in options are read, and with a key log
+  the TLS behind the option for it. `RSHConnectionAnalyzer` (514) reports the command of rsh with the
+  answer, and the syslog messages on the same port.
+- `RPCConnectionAnalyzer` (ports 111 and 2049, and every port by content) and `FlowEngine` for UDP
+  report the calls of ONC RPC: `portmapper` (versions 2 to 4), `mount` (1 to 3), `nfs` (2 to 4) and
+  `rpc` for other programs. NFS 3 is read in full, and a handle keeps the name of its file. Of NFS 4
+  the operations, names and the result of each call are read, and of NFS 2 the names and results.
+- The name service of NetBIOS (UDP 137) is reported as `dns`, with names such as `FILES<20>`. An answer
+  to a broadcast belongs to its question, also if it comes from another address. `netbios` has the
+  datagrams of UDP 138 with the announcements of Windows, and the sessions of TCP 139
+  (`NetBIOSSessionAnalyzer`), in which SMB 2 and 3 are read as on port 445.
+- `IdentConnectionAnalyzer` (113), `FingerConnectionAnalyzer` (79) and `NCPConnectionAnalyzer` (524).
+- `BitTorrentConnectionAnalyzer` reports the handshake of peers on every port, and the flow record the
+  kinds of their messages. `FlowEngine` reports the distributed hash table as well, and
+  `HTTPConnectionAnalyzer` the requests to trackers as `bittorrent-tracker`.
+- `GnutellaConnectionAnalyzer` (6346, 6347, and every port by content) reports connections and searches.
 - `RDPConnectionAnalyzer` reads Remote Desktop on port 3389, and elsewhere by its first message:
   who asks, the protection that the server picks or why it refuses, and with RDP's own encryption
   the settings of both sides and the certificates. After a switch to TLS or CredSSP the connection

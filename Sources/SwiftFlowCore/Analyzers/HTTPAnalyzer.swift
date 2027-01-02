@@ -754,7 +754,10 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             input = Data()
             let opensTunnel = message.head.opensTunnel(forRequestMethod: methodAwaitingResponse)
             let event = pairResponse(message, at: now)
-            if let event { events.append(event) }
+            if let event {
+                events.append(event)
+                if let tracker = event.trackerTransaction(answer: message) { events.append(tracker) }
+            }
             if !endedLogins.isEmpty { events += takeEndedLogins() }
             if opensTunnel {
                 tunneled = true
@@ -781,9 +784,15 @@ public struct HTTPConnectionAnalyzer: ProtocolAnalyzer, FileCarvingAnalyzer {
             let event = pairResponse(message, at: now)
         {
             events.append(event)
+            if let tracker = event.trackerTransaction(answer: message) { events.append(tracker) }
         }
         // Most connections end with nothing open, and a request is large to copy.
-        if pendingHeadIndex < pending.count { events += pending[pendingHeadIndex...].map(unanswered) }
+        if pendingHeadIndex < pending.count {
+            for request in pending[pendingHeadIndex...] {
+                let event = unanswered(request)
+                events += [event, event.trackerTransaction(answer: nil)].compactMap { $0 }
+            }
+        }
         for request in pending.dropFirst(pendingHeadIndex) where request.tokens != nil { noteLogin(request, nil, [], at: now) }
         if requestInProgressSince != nil, var request = requestInProgress() {
             request.file = requestParser.finishAtClose()?.file

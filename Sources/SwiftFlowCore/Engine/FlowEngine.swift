@@ -172,6 +172,8 @@ public struct FlowEngine: Sendable {
         var kerberosTracker: KerberosUDPTracker
         var datagramTracker: DatagramTracker
         var dnp3Tracker: DNP3Tracker
+        var rpcTracker: RPCDatagramTracker
+        var peerTracker: PeerDatagramTracker
         var ftpTracker: FTPDataChannelTracker?
         /// The files that IRC clients send to each other.
         var ircTracker: IRCDataTracker
@@ -224,6 +226,8 @@ public struct FlowEngine: Sendable {
             self.kerberosTracker = KerberosUDPTracker(configuration: configuration.kerberos)
             self.datagramTracker = DatagramTracker(configuration: configuration.datagrams)
             self.dnp3Tracker = DNP3Tracker(configuration: configuration.dnp3)
+            self.rpcTracker = RPCDatagramTracker(maxPending: configuration.datagrams.maxPending)
+            self.peerTracker = PeerDatagramTracker(maxPending: configuration.datagrams.maxPending)
             self.ftpTracker = configuration.ftpData.map {
                 var ftp = $0
                 ftp.fileOptions = analyzers.fileOptions
@@ -358,6 +362,31 @@ public struct FlowEngine: Sendable {
                 }
             }
 
+            // ONC RPC has no fixed port, so its content tells.
+            if let identity, !session.hasOverflowLayers, let payload = session.udp?.payload,
+                rpcTracker.accepts(payload, from: identity.source, to: identity.destination)
+            {
+                let uid = flows.uid(for: identity.key, hash: hash, identifiedAs: rpcTracker.service(of: payload, from: identity.source))
+                let place = MessagePlace(
+                    transport: .udp, source: identity.source, destination: identity.destination, bytes: session.byteCount,
+                    uid: uid)
+                for transaction in rpcTracker.observe(Data(payload), place, at: time.offset) {
+                    publishTransaction(transaction, at: time, pendingClosedFlows: &closedFlows)
+                }
+            }
+
+            // The datagrams of NetBIOS, and those of BitTorrent on any port.
+            if let identity, !session.hasOverflowLayers, let payload = session.udp?.payload,
+                let message = peerTracker.message(payload, from: identity.source, to: identity.destination)
+            {
+                let place = MessagePlace(
+                    transport: .udp, source: identity.source, destination: identity.destination, bytes: session.byteCount,
+                    uid: flows.uid(for: identity.key, hash: hash, identifiedAs: message.type))
+                for transaction in peerTracker.observe(message, place, at: time.offset) {
+                    publishTransaction(transaction, at: time, pendingClosedFlows: &closedFlows)
+                }
+            }
+
             if exportReader != nil, let udp = session.udp, exportReader!.expects(port: udp.destinationPort),
                 let identity,
                 let message = exportReader!.read(
@@ -420,6 +449,12 @@ public struct FlowEngine: Sendable {
                 publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
             }
             for transaction in dnp3Tracker.flush(at: end.offset) {
+                publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
+            }
+            for transaction in rpcTracker.flush() {
+                publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
+            }
+            for transaction in peerTracker.flush() {
                 publishTransaction(transaction, at: end, pendingClosedFlows: &noPendingClosed)
             }
             for transaction in ftpTracker?.flush() ?? [] {

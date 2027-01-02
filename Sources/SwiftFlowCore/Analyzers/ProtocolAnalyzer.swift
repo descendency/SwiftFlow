@@ -184,6 +184,7 @@ public struct AnalyzerRegistry: Sendable {
         add(IRCConnectionAnalyzer.self) { id, _ in .init(connection: id, keyLog: keyLog) }
         add(XMPPConnectionAnalyzer.self) { id, _ in .init(connection: id, keyLog: keyLog) }
         add(RDPConnectionAnalyzer.self) { id, _ in .init(connection: id, keyLog: keyLog) }
+        add(TelnetConnectionAnalyzer.self) { id, _ in .init(connection: id, keyLog: keyLog) }
     }
 
     /// Registers a protocol whose analyzers `make` creates.
@@ -224,6 +225,7 @@ public struct AnalyzerRegistry: Sendable {
         add(IRCConnectionAnalyzer.self, 6697)
         add(XMPPConnectionAnalyzer.self, 5223)
         add(RDPConnectionAnalyzer.self)
+        add(TelnetConnectionAnalyzer.self, 992)
         return registry
     }()
 

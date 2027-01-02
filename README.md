@@ -102,7 +102,9 @@ hand-roll — lives in [SwiftFlowPlan.md](SwiftFlowPlan.md).
   (banners, ignorable pre-KEXINIT packet skipping, HASSH/HASSHServer, and
   `SSH_MSG_KEXDH_REPLY` server host-key fingerprints), SIP, syslog, DHCP, NTP,
   CoAP, RADIUS, SNMP, Modbus, DNP3, RDP, BGP, TACACS+, MQTT, RFB (VNC), IRC with its
-  file transfers, XMPP, and the NTLM logins in SMB, HTTP and LDAP — all emitting the
+  file transfers, XMPP, Telnet, rlogin, rsh, ONC RPC with
+  the port mapper, MOUNT and NFS, NetBIOS, Ident, Finger, BitTorrent with its
+  trackers, Gnutella, NCP, and the NTLM logins in SMB, HTTP and LDAP — all emitting the
   shared neutral `Transaction` schema with named detection buffers.
 - **Contents of encrypted connections** — `SessionSecrets` reads an
   `SSLKEYLOGFILE` key log with extra lines for SSH, SMB and LDAP, and a keytab
