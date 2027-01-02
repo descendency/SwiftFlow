@@ -1,4 +1,4 @@
 /// The version of this library.
 public enum SwiftFlowVersion {
-    public static let current = "0.18.0"
+    public static let current = "0.19.0"
 }
